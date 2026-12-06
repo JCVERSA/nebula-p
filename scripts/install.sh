@@ -206,7 +206,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "5/8 · Récupération du code"
+step "6/8 · Récupération du code"
 # ---------------------------------------------------------------------------
 if [ -d "$INSTALL_DIR/.git" ]; then
   CUR_REMOTE="$(git -C "$INSTALL_DIR" remote get-url origin 2>/dev/null || true)"
@@ -245,7 +245,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "6/8 · Commande 'nebula' + dépendances + build"
+step "7/8 · Commande 'nebula' + dépendances + build"
 # ---------------------------------------------------------------------------
 mkdir -p "$BIN_DIR"
 ln -sf "$INSTALL_DIR/manage.sh" "$BIN_DIR/nebula"
@@ -272,7 +272,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "7/8 · Configuration"
+step "8/8 · Configuration"
 # ---------------------------------------------------------------------------
 if [ ! -f "$INSTALL_DIR/.env" ]; then
   if cp "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env" 2>/dev/null; then

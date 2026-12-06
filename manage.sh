@@ -28,17 +28,31 @@ APP_DIR="$(cd "$(dirname "${NEBULA_SRC}")" && pwd)"   # le script vit dans le d�
 ENV_FILE="${APP_DIR}/.env"
 LOG_FILE="${LOG_FILE:-/root/bot.log}"
 TUNNEL_LOG="${TUNNEL_LOG:-/root/tunnel.log}"
-# 8.52 : le .env est la source de vérité pour le port du panneau. Certains
-# conteneurs exportent PORT (ex. 6080 = bureau web noVNC) et dotenv n'écrase
-# JAMAIS une variable déjà présente → le bot héritait du port du bureau web
-# et crashait en EADDRINUSE. Ordre de priorité : .env > environnement > 3000.
-_port_from_env="$(sed -n 's/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*"\{0,1\}\([0-9]\{2,5\}\)"\{0,1\}[[:space:]]*$/\1/p' "${ENV_FILE}" 2>/dev/null | tail -n 1)"
-if [ -n "${_port_from_env}" ]; then
-  PORT="${_port_from_env}"
-fi
+# Auto Port Recovery (owner 06/12 — adapté du prompt n-craft) : le .env est
+# la source de vérité pour le port du panneau, mais le PORT AMBIENT du
+# conteneur n'est PLUS JAMAIS autoritaire (terrain 06/12 : Railway exporte
+# PORT=8080 pour son terminal web ttyd → le panneau partait sur 8080, et le
+# health-check historique validait le 401 du terminal comme « Bot en ligne »).
+# Priorité : PORT du .env (jamais modifié auto) > 3000 (défaut dédié).
+# Opt-in NEBULA_ALLOW_AMBIENT_PORT=1 pour un déploiement « service » qui
+# DOIT écouter le PORT injecté. Source unique de décision, testée :
+# scripts/port-recovery.mjs (tests/portRecovery.test.ts).
+PORT_SOURCE="default"
+PORT_EXPLICIT=0
+PORT_IGNORED_AMBIENT=""
 PORT="${PORT:-3000}"
+if command -v node >/dev/null 2>&1; then
+  _pr_out="$(node "${APP_DIR}/scripts/port-recovery.mjs" resolve --envfile "${ENV_FILE}" --ambient "${PORT:-}" --allow-ambient "${NEBULA_ALLOW_AMBIENT_PORT:-0}" 2>/dev/null || true)"
+  _pr_port="$(printf '%s' "${_pr_out}" | grep -o '"port":[0-9]*' | head -1 | tr -dc 0-9)"
+  if [ -n "${_pr_port}" ]; then
+    PORT="${_pr_port}"
+    PORT_SOURCE="$(printf '%s' "${_pr_out}" | grep -o '"source":"[a-z]*"' | head -1 | cut -d'"' -f4)"
+    [ "${PORT_SOURCE}" = "env" ] && PORT_EXPLICIT=1
+    PORT_IGNORED_AMBIENT="$(printf '%s' "${_pr_out}" | grep -o '"ignoredAmbient":[0-9]*' | head -1 | tr -dc 0-9)"
+  fi
+fi
 export PORT
-unset _port_from_env
+PORT_RECOVERY_DONE="${PORT_RECOVERY_DONE:-0}"
 NODE_PATTERN="dist/server[.]cjs"
 AGE_STAGING_MIN=60      # débris cat_catch_*/batch_zip_* plus vieux que ça → purge
 AGE_TEMP_H=3            # fichiers nebula_temp_downloads plus vieux que ça → purge
@@ -214,6 +228,70 @@ wait_http() { # $1 = URL, $2 = timeout s → 0 si répondu
 }
 
 # ---------------------------------------------------------------------------
+# Auto Port Recovery (owner 06/12) — vérification + plan de récupération.
+# ---------------------------------------------------------------------------
+
+panel_health_ok() { # $1 = URL /api/health → 0 si la signature Nebula répond
+  # Fin des faux « en ligne » : le 401 du terminal web ttyd (Railway) était
+  # validé comme panneau. Signature = {"status":"ok"} (app.ts), décision
+  # déléguée au module testé scripts/port-recovery.mjs.
+  curl -s --max-time 5 "$1" 2>/dev/null     | node "${APP_DIR}/scripts/port-recovery.mjs" verify-health 2>/dev/null
+}
+
+auto_port_recovery() { # après un échec de démarrage du panneau → 0 si récupéré
+  [ "${PORT_RECOVERY_DONE}" = "0" ] || { warn "Récupération de port déjà tentée — pas de boucle."; return 1; }
+  # Sonde du port dédié 3000 : libre / étranger / autre Nebula.
+  local probe="unknown"
+  if [ "$(http_code "http://127.0.0.1:3000/")" = "000" ]; then
+    probe="free"
+  elif panel_health_ok "http://127.0.0.1:3000/api/health"; then
+    probe="ours"
+  else
+    probe="foreign"
+  fi
+  local plan_json action reason
+  plan_json="$(node "${APP_DIR}/scripts/port-recovery.mjs" plan --explicit "${PORT_EXPLICIT}" --current "${PORT}" --probe-3000 "${probe}" --healthy 0 2>/dev/null || true)"
+  action="$(printf '%s' "${plan_json}" | grep -o '"action":"[a-z0-9-]*"' | head -1 | cut -d'"' -f4)"
+  reason="$(printf '%s' "${plan_json}" | grep -o '"reason":"[^"]*"' | head -1 | cut -d'"' -f4)"
+  case "${action}" in
+    recover-to-3000)
+      # Backup horodaté (cp -p : perms/ownership conservés) PUIS édition
+      # sûre (env_upsert : valeurs et secrets intacts, chmod 600).
+      if [ -f "${ENV_FILE}" ] && ! cp -p "${ENV_FILE}" "${ENV_FILE}.bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null; then
+        warn "Backup du .env impossible — récupération annulée (rien n'a été modifié)."
+        return 1
+      fi
+      PORT_RECOVERY_DONE=1
+      env_upsert PORT 3000
+      # Notre instance défaillante éventuelle (jamais un processus étranger —
+      # NODE_PATTERN ne matche que node+dist/server.cjs, pas ttyd).
+      if is_running; then
+        info "Arrêt de notre instance défaillante avant la relance…"
+        cmd_stop || true
+      fi
+      PORT=3000; PORT_EXPLICIT=1; PORT_SOURCE="env"; export PORT
+      ok "Auto Port Recovery : PORT=3000 inscrit dans .env (backup conservé) — relance unique…"
+      cmd_start
+      return $?
+      ;;
+    conflict-stop)
+      warn "Conflit de port : ${reason:-port 3000 occupé par un processus étranger}."
+      warn "Aucun processus n'a été touché — libère le port ou choisis-en un autre (nebula env set PORT <n>)."
+      return 1
+      ;;
+    manual-config)
+      warn "PORT=${PORT} est explicite dans .env — jamais modifié automatiquement (${reason})."
+      warn "Pour changer : nebula env set PORT 3000 puis nebula restart."
+      return 1
+      ;;
+    *)
+      warn "Échec de démarrage non lié au port (${reason:-indéterminé}) — inspecte ./manage.sh logs."
+      return 1
+      ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # START / STOP / RESTART
 # ---------------------------------------------------------------------------
 cmd_start() {
@@ -253,10 +331,14 @@ cmd_start() {
   info "Process lancé, log: ${LOG_FILE}"
 
   info "Attente du panneau sur le port ${PORT} (45 s max)…"
-  if wait_http "http://127.0.0.1:${PORT}/" 45; then
-    ok "Bot en ligne (HTTP $(http_code "http://127.0.0.1:${PORT}/")). PID: $(bot_pids | tr '\n' ' ')"
+  if wait_http "http://127.0.0.1:${PORT}/api/health" 45 && panel_health_ok "http://127.0.0.1:${PORT}/api/health"; then
+    ok "Bot en ligne — panneau vérifié (/api/health, signature Nebula). PID: $(bot_pids | tr '\n' ' ')"
   else
-    ko "Le panneau ne répond pas après 45 s. Dernières lignes du log :"
+    ko "Le panneau ne répond pas ou n'est pas Nebula sur le port ${PORT}."
+    if auto_port_recovery; then
+      return 0
+    fi
+    ko "Dernières lignes du log :"
     tail -n 30 "${LOG_FILE}" 2>/dev/null | sed 's/^/    /'
     warn "Inspecte avec: ./manage.sh logs"
     exit 1
@@ -520,6 +602,10 @@ cmd_status() {
   fi
 
   # Multi-bots (8.75) : aperçu des moteurs enfants
+  if [ -n "${PORT_IGNORED_AMBIENT}" ] && [ "${PORT_IGNORED_AMBIENT}" != "${PORT}" ]; then
+    info "Note port : PORT ambient ${PORT_IGNORED_AMBIENT} ignoré (terminal web/conteneur) — panneau sur ${PORT}. Accepter le PORT injecté : NEBULA_ALLOW_AMBIENT_PORT=1"
+  fi
+
   echo
   local hcode token_bots
   hcode="$(http_code "http://127.0.0.1:${PORT}/api/health")"
