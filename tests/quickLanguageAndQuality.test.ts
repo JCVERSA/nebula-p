@@ -123,7 +123,7 @@ describe("resolveCanonicalQualityTrack (vidmoly-first early-exit, audit 8.5)", (
     expect(probed).toEqual(["https://vidmoly.org/e/a"]); // early exit
   });
 
-  it("falls back to the nearest quality from the FIRST usable mirror without probing the rest", async () => {
+  it("9.21 : qualité exacte absente du 1er miroir → sonde les suivants ; repli final = plus proche du PREMIER miroir", async () => {
     const probed: string[] = [];
     const match = await resolveCanonicalQualityTrack(
       ["https://vidmoly.org/e/a", "https://video.sibnet.ru/x"],
@@ -133,9 +133,11 @@ describe("resolveCanonicalQualityTrack (vidmoly-first early-exit, audit 8.5)", (
         return probeOk([{ resolution: "480P", url: "https://cdn/480.m3u8" }, { resolution: "1080P", url: "https://cdn/1080.m3u8" }])();
       }
     );
+    // Tous les miroirs sont sondés (le 360P peut exister ailleurs, 9.21)…
+    expect(probed).toEqual(["https://vidmoly.org/e/a", "https://video.sibnet.ru/x"]);
+    // …mais personne ne l'a : le repli reste la plus proche du PREMIER miroir.
     expect(match?.exact).toBe(false);
     expect(match?.label).toBe("480P");
-    expect(probed).toEqual(["https://vidmoly.org/e/a"]);
   });
 
   it("moves to the next mirror when the first yields nothing", async () => {

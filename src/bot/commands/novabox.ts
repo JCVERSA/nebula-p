@@ -64,7 +64,7 @@ import { registerSlimOffer, slimOfferLine } from "../services/slimOffer.js";
 import { organizeVfSelection } from "../services/voiranimeClient.js";
 import { enforceMemoryHeadroom } from "../services/memoryGuard.js";
 import {
-  resolveBestMirrorStream,
+  collectMirrorQualityTracks,
   executeDirectOrFfmpegDownload,
   prepareLocalHlsPlaylist,
   resolveAbsoluteUrl,
@@ -1172,11 +1172,13 @@ async function executeQuickDownloadPipeline(
           }
         }
         if (mirrorUrls.length > 0) {
-          bestMirrorStream = await resolveBestMirrorStream(mirrorUrls);
-          if (bestMirrorStream.availableTracks && bestMirrorStream.availableTracks.length > 0) {
-            detectedTracks = bestMirrorStream.availableTracks;
-          }
-          if (bestMirrorStream.hostName) hostName = bestMirrorStream.hostName;
+          // 9.21 : pistes fusionnées de TOUS les miroirs (l'écran de résolution
+          // montrait celles du premier miroir seulement — le 720P voe était
+          // invisible alors que l'épisode le porte).
+          const scan = await collectMirrorQualityTracks(mirrorUrls);
+          bestMirrorStream = scan.best;
+          if (scan.tracks.length > 0) detectedTracks = scan.tracks;
+          if (scan.hosts.length > 0) hostName = scan.hosts.join(" + ");
         }
       } catch {}
 
@@ -2022,13 +2024,11 @@ const animeCommand: BotCommand = {
           }
 
           if (mirrorUrls.length > 0) {
-            bestMirrorStream = await resolveBestMirrorStream(mirrorUrls);
-            if (bestMirrorStream.availableTracks && bestMirrorStream.availableTracks.length > 0) {
-              detectedTracks = bestMirrorStream.availableTracks;
-            }
-            if (bestMirrorStream.hostName) {
-              hostName = bestMirrorStream.hostName;
-            }
+            // 9.21 : idem chemin rapide — union des qualités de tous les miroirs.
+            const scan = await collectMirrorQualityTracks(mirrorUrls);
+            bestMirrorStream = scan.best;
+            if (scan.tracks.length > 0) detectedTracks = scan.tracks;
+            if (scan.hosts.length > 0) hostName = scan.hosts.join(" + ");
           }
         } catch (err: any) {
           console.warn("[NOVABOX] Multi-mirror stream probe note:", err.message);

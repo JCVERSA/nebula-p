@@ -712,7 +712,28 @@ export async function probeGenericPlayerPage(playerUrl: string, hostLabel?: stri
  * application/json payload chain, falls back to a plain m3u8 scan.
  * Returns a direct stream URL (usually mp4) or null.
  */
-async function extractVoeStream(voeUrl: string, depth = 0): Promise<string | null> {
+/** Résultat voe enrichi : URL + étiquette HONNÊTE du payload (file_tag/label). */
+interface VoeResolved {
+  url: string;
+  /** Résolution réelle du fichier, lue dans le payload (jamais synthétisée — audit 8.11). */
+  label?: string;
+  /** Taille en octets si le payload la porte. */
+  sizeBytes?: number;
+  /** Qualités multiples si le payload porte un tableau sources [{file,label}]. */
+  multi?: StreamQualityTrack[];
+}
+
+/** Normalise une étiquette de qualité (« 720p », « 1080 » → « 720P », « 1080P »). */
+function normalizeQualityLabel(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const t = raw.trim();
+  if (!t || t.length > 12) return undefined;
+  if (/^\d{3,4}$/i.test(t)) return `${t.toUpperCase()}P`;
+  if (/^\d{3,4}p$/i.test(t)) return t.toUpperCase();
+  return undefined; // étiquette non reconnue : on ne devine pas
+}
+
+async function extractVoeStreamFull(voeUrl: string, depth = 0): Promise<VoeResolved | null> {
   try {
     const resp = await safeAxiosGet(voeUrl, {
       headers: {
@@ -738,7 +759,7 @@ async function extractVoeStream(voeUrl: string, depth = 0): Promise<string | nul
         }
       }
       if (next) {
-        const nested = await extractVoeStream(next, depth + 1);
+        const nested = await extractVoeStreamFull(next, depth + 1);
         if (nested) return nested;
       }
     }
@@ -752,7 +773,29 @@ async function extractVoeStream(voeUrl: string, depth = 0): Promise<string | nul
           const data = decodeVoePayload(arr[0]);
           const src = data?.source || data?.direct_access_url;
           if (typeof src === "string" && src && !/bigbuckbunny|sample/i.test(src)) {
-            return src;
+            // 9.21 : le payload voe porte l étiquette RÉELLE du fichier
+            // (file_tag / label / quality) — la lire au lieu de la jeter :
+            // c est elle qui fait exister « 720P » dans l écran de résolution.
+            const label = normalizeQualityLabel(
+              data?.file_tag ?? data?.label ?? data?.quality ?? data?.file_label
+            );
+            const total = typeof data?.total === "number" && data.total > 0 ? data.total : undefined;
+            // Qualités multiples (certains payloads voe listent sources[]).
+            const multi: StreamQualityTrack[] = [];
+            if (Array.isArray(data?.sources)) {
+              for (const s of data.sources as Array<Record<string, unknown>>) {
+                const file = typeof s?.file === "string" ? s.file : "";
+                if (!file || /bigbuckbunny|sample/i.test(file)) continue;
+                const l = normalizeQualityLabel(s?.label);
+                if (l) multi.push({ resolution: l, url: file, type: "direct_mp4" });
+              }
+            }
+            console.log(
+              `[STREAM_EXTRACTOR] voe : fichier ${label || "(étiquette absente)"}` +
+                (total ? `, ${Math.round(total / 1048576)} Mo` : "") +
+                (multi.length ? `, ${multi.length} qualité(s) listée(s)` : "")
+            );
+            return { url: src, label, sizeBytes: total, ...(multi.length ? { multi } : {}) };
           }
         }
       } catch {
@@ -762,7 +805,7 @@ async function extractVoeStream(voeUrl: string, depth = 0): Promise<string | nul
 
     // Plain m3u8 in page (skip known dummy streams)
     for (const m of html.matchAll(/["'](https?:\/\/[^\s"']+\.m3u8[^\s"']*)["']/gi)) {
-      if (!/bigbuckbunny|sample/i.test(m[1])) return m[1];
+      if (!/bigbuckbunny|sample/i.test(m[1])) return { url: m[1] };
     }
     return null;
   } catch {
@@ -892,28 +935,45 @@ export async function extractMultiHostStream(
     // labels and sizes are honest — without this, the quick flow labelled the
     // 480p voembed file "720P" from a synthesized fallback track (audit 8.11).
     if (isVoeStyleUrl(playerUrl)) {
-      const voeStream = await extractVoeStream(playerUrl);
-      if (voeStream) {
-        const isHls = /\.m3u8/i.test(voeStream);
+      const voe = await extractVoeStreamFull(playerUrl);
+      if (voe) {
+        const isHls = /\.m3u8/i.test(voe.url);
         const voeOriginMatch = playerUrl.match(/^(https?:\/\/[^/]+)/i);
         const voeOrigin = voeOriginMatch ? voeOriginMatch[1] : "https://voembed.net";
+        const voeHeaders = {
+          "User-Agent": DEFAULT_USER_AGENT,
+          "Referer": `${voeOrigin}/`,
+          "Origin": voeOrigin
+        };
         let voeTracks: StreamQualityTrack[] = [];
         if (isHls) {
           try {
-            voeTracks = await fetchHlsTracksAndSizes(voeStream, `${voeOrigin}/`, voeOrigin);
+            voeTracks = await fetchHlsTracksAndSizes(voe.url, `${voeOrigin}/`, voeOrigin);
           } catch {
             // tracks are optional — the bare master URL stays usable
           }
+        } else if (voe.multi && voe.multi.length) {
+          // Payload multi-qualités : chaque entrée garde SON étiquette réelle.
+          voeTracks = voe.multi.map((t) => ({ ...t, headers: voeHeaders }));
+        } else if (voe.label) {
+          // 9.21 : étiquette réelle du payload (file_tag) — jamais synthétisée
+          // (audit 8.11 : c est son absence qui rendait le 720P voe invisible).
+          voeTracks = [
+            {
+              resolution: voe.label,
+              url: voe.url,
+              type: "direct_mp4",
+              fileSizeBytes: voe.sizeBytes,
+              headers: voeHeaders
+            }
+          ];
         }
+        // Pas d étiquette et pas de HLS → AUCUNE piste synthétique (audit 8.11).
         return {
           hostName: "Voe",
-          url: voeStream,
+          url: voe.url,
           type: isHls ? "hls" : "direct_mp4",
-          headers: {
-            "User-Agent": DEFAULT_USER_AGENT,
-            "Referer": `${voeOrigin}/`,
-            "Origin": voeOrigin
-          },
+          headers: voeHeaders,
           availableTracks: voeTracks
         };
       }
@@ -1280,6 +1340,58 @@ export async function resolveBestMirrorStream(
 }
 
 /**
+ * 9.21 — scan qualité MULTI-MIROIRS. L'écran de résolution n'affichait que
+ * les pistes du PREMIER miroir extractible (ansembed : 480P/1080P) alors que
+ * les autres hébergeurs de l'épisode portent d'autres qualités (voe et son
+ * file_tag « 720p »). On sonde TOUS les miroirs et on fusionne : pour chaque
+ * étiquette, la piste du miroir le mieux prioritaire gagne. Les pistes sans
+ * étiquette honnête (mp4 direct muet) sont ignorées — audit 8.11.
+ */
+export interface MirrorQualityScan {
+  /** Premier miroir extractible (comportement historique du download). */
+  best: ExtractedStreamResult | null;
+  /** Pistes fusionnées par étiquette (une URL + headers par étiquette). */
+  tracks: StreamQualityTrack[];
+  /** Hébergeurs ayant contribué au moins une piste (affichage honnête). */
+  hosts: string[];
+}
+
+export async function collectMirrorQualityTracks(
+  mirrorUrls: string[],
+  options: MirrorResolveOptions = {},
+  probe: MirrorProbeFn = (url) => extractMultiHostStream(url, options)
+): Promise<MirrorQualityScan> {
+  const sorted = [...(mirrorUrls || [])].sort((a, b) => hostPriority(a) - hostPriority(b));
+  let best: ExtractedStreamResult | null = null;
+  const byLabel = new Map<string, StreamQualityTrack>();
+  const hosts: string[] = [];
+  for (const mirror of sorted) {
+    let extracted: ExtractedStreamResult | null = null;
+    try {
+      extracted = await probe(mirror);
+    } catch {
+      extracted = null;
+    }
+    if (!extracted || !extracted.url) continue;
+    if (!best) best = extracted;
+    const tracks = extracted.availableTracks && extracted.availableTracks.length
+      ? extracted.availableTracks
+      : [];
+    let contributed = false;
+    for (const t of tracks) {
+      const label = (t.resolution || "").toUpperCase();
+      if (!label || !t.url || byLabel.has(label)) continue;
+      byLabel.set(label, { ...t, headers: t.headers || extracted.headers });
+      contributed = true;
+    }
+    if (contributed && !hosts.includes(extracted.hostName || "miroir")) {
+      hosts.push(extracted.hostName || "miroir");
+    }
+  }
+  return { best, tracks: Array.from(byLabel.values()), hosts };
+}
+
+/**
  * Selects optimal stream based on user's priority for 480p/360p fast downloads
  */
 function trackHeight(res: string | undefined): number {
@@ -1386,6 +1498,13 @@ export async function resolveCanonicalQualityTrack(
 ): Promise<CanonicalQualityMatch | null> {
   if (!mirrorUrls || mirrorUrls.length === 0) return null;
   const sorted = [...mirrorUrls].sort((a, b) => hostPriority(a) - hostPriority(b));
+  // 9.21 — continuation qualité EXACTE : le premier miroir avec pistes ne
+  // porte pas la qualité demandée (ansembed : 480/1080, demande : 720P) → on
+  // mémorise sa meilleure approximation puis on CONTINUE : un miroir moins
+  // prioritaire (voe) peut porter la qualité exacte. Le early-exit initial
+  // (audit 8.5) reste intact dans le cas commun (qualité présente sur le
+  // premier miroir = une seule sonde).
+  let fallback: CanonicalQualityMatch | null = null;
   for (const mirror of sorted) {
     let extracted: ExtractedStreamResult | null = null;
     try {
@@ -1437,8 +1556,10 @@ export async function resolveCanonicalQualityTrack(
       };
     }
     const alt = pickOptimalStream(tracks, canonical);
-    if (alt && alt.url) {
-      return {
+    if (alt && alt.url && !fallback) {
+      // Approximation du PREMIER miroir : gardée sous le coude — elle ne sert
+      // que si aucun miroir ne porte la qualité exacte (comportement 8.5).
+      fallback = {
         url: alt.url,
         headers: alt.headers || extracted.headers,
         label: (alt.resolution || canonical).toUpperCase(),
@@ -1446,8 +1567,9 @@ export async function resolveCanonicalQualityTrack(
         mirror
       };
     }
-    // Mirror yielded a stream but no usable track — try the next mirror.
+    // Pas la qualité exacte ici (ou miroir muet) — miroir suivant.
   }
+  if (fallback) return fallback;
   return null;
 }
 

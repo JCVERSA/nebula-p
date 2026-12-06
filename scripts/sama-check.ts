@@ -53,7 +53,7 @@ const say = (v: string) => {
 async function main() {
   const { searchAnimeBySource, samaSubPathLanguage } = await import("../src/bot/services/animeSources.js");
   const { parseSeasons, parseEpisodes } = await import("../src/bot/commands/novabox.js");
-  const { extractMultiHostStream } = await import("../src/bot/services/animeStreamExtractor.js");
+  const { extractMultiHostStream, collectMirrorQualityTracks } = await import("../src/bot/services/animeStreamExtractor.js");
   const { samaOrigin } = await import("../src/bot/services/samaOrigin.js");
   const { animeProxyOptions } = await import("../src/bot/services/scrapingProxy.js");
 
@@ -93,6 +93,7 @@ async function main() {
     seasons[0];
   console.log(`\ncible : ${target.name}  ${target.url}`);
 
+  const mirrorUrlsSeen = new Set<string>();
   hr("3/5 EPISODES — voie du BOT (episodes.js, parseur historique)");
   const jsUrl = target.url + "episodes.js";
   let jsStatus = -1;
@@ -179,6 +180,20 @@ async function main() {
   if (parserAlive && listIds.length) {
     playerUrl = botLists[listIds[0]][0] || null;
     if (playerUrl) console.log(`  lecteur (voie episodes.js, liste ${listIds[0]}) : ${trunc(playerUrl)}`);
+
+    // 9.21 : qualités FUSIONNÉES de tous les miroirs de l'épisode 1 (ce que
+    // l'écran de résolution du bot affichera désormais).
+    const mirrorUrls = listIds
+      .map((id) => botLists[id][0])
+      .filter((u: string) => !!u && !mirrorUrlsSeen.has(u));
+    if (mirrorUrls.length) {
+      const scan = await collectMirrorQualityTracks(mirrorUrls);
+      const perTrack = scan.tracks
+        .map((t) => `${t.resolution}${t.headers?.Referer ? "" : ""} (${t.type === "direct_mp4" ? "mp4" : "hls"})`)
+        .join(", ");
+      console.log(`  └─ qualités multi-miroirs (${scan.hosts.join(" + ") || "aucun"}) : ${perTrack || "aucune étiquette"}`);
+      say(`qualités multi-miroirs (9.21) : ${scan.tracks.map((t) => t.resolution).join(", ") || "aucune"}`);
+    }
   }
   // …sinon/ensuite la voie vivante : api/lien.php.
   if (jeton && lienIds.length) {
