@@ -15,6 +15,7 @@
  * = page VOSTFR ; la sélection auto garde la préférence VF (pickVaQuickAutoChoice).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { VoiranimeSearchResult } from "../src/bot/services/voiranimeClient.js";
 import fs from "fs";
 import path from "path";
 
@@ -41,66 +42,98 @@ async function loadClient() {
   return await import("../src/bot/services/voiranimeClient.js");
 }
 
-const cards = (slugs: string[]) =>
-  slugs
+const items = (cards: Array<[slug: string, title: string]>): string =>
+  cards
     .map(
-      (s) =>
-        `<div class="page-item-detail"><h3><a href="https://voir-anime.to/anime/${s}/">${s}</a></h3></div>`,
+      ([slug, title]) =>
+        `<div class='search-item' onclick="location.href='/${slug}.html'"><span class='search-title'>${title}</span></div>`,
     )
     .join("\n");
 
-const S1 = "rezero-kara-hajimeru-isekai-seikatsu-vf";
-const S2 = "rezero-kara-hajimeru-isekai-seikatsu-s2-vf";
-const S3 = "rezero-kara-hajimeru-isekai-seikatsu-s3-vf";
+const EP_MAP = JSON.stringify({
+  vf: { "1": { vidzy: "https://vidzy.live/embed-a.html" } },
+  vostfr: { "1": { vidzy: "https://vidzy.live/embed-b.html" } },
+});
+const VOSTFR_ONLY_MAP = JSON.stringify({
+  vostfr: { "1": { vidzy: "https://vidzy.live/embed-b.html" } },
+});
 
-describe("9.18nnn — voiranimeSearch : union des deux modes de recherche du site", () => {
-  it("fusionne le formulaire du site (post_type=wp-manga) et la recherche générique, dédupliquée", async () => {
+const S1 = "140001-rezero-kara-saison-1-2020";
+const S2 = "140002-rezero-kara-saison-2-2021";
+const S3 = "140003-rezero-kara-saison-3-2022";
+const S4 = "140004-rezero-kara-saison-4-2023";
+const REEDIT = "150009-rezero-re-edit-2021";
+const ONEPIECE = "160009-one-piece-saison-1-1999";
+
+describe("DLE — voiranimeSearch : recherche AJAX + sonde de langue (manga_episodes_api)", () => {
+  it("POST search.php avec la query encodée ; fiches mixtes dédoublées en jumeaux VF + ~vostfr", async () => {
+    axiosPostMock.mockImplementation(async (_url: string, body: URLSearchParams) => {
+      const q = body.get("query") || "";
+      if (q === "rezero") return { status: 200, data: items([[S2, "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 2 (2021)"], [REEDIT, "Re:ZERO -Starting Life in Another World- (Re-Edit)"], [S2, "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 2 (2021)"]]) };
+      return { status: 200, data: items([[S1, "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 1 (2020)"]]) };
+    });
     axiosGetMock.mockImplementation(async (url: string) => {
-      if (url.includes("post_type=wp-manga")) return { status: 200, data: cards([S1, S2]) };
-      return { status: 200, data: cards([S1, S3]) }; // S1 en commun, S3 en plus
+      if (url.includes(`id=${REEDIT.split("-")[0]}`)) return { status: 200, data: VOSTFR_ONLY_MAP };
+      return { status: 200, data: EP_MAP };
     });
     const { voiranimeSearch } = await loadClient();
+
     const results = await voiranimeSearch("rezero");
-    expect(results.map((r: { slug: string }) => r.slug)).toEqual([S1, S2, S3]);
-    expect(axiosGetMock).toHaveBeenCalledTimes(2);
-    const urls = axiosGetMock.mock.calls.map((c: unknown[]) => String(c[0]));
-    expect(urls.some((u) => u.includes("post_type=wp-manga"))).toBe(true);
-    expect(urls.every((u) => u.includes("s=rezero"))).toBe(true);
+
+    // Fiche mixte S2 → VF + jumeau VOSTFR ; re-edit VOSTFR seul → 1 entrée.
+    expect(results.map((r: { slug: string }) => r.slug)).toEqual([S2, `${S2}~vostfr`, REEDIT]);
+    expect(results.map((r: { language?: "VF" | "VOSTFR" | null }) => r.language)).toEqual(["VF", "VOSTFR", "VOSTFR"]);
+    // Un SEUL appel réseau de recherche (le doublon HTML est dédupliqué).
+    expect(axiosPostMock).toHaveBeenCalledTimes(1);
+    const [url, body] = axiosPostMock.mock.calls[0] as [string, URLSearchParams];
+    expect(url).toContain("/engine/ajax/search.php");
+    expect(body.get("query")).toBe("rezero");
+    // La sonde de langue est passée par l API episodes (une fois par fiche).
+    const probed = axiosGetMock.mock.calls.map((c: unknown[]) => String(c[0])).filter((u) => u.includes("manga_episodes_api.php"));
+    expect(probed).toHaveLength(2);
   });
 
-  it("un endpoint en échec réseau, l'autre répond → on rend ses résultats", async () => {
-    axiosGetMock.mockImplementation(async (url: string) => {
-      if (url.includes("post_type=wp-manga")) throw new Error("timeout");
-      return { status: 200, data: cards([S2]) };
-    });
+  it("la sonde de langue échoue → les fiches restent, sans langue (jamais perdues)", async () => {
+    axiosPostMock.mockResolvedValue({ status: 200, data: items([[S1, "Re:Zero - Saison 1 (2020)"], [S2, "Re:Zero - Saison 2 (2021)"]]) });
+    axiosGetMock.mockRejectedValue(new Error("timeout"));
     const { voiranimeSearch } = await loadClient();
     const results = await voiranimeSearch("rezero");
-    expect(results.map((r: { slug: string }) => r.slug)).toEqual([S2]);
+    expect(results.map((r: { slug: string }) => r.slug)).toEqual([S1, S2]);
+    expect(results.every((r: { language?: "VF" | "VOSTFR" | null }) => r.language === null)).toBe(true);
   });
 
-  it("les DEUX en échec réseau → erreur honnête (pas un faux « aucun résultat »)", async () => {
-    axiosGetMock.mockRejectedValue(new Error("network down"));
+  it("échec réseau de la recherche → liste vide honnête (pas d exception)", async () => {
+    axiosPostMock.mockRejectedValue(new Error("network down"));
     const { voiranimeSearch } = await loadClient();
-    await expect(voiranimeSearch("rezero")).rejects.toThrow("network down");
+    await expect(voiranimeSearch("rezero")).resolves.toEqual([]);
   });
 
-  it("les deux répondent mais 0 entrée → liste vide (vraie absence)", async () => {
-    axiosGetMock.mockResolvedValue({ status: 200, data: "<html>rien</html>" });
+  it("la recherche répond mais 0 entrée → liste vide (vraie absence)", async () => {
+    axiosPostMock.mockResolvedValue({ status: 200, data: "<html>rien</html>" });
     const { voiranimeSearch } = await loadClient();
     const results = await voiranimeSearch("zzzzz");
     expect(results).toEqual([]);
   });
 });
 
-describe("9.18nnn — parseVoiranimeSearch : liens relatifs acceptés", () => {
-  it("un href /anime/<slug>/ (sans domaine) est extrait comme les absolus", async () => {
+describe("DLE — parseVoiranimeSearch : fragments search-item (onclick)", () => {
+  it("un onclick location.href='/{newsid}-{slug}.html' est résolu sur l'origine", async () => {
     const { parseVoiranimeSearch } = await loadClient();
     const out = parseVoiranimeSearch(
-      `<h3><a href="/anime/${S1}/">Re:Zero kara Hajimeru Isekai Seikatsu</a></h3>`,
+      `<div class='search-item' onclick="location.href='/${S1}.html'"><span class='search-title'>Re:Zero - Saison 1</span></div>`,
     );
     expect(out).toHaveLength(1);
     expect(out[0].slug).toBe(S1);
-    expect(out[0].url).toBe(`https://voir-anime.to/anime/${S1}/`);
+    expect(out[0].url).toBe(`https://voiranime.homes/${S1}.html`);
+    expect(out[0].title).toBe("Re:Zero - Saison 1");
+  });
+
+  it("sans .search-title, le alt de l'image de garde le titre", async () => {
+    const { parseVoiranimeSearch } = await loadClient();
+    const out = parseVoiranimeSearch(
+      `<div class='search-item' onclick="location.href='/${S1}.html'"><img alt="Re:Zero - Saison 1"/></div>`,
+    );
+    expect(out[0].title).toBe("Re:Zero - Saison 1");
   });
 });
 
@@ -108,14 +141,14 @@ describe("9.18nnn — organizeVfSelection : « Re:… » ne se coupe plus sur le
   it("les saisons d'un même « Re:Zero » se groupent, le Re-Edit est un groupe à part", async () => {
     const { organizeVfSelection } = await loadClient();
     const entries = [
-      { title: "Re:Zero kara Hajimeru Isekai Seikatsu", url: "u1", slug: S1, isVf: true },
-      { title: "Re:Zero kara Hajimeru Isekai Seikatsu S2", url: "u2", slug: S2, isVf: true },
-      { title: "Re:ZERO -Starting Life in Another World- (Re-Edit)", url: "u3", slug: "rezero-re-edit-vf", isVf: true },
+      { title: "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 1 (2020)", url: "u1", slug: S1, isVf: true },
+      { title: "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 2 (2021)", url: "u2", slug: S2, isVf: true },
+      { title: "Re:ZERO -Starting Life in Another World- (Re-Edit)", url: "u3", slug: REEDIT, isVf: true },
     ];
     const out = organizeVfSelection(entries);
     const base = (slug: string) => out.find((o) => o.result.slug === slug)!.baseTitle;
-    expect(base(S1)).toBe(base(S2)); // même anime, même base
-    expect(base("rezero-re-edit-vf")).not.toBe(base(S1)); // œuvre distincte
+    expect(base(S1)).toBe(base(S2)); // même anime, même base (deux-points préservés)
+    expect(base(REEDIT)).not.toBe(base(S1)); // œuvre distincte
     expect(out.find((o) => o.result.slug === S1)!.label).toContain("Saison 1");
     expect(out.find((o) => o.result.slug === S2)!.label).toContain("Saison 2");
   });
@@ -177,69 +210,62 @@ describe("9.18nnn — la note vit aussi dans l'écran standard (source)", () => 
 });
 
 describe("9.18ppp — complétion de franchise : les saisons ratées par la recherche sont retrouvées", () => {
-  const S1VF = S1; // rezero-kara-hajimeru-isekai-seikatsu-vf
-  const S2VF = S2;
-  const S3VF = S3;
-  const S4VF = "rezero-kara-hajimeru-isekai-seikatsu-s4-vf"; // LE lien de l'owner
-  const BARE = "rezero-kara-hajimeru-isekai-seikatsu"; // S1 VOSTFR (slug nu)
-  const S2V = "rezero-kara-hajimeru-isekai-seikatsu-s2";
-  const S3V = "rezero-kara-hajimeru-isekai-seikatsu-s3";
-  const S4V = "rezero-kara-hajimeru-isekai-seikatsu-s4";
-  const REEDIT_VF = "rezero-re-edit-vf";
-  const REEDIT = "rezero-re-edit";
-
-  /** Les 5 entrées du terrain 04:41 (union incomplète de la recherche du site). */
-  const TERRAIN = [
-    { title: "Re:Zero kara Hajimeru Isekai Seikatsu S2", url: `https://voir-anime.to/anime/${S2VF}/`, slug: S2VF, isVf: true },
-    { title: "Re:ZERO -Starting Life in Another World- (Re-Edit)", url: `https://voir-anime.to/anime/${REEDIT_VF}/`, slug: REEDIT_VF, isVf: true },
-    { title: "Re:Zero kara Hajimeru Isekai Seikatsu", url: `https://voir-anime.to/anime/${BARE}/`, slug: BARE, isVf: false },
-    { title: "Re:Zero kara Hajimeru Isekai Seikatsu S2", url: `https://voir-anime.to/anime/${S2V}/`, slug: S2V, isVf: false },
-    { title: "Re:ZERO -Starting Life in Another World- (Re-Edit)", url: `https://voir-anime.to/anime/${REEDIT}/`, slug: REEDIT, isVf: false },
+  /** Résultat d une vraie requete « rezero » : S2 (mixte) + le Re-Edit. */
+  const TERRAIN: VoiranimeSearchResult[] = [
+    { title: "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 2 (2021)", url: `https://voiranime.homes/${S2}.html`, slug: S2, isVf: true, language: "VF" },
+    { title: "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 2 (2021)", url: `https://voiranime.homes/${S2}.html`, slug: `${S2}~vostfr`, isVf: false, language: "VOSTFR" },
+    { title: "Re:ZERO -Starting Life in Another World- (Re-Edit)", url: `https://voiranime.homes/${REEDIT}.html`, slug: REEDIT, isVf: false, language: "VOSTFR" },
   ];
 
-  it("LE CAS TERRAIN : S1/S3/S4 VF (lien owner …-s4-vf) et S3/S4 VOSTFR retrouvées via le titre de base", async () => {
-    axiosGetMock.mockImplementation(async (url: string) => {
-      const s = decodeURIComponent((url.match(/[?&]s=([^&]*)/) || [])[1] || "");
-      if (s.toLowerCase() === "rezero") {
-        return { status: 200, data: cards([S2VF, REEDIT_VF, BARE, S2V, REEDIT]) };
-      }
+  it("LE CAS TERRAIN : S1/S3/S4 (et leurs jumeaux VOSTFR) retrouvées via le titre de base, bruit filtré", async () => {
+    axiosPostMock.mockImplementation(async (_url: string, body: URLSearchParams) => {
+      const q = body.get("query") || "";
+      if (q === "rezero") return { status: 200, data: items([[S2, "x"], [REEDIT, "x"]]) };
       // Recherche par titre de franchise (complétion) — avec du bruit.
-      return { status: 200, data: cards([S1VF, S2VF, S3VF, S4VF, BARE, S2V, S3V, S4V, "one-piece-vf"]) };
+      return { status: 200, data: items([[S1, "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 1 (2020)"], [S2, "x"], [S3, "x"], [S4, "x"], [ONEPIECE, "One Piece"]]) };
+    });
+    axiosGetMock.mockImplementation(async (url: string) => {
+      if (url.includes(`id=${REEDIT.split("-")[0]}`)) return { status: 200, data: VOSTFR_ONLY_MAP };
+      return { status: 200, data: EP_MAP };
     });
     const { completeVoiranimeFranchises } = await loadClient();
 
     const out = await completeVoiranimeFranchises(TERRAIN);
 
     const slugs = out.map((r) => r.slug);
-    expect(slugs).toContain(S1VF); // Saison 1 VF — invisible avant
-    expect(slugs).toContain(S3VF); // Saison 3 VF — invisible avant
-    expect(slugs).toContain(S4VF); // LE lien de l'owner
-    expect(slugs).toContain(S3V); // VOSTFR complétées aussi
-    expect(slugs).toContain(S4V);
-    expect(slugs).not.toContain("one-piece-vf"); // bruit filtré (base ≠ franchise)
-    expect(slugs).toHaveLength(10); // 5 terrain + 5 retrouvées, dédupliquées
+    expect(slugs).toContain(S1); // Saison 1 — invisible avant
+    expect(slugs).toContain(S3); // Saison 3 — invisible avant
+    expect(slugs).toContain(S4); // la saison la plus récente
+    expect(slugs).toContain(`${S1}~vostfr`); // VOSTFR complétées aussi
+    expect(slugs).toContain(`${S4}~vostfr`);
+    expect(slugs).not.toContain(ONEPIECE); // bruit filtré (base ≠ franchise)
+    expect(slugs).toHaveLength(9); // 3 terrain + 6 retrouvées, dédupliquées
   });
 
   it("échec réseau de la complétion → liste inchangée (jamais de régression)", async () => {
-    axiosGetMock.mockRejectedValue(new Error("network down"));
+    axiosPostMock.mockRejectedValue(new Error("network down"));
     const { completeVoiranimeFranchises } = await loadClient();
-    await expect(completeVoiranimeFranchises(TERRAIN)).resolves.toHaveLength(5);
+    await expect(completeVoiranimeFranchises(TERRAIN)).resolves.toHaveLength(3);
   });
 
-  it("INTÉGRATION : searchAnimeBySource(« rezero », « va ») → les 4 saisons VF avec leur langue structurelle", async () => {
+  it("INTÉGRATION : searchAnimeBySource(« rezero », « va ») → les 4 saisons avec leur langue structurelle", async () => {
+    axiosPostMock.mockImplementation(async (_url: string, body: URLSearchParams) => {
+      const q = body.get("query") || "";
+      if (q === "rezero") return { status: 200, data: items([[S2, "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 2 (2021)"], [REEDIT, "Re:ZERO - (Re-Edit)"]]) };
+      return { status: 200, data: items([[S1, "Re:Zero kara Hajimeru Isekai Seikatsu - Saison 1 (2020)"], [S2, "x"], [S3, "x"], [S4, "x"], [ONEPIECE, "One Piece"]]) };
+    });
     axiosGetMock.mockImplementation(async (url: string) => {
-      const s = decodeURIComponent((url.match(/[?&]s=([^&]*)/) || [])[1] || "");
-      if (s.toLowerCase() === "rezero") return { status: 200, data: cards([S2VF, BARE]) };
-      return { status: 200, data: cards([S1VF, S2VF, S3VF, S4VF, BARE, S2V, S3V, S4V]) };
+      if (url.includes(`id=${REEDIT.split("-")[0]}`)) return { status: 200, data: VOSTFR_ONLY_MAP };
+      return { status: 200, data: EP_MAP };
     });
     const { searchAnimeBySource } = await import("../src/bot/services/animeSources.js");
 
     const results = await searchAnimeBySource("rezero", "va");
 
-    expect(results.map((r) => r.slug)).toContain(S4VF);
-    expect(results.find((r) => r.slug === S4VF)!.language).toBe("VF");
-    expect(results.find((r) => r.slug === S4VF)!.subtitle).toBe("VF");
-    expect(results.find((r) => r.slug === BARE)!.language).toBe("VOSTFR"); // slug nu (9.18ooo)
+    expect(results.map((r) => r.slug)).toContain(S4);
+    expect(results.find((r) => r.slug === S4)!.language).toBe("VF");
+    expect(results.find((r) => r.slug === S4)!.subtitle).toBe("VF");
+    expect(results.find((r) => r.slug === `${S4}~vostfr`)!.language).toBe("VOSTFR"); // jumeau
     expect(results[0].language).toBe("VF"); // VF-first inchangé
   });
 });

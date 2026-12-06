@@ -181,7 +181,9 @@ describe("9.11 — audit agent : texte cité, adressage groupes, typo", () => {
     await handleAgentMessage(ctx.sock, ctx.msg, ctx.info, mkExec());
     const sysPrompt = mAI.mock.calls[0][1] as string;
     expect(sysPrompt).toContain("## Date");
-    expect(sysPrompt).toMatch(/Nous sommes le \w+ \d+ \w+ \d{4}\./);
+    // \w+ ne couvre pas les lettres accentuees : fevrier, aout et
+    // decembre cassaient ce test (CI rouge du 1er decembre au... 5).
+    expect(sysPrompt).toMatch(/Nous sommes le \p{L}+ \d+ \p{L}+ \d{4}\./u);
   });
 
   it("sans texte cité → aucun bloc « Message cité » (éco tokens)", async () => {
@@ -453,7 +455,7 @@ describe("8.93 — rattrapage unique après erreur de commande", () => {
 });
 
 describe("8.94 — bascule de catalogue anime (hint « autre catalogue »)", () => {
-  it("VF absente sur le catalogue courant (va par défaut) → offre déterministe .a as, puis OK exécute", async () => {
+  it("VF absente sur le catalogue courant (as par défaut, 9.20) → offre déterministe .a va, puis OK exécute", async () => {
     mAI.mockResolvedValueOnce('{"action":"execute","command":"anime","args":"tokyo ghoul s2 e1"}');
     const ctx = mk("tokyo ghoul saison 2 en français");
     const exec = mkExec({ vfFallbackHint: true, lastText: "🎬 Choix de la Résolution" });
@@ -461,33 +463,36 @@ describe("8.94 — bascule de catalogue anime (hint « autre catalogue »)", () 
     expect(exec).toHaveBeenCalledTimes(1); // la commande a tourné (VOSTFR listé)
 
     const offer = texts(ctx.sent).at(-1)!;
-    expect(offer).toContain(".a as tokyo ghoul s2 e1");
+    expect(offer).toContain(".a va tokyo ghoul s2 e1");
     expect(offer).toContain("OK");
     expect(offer).toContain("VOSTFR"); // le bot a déjà proposé la suite
 
     await run(ctx, exec, "ok");
-    expect(exec).toHaveBeenLastCalledWith("anime", ["as", "tokyo", "ghoul", "s2", "e1"], "agent");
+    expect(exec).toHaveBeenLastCalledWith("anime", ["va", "tokyo", "ghoul", "s2", "e1"], "agent");
   });
 
-  it("lancé sur va explicite → le retry passe sur le catalogue complet (as)", async () => {
+  it("lancé sur va explicite → le retry passe sur le défaut (as) : commande nue", async () => {
     mAI.mockResolvedValueOnce('{"action":"execute","command":"anime","args":"va tokyo ghoul vostfr"}');
     const ctx = mk("tokyo ghoul en vostfr");
     const exec = mkExec({ vfFallbackHint: true, hadError: true, lastText: "❌ Aucun VOSTFR pour ce titre sur ce catalogue." });
     await run(ctx, exec);
     const offer = texts(ctx.sent).at(-1)!;
-    expect(offer).toContain(".a as tokyo ghoul vostfr");
+    // La bascule atterrit sur as, qui EST le défaut (9.20) → flag retiré.
+    expect(offer).toContain(".a tokyo ghoul vostfr");
+    expect(offer).not.toContain(".a as tokyo ghoul");
+    expect(offer).not.toContain(".a va tokyo ghoul");
     expect(mAI).toHaveBeenCalledTimes(1); // offre déterministe : aucun appel IA de plus
   });
 
-  it("lancé sur as explicite → le retry revient au défaut nu (va)", async () => {
+  it("lancé sur as explicite → le retry propose l'autre catalogue (va)", async () => {
     mAI.mockResolvedValueOnce('{"action":"execute","command":"anime","args":"as tokyo ghoul"}');
     const ctx = mk("tokyo ghoul");
     const exec = mkExec({ vfFallbackHint: true, hadError: true, lastText: "❌ Aucun VF pour ce titre sur ce catalogue." });
     await run(ctx, exec);
     const offer = texts(ctx.sent).at(-1)!;
-    expect(offer).toContain(".a tokyo ghoul");
+    // La bascule atterrit sur va, qui n'est PAS le défaut (9.20) → flag va.
+    expect(offer).toContain(".a va tokyo ghoul");
     expect(offer).not.toContain(".a as tokyo ghoul");
-    expect(offer).not.toContain(".a va tokyo ghoul");
   });
 
   it("hint sur une commande non-anime → ignoré (pas d'offre)", async () => {

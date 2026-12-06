@@ -1,269 +1,274 @@
 /**
  * ============================================================================
- *  VoirAnime client — voir-anime.to (VF-first source, audit §8.9)
+ *  VoirAnime client v2 — voiranime.homes (moteur DLE, decembre 2026)
  * ============================================================================
- *  Ground truth (verified 2026-08-31 from the production VPS):
- *   - HTML pages answer 200 from datacenter IPs (only /wp-json/ is CF-403,
- *     which we do not need). WordPress "Madara" theme.
- *   - Search: GET /?s=<query> -> result cards linking /anime/<slug>/.
- *     VF entries are STRUCTURAL: slug ends with "-vf" (title ends " (VF)").
- *     Each season is its own entry (e.g. "...-r2", "...-3").
- *   - Anime page: episode links /anime/<slug>/<ep-slug>-NN-vf/ (or -vostfr/,
- *     film/oav slugs for movies).
- *   - Episode page: player iframe on voembed.net/embed-<code>.html (extracted
- *     by the generic packed-player probe; real HLS qualities inside).
+ *  Terrain 05/12/2026 (sonde CI runs 47586506935 → 47587520590 + VPS owner) :
+ *   - voir-anime.to est MORT (domaine dereference le 13/11). Le successeur
+ *     fourni par l owner est https://voiranime.homes/ : meme marque, meme
+ *     catalogue (verifie cote a cote), mais le moteur a change (WordPress
+ *     Madara > DataLife Engine) — d ou cette reecriture.
+ *   - DNS + pages repondent 200 depuis le VPS (IPv6 Cloudflare) et depuis
+ *     les runners CI ; PAS de challenge Cloudflare sur les pages.
+ *   - La page de recherche du site est CASSEE (MySQL FULLTEXT manquant) mais
+ *     son endpoint AJAX marche :
+ *       POST /engine/ajax/search.php  body: query=<enc>&page=1
+ *       -> fragments <div class='search-item' onclick="location.href='/{newsid}-{slug}.html'">
+ *          avec .search-title et un poster (tmdb).
+ *   - Episodes + lecteurs en UN appel (contrat revele par mangaplayers.js,
+ *     confirme en live) :
+ *       GET /engine/ajax/manga_episodes_api.php?id={newsid}
+ *       -> JSON {"vf":{"1":{"vidzy":"https://vidzy.live/embed-….html",
+ *                          "luluvid":"https://lplaygo.com/e/…"}, …},
+ *                "vostfr":{…}}
+ *     La langue est STRUCTURELLE (cles vf/vostfr), 2 miroirs par episode.
+ *   - Hebergeurs : vidzy.live (HLS, notre extracteur le connait en
+ *     profondeur - famille XUpload) et luluvid servant lplaygo.com.
  *
- *  Used for explicit VF requests (`.a <q> ... vf ...`); any failure falls
- *  back to the nakanime path.
+ *  Modele : une fiche (newsid) = une saison. La langue n est PAS dans le
+ *  slug (plus de suffixes -vf du WordPress) : elle se SONDE via l API
+ *  episodes (cache 10 min — le cout est paye une fois par recherche, les
+ *  resolutions suivantes sont gratuites). Une fiche mixte VF+VOSTFR est
+ *  dedoublee en deux entrees jumelees (VF + VOSTFR) pour que la politique
+ *  langue, l ecran organise et la bascule « .a vf » fonctionnent comme
+ *  avec l ancien catalogue a entrees jumelees.
+ *
+ *  Origine surchargeable : NEBULA_VOIRANIME_URL (le site demenage — le .to
+ *  l a prouve). Kill-switch : NEBULA_VOIRANIME_DISABLED (cote animeSources).
  */
 
-import { safeAxiosGet } from "../urlSafety.js";
+import axios from "axios";
 import * as cheerio from "cheerio";
+import { safeAxiosGet } from "../urlSafety.js";
 import { animeProxyOptions } from "./scrapingProxy.js";
 
-const VOIRANIME_ORIGIN = "https://voir-anime.to";
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const VOIRANIME_ORIGIN = process.env.NEBULA_VOIRANIME_URL || "https://voiranime.homes";
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const PAGE_TIMEOUT_MS = 12000;
+const API_TIMEOUT_MS = 10000;
+
+/** Bornes : la sonde de langue ne depasse jamais 8 fiches par recherche. */
+const LANGUAGE_PROBE_LIMIT = 8;
+/** Cache des reponses episodes (10 min) : la recherche paye, le reste est gratuit. */
+const EPISODES_CACHE_TTL_MS = 10 * 60 * 1000;
+const EPISODES_CACHE_MAX = 80;
 
 export interface VoiranimeSearchResult {
   title: string;
-  url: string; // https://voir-anime.to/anime/<slug>/
+  /** Fiche : https://voiranime.homes/{newsid}-{slug}.html */
+  url: string;
+  /** Slug DLE (« 1499021-black-clover-saison-2-2026 ») ; « ~vostfr » marque le jumeau VOSTFR d une fiche mixte. */
   slug: string;
   isVf: boolean;
+  /** Langue structurelle SONDEE via l API episodes (VF / VOSTFR / null au-dela de la borne). */
+  language?: "VF" | "VOSTFR" | null;
 }
 
-async function fetchHtml(url: string): Promise<string> {
-  const resp = await safeAxiosGet(url, {
-    headers: { "User-Agent": UA, Referer: `${VOIRANIME_ORIGIN}/`, Accept: "text/html" },
-    timeout: PAGE_TIMEOUT_MS,
-    validateStatus: (s) => s === 200,
-    ...animeProxyOptions()
-  });
-  return typeof resp.data === "string" ? resp.data : "";
+// ---------------------------------------------------------------------------
+// Episodes API (source de verite unique)
+// ---------------------------------------------------------------------------
+
+/** {vf|vostfr} -> {numero -> {lecteur -> embed}} */
+export type VoiranimeEpisodeMap = Record<string, Record<string, string>>;
+
+interface EpisodesCacheEntry {
+  at: number;
+  map: { vf: VoiranimeEpisodeMap; vostfr: VoiranimeEpisodeMap };
 }
 
-/** True when a slug/href identifies a VF entry (structural, not a label). */
-export function isVoiranimeVfSlug(slugOrUrl: string): boolean {
-  const s = (slugOrUrl || "").toLowerCase();
-  return /-vf\/?$/.test(s);
+const episodesCache = new Map<number, EpisodesCacheEntry>();
+
+/** Tests uniquement : vide le cache des reponses API. */
+export function __resetVoiranimeCacheForTests(): void {
+  episodesCache.clear();
 }
 
-/**
- * Parses a Madara search-results page into anime entries (exported for
- * tests). Extracts /anime/<slug>/ links with their titles, deduped, order
- * preserved (relevance order).
- */
+/** newsid d une URL de fiche (« /1499021-….html », « ?newsid=1499021 », ou handle #vaep). */
+export function parseVoiranimeNewsId(ficheUrl: string): number | null {
+  const s = String(ficheUrl || "");
+  let m = s.match(/[?&]newsid=(\d+)/);
+  if (m) return parseInt(m[1], 10);
+  m = s.match(/\/(\d+)-[^/?#]*\.html/);
+  if (m) return parseInt(m[1], 10);
+  return null;
+}
+
+/** Charge (et cache) la carte des episodes d une fiche. Null si indisponible. */
+async function fetchEpisodesMap(newsId: number): Promise<{ vf: VoiranimeEpisodeMap; vostfr: VoiranimeEpisodeMap } | null> {
+  const hit = episodesCache.get(newsId);
+  if (hit && Date.now() - hit.at < EPISODES_CACHE_TTL_MS) return hit.map;
+  try {
+    const res = await safeAxiosGet(`${VOIRANIME_ORIGIN}/engine/ajax/manga_episodes_api.php?id=${newsId}`, {
+      headers: { "User-Agent": UA, Referer: `${VOIRANIME_ORIGIN}/`, Accept: "application/json, text/plain, */*" },
+      timeout: API_TIMEOUT_MS,
+      validateStatus: (st) => st === 200,
+      ...animeProxyOptions()
+    });
+    const raw = typeof res.data === "string" ? res.data : JSON.stringify(res.data ?? {});
+    const parsed = parseVoiranimeEpisodesApi(raw);
+    if (!parsed) return null;
+    const entry = { at: Date.now(), map: parsed };
+    episodesCache.set(newsId, entry);
+    if (episodesCache.size > EPISODES_CACHE_MAX) {
+      const oldest = [...episodesCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+      if (oldest) episodesCache.delete(oldest[0]);
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** Pur : JSON brut -> {vf, vostfr} (filte les cartes vides). Exporte pour les tests. */
+export function parseVoiranimeEpisodesApi(raw: string): { vf: VoiranimeEpisodeMap; vostfr: VoiranimeEpisodeMap } | null {
+  try {
+    const j = JSON.parse(raw);
+    const pick = (o: unknown): VoiranimeEpisodeMap =>
+      o && typeof o === "object"
+        ? Object.fromEntries(
+            Object.entries(o as Record<string, unknown>)
+              .filter(([, v]) => v && typeof v === "object")
+              .map(([k, v]) => [k, v as Record<string, string>])
+          )
+        : {};
+    const vf = pick(j?.vf);
+    const vostfr = pick(j?.vostfr);
+    if (!Object.keys(vf).length && !Object.keys(vostfr).length) return null;
+    return { vf, vostfr };
+  } catch {
+    return null;
+  }
+}
+
+/** Langues structurelles d une fiche (cache 10 min). Null = API muette. */
+export async function voiranimeSeasonLanguages(
+  ficheUrl: string
+): Promise<{ hasVf: boolean; hasVostfr: boolean } | null> {
+  const id = parseVoiranimeNewsId(ficheUrl);
+  if (!id) return null;
+  const map = await fetchEpisodesMap(id);
+  if (!map) return null;
+  return { hasVf: Object.keys(map.vf).length > 0, hasVostfr: Object.keys(map.vostfr).length > 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Search (endpoint AJAX — la page de recherche du site est cassee)
+// ---------------------------------------------------------------------------
+
+/** Pur : fragments search-item -> entrees. Exporte pour les tests. */
 export function parseVoiranimeSearch(html: string): VoiranimeSearchResult[] {
-  if (!html) return [];
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(html || "");
   const out: VoiranimeSearchResult[] = [];
   const seen = new Set<string>();
-
-  // Result cards (madara): .page-item-detail anchors; generic fallback: any
-  // link pointing to /anime/<slug>/ that is not a genre/release listing.
-  const candidates = $("a[href*='/anime/']").toArray();
-  for (const el of candidates) {
-    const href = $(el).attr("href") || "";
-    // 9.18nnn : hrefs absolus OU relatifs (/anime/<slug>/) — selon le
-    // thème, certaines grilles rendent des liens relatifs.
-    const m = href.match(new RegExp(`^(?:${VOIRANIME_ORIGIN})?/anime/([a-z0-9-]+)/?$`, "i"));
-    if (!m) continue;
-    const slug = m[1];
-    if (slug === "anime" || seen.has(slug)) continue;
-    // Skip taxonomy links by requiring the anchor to look like a title link
-    // (inside a post title, or carrying the entry title attribute/text).
-    const title =
-      $(el).attr("title")?.trim() ||
-      $(el).text().replace(/\s+/g, " ").trim() ||
-      "";
-    if (!title || title.length < 2) continue;
-    // Genre/filter navigation links carry genre-ish text — skip obvious ones.
-    if (/^(action|adventure|comedy|drama|fantasy|horror|mecha|mystery|romance|sci-fi|thriller|vostfr|vf)$/i.test(title)) continue;
+  $(".search-item").each((_, el) => {
+    const onclick = $(el).attr("onclick") || "";
+    const m = onclick.match(/location\.href\s*=\s*['"]([^'"]+)['"]/);
+    if (!m) return;
+    const href = m[1].replace(/&amp;/g, "&");
+    const rm = href.match(/^\/?(\d+)-([^/?#'"]+)\.html/);
+    if (!rm) return;
+    const slug = `${rm[1]}-${rm[2]}`;
+    if (seen.has(slug)) return;
     seen.add(slug);
-    const url = `${VOIRANIME_ORIGIN}/anime/${slug}/`;
-    out.push({ title: title.replace(/\s*\(VF\)\s*$/i, "").trim(), url, slug, isVf: slug.endsWith("-vf") });
-    if (out.length >= 30) break;
-  }
-  return out;
-}
-
-/** Search VoirAnime and return entries (VF entries flagged structurally). */
-// ── 9.9 : organisation VF de l'écran de sélection ───────────────────────────
-// Owner : par défaut la liste ne montre QUE les entrées VF, regroupées par
-// anime avec les saisons étiquetées (« — Saison 2 ») et les films nommés —
-// le site publie une page par saison (« Kimetsu no Yaiba 2/3/4 ») et la
-// liste brute ressemblait à des animes différents. Pure — testée.
-
-export interface OrganizedVfEntry {
-  result: VoiranimeSearchResult;
-  /** Saison déduite (null pour les films/OAV). */
-  season: number | null;
-  isFilm: boolean;
-  baseTitle: string;
-  /** Étiquette prête pour la liste : « Kimetsu no Yaiba — Saison 2 ». */
-  label: string;
-}
-
-const FILM_SLUG_RE = /(^|[-_])(film|movie|oav)([-_]|$)/i;
-
-/**
- * Retire le marqueur de saison final (« Kimetsu no Yaiba 2 », « … R2 »,
- * « … S2 » — 9.18nnn : le « S2 » n'était PAS dépouillé, d'où les écrans
- * « … Isekai Seikatsu S2 — Saison 2 » et les saisons jamais groupées).
- */
-function stripSeasonMarker(title: string): string {
-  const m = title.match(/^(.*?)[\s]+[RrSs]?(\d+)\s*$/);
-  if (m && m[1].trim().length >= 2) return m[1].trim();
-  return title.trim();
-}
-
-/**
- * Regroupe et étiquette les entrées VF : par anime (ordre d'apparition),
- * saisons croissantes puis films/OAV. Marqueurs reconnus : slug trailing
- * « -N » / « -rN » / « -sN » / « -saison-N » (conventions du site), titre
- * final « N » ou « R2 » ; sans marqueur = saison 1 (convention voir-anime,
- * cohérente avec resolveVoiranimeSeason).
- */
-export function organizeVfSelection(entries: VoiranimeSearchResult[]): OrganizedVfEntry[] {
-  const analyzed: OrganizedVfEntry[] = entries.map((e) => {
-    const bare = e.slug.replace(/-vf$/i, "");
-    const isFilm = FILM_SLUG_RE.test(bare) || /\b(film|movie|oav)\b/i.test(e.title);
-    // 9.18nnn : préfixe de colon >= 4 caractères — « Re:Zero … » (préfixe
-    // « Re ») se groupait sous la base « re » avec TOUT les « Re:… » du
-    // catalogue ; le groupement par titre complet est le bon.
-    const colon = e.title.match(/^([^:]{4,}):\s*(.+)$/);
-    const slugM =
-      bare.match(/-(\d+)$/) || bare.match(/-r(\d+)$/) ||
-      bare.match(/-s(\d+)$/) || bare.match(/-saison-(\d+)$/);
-    const titleM =
-      e.title.match(/\sR(\d)\s*$/i) ||
-      e.title.match(/\sS(\d+)\s*$/i) || // 9.18nnn : « … S2 » (titre officiel Re:Zero)
-      e.title.match(/\s(?:season|saison)\s+(\d+)\s*$/i) ||
-      e.title.match(/\s(\d+)\s*$/);
-    const explicit = !!(slugM || titleM); // marqueur de saison RÉEL (pas le défaut)
-    const season = isFilm || !explicit ? (explicit ? parseInt((slugM || titleM)![1], 10) : 1) : parseInt((slugM || titleM)![1], 10);
-
-    // Clé de regroupement : préfixe avant « : » (les saisons d'un même anime
-    // partagent le préfixe), sinon le titre sans son marqueur.
-    const groupKey = stripSeasonMarker(colon ? colon[1] : e.title);
-    let label: string;
-    if (isFilm) {
-      const sub = colon ? colon[2].trim() : "";
-      label = sub ? `${groupKey} — Film : ${sub}` : `${groupKey} — Film`;
-    } else if (explicit) {
-      label = `${stripSeasonMarker(e.title)} — Saison ${season}`;
-    } else if (colon) {
-      // Sous-titre distinctif SANS marqueur de saison (ex. « Mugen
-      // Ressha-hen », un film non marqué) : titre complet, honnête —
-      // on n'invente pas une « Saison 1 » qui pourrait être fausse.
-      label = e.title;
-    } else {
-      label = `${groupKey} — Saison 1`; // convention voir-anime (cf. resolveVoiranimeSeason)
-    }
-    return { result: e, season: isFilm ? null : season, isFilm, baseTitle: groupKey, label };
+    const title =
+      ($(el).find(".search-title").text() || $(el).find("img").attr("alt") || slug).trim();
+    out.push({ title, url: `${VOIRANIME_ORIGIN}/${slug}.html`, slug, isVf: false });
   });
+  return out;
+}
 
-  // Groupement par anime (clé = base, ordre de première apparition).
-  const groups: Array<{ base: string; items: OrganizedVfEntry[] }> = [];
-  for (const a of analyzed) {
-    const key = a.baseTitle.toLowerCase();
-    let g = groups.find((x) => x.base === key);
-    if (!g) { g = { base: key, items: [] }; groups.push(g); }
-    g.items.push(a);
-  }
-  const out: OrganizedVfEntry[] = [];
-  for (const g of groups) {
-    g.items.sort((x, y) => {
-      if (x.isFilm !== y.isFilm) return x.isFilm ? 1 : -1;
-      if (!x.isFilm) return (x.season ?? 99) - (y.season ?? 99);
-      return x.label.localeCompare(y.label, "fr");
-    });
-    out.push(...g.items);
+async function postSearch(query: string): Promise<string> {
+  const body = new URLSearchParams();
+  body.append("query", query);
+  body.append("page", "1");
+  const res = await axios.post(`${VOIRANIME_ORIGIN}/engine/ajax/search.php`, body, {
+    headers: {
+      "User-Agent": UA,
+      "Content-Type": "application/x-www-form-urlencoded",
+      "X-Requested-With": "XMLHttpRequest",
+      Referer: `${VOIRANIME_ORIGIN}/`,
+      Origin: VOIRANIME_ORIGIN
+    },
+    timeout: PAGE_TIMEOUT_MS,
+    ...animeProxyOptions()
+  });
+  return typeof res.data === "string" ? res.data : "";
+}
+
+/**
+ * Recherche + sonde de langue : une fiche VF-only -> entree VF ; VOSTFR-only
+ * -> entree VOSTFR ; mixte -> deux entrees jumelees (VF + VOSTFR, slug
+ * « ~vostfr » pour le jumeau). Les fiches au-dela de LANGUAGE_PROBE_LIMIT
+ * partent sans langue (jamais perdues, juste non etiquetees).
+ */
+async function searchWithLanguages(query: string): Promise<Array<VoiranimeSearchResult & { language: "VF" | "VOSTFR" | null }>> {
+  const html = await postSearch(query);
+  const items = parseVoiranimeSearch(html);
+  if (!items.length) return [];
+  const out: Array<VoiranimeSearchResult & { language: "VF" | "VOSTFR" | null }> = [];
+  const probeSlice = items.slice(0, LANGUAGE_PROBE_LIMIT);
+  const probed = await Promise.all(
+    probeSlice.map(async (it) => ({ it, langs: await voiranimeSeasonLanguages(it.url) }))
+  );
+  const langBySlug = new Map(probed.map((p) => [p.it.slug, p.langs]));
+  for (const it of items) {
+    const langs = langBySlug.get(it.slug) || null;
+    if (!langs) {
+      out.push({ ...it, language: null });
+      continue;
+    }
+    if (langs.hasVf) out.push({ ...it, isVf: true, language: "VF" });
+    // Jumeau VOSTFR (suffixe seulement si la fiche porte AUSSI du VF —
+    // sinon le slug nu suffit, il n y a pas d ambiguite).
+    if (langs.hasVostfr) {
+      out.push(
+        langs.hasVf
+          ? { ...it, slug: `${it.slug}~vostfr`, isVf: false, language: "VOSTFR" }
+          : { ...it, isVf: false, language: "VOSTFR" }
+      );
+    }
   }
   return out;
 }
 
-export async function voiranimeSearch(query: string): Promise<VoiranimeSearchResult[]> {
-  // 9.18nnn (retour terrain 18/10) : l'ancienne recherche unique `/?s=…`
-  // (WordPress générique, tous types de posts, correspondance sur
-  // titre+contenu) rate des titres que le SITE trouve : « rezero » ne
-  // contient pas « Re:Zero » (les deux-points !) — 2 entrées remontées sur
-  // les ~6 du catalogue, et des « aucun résultat » pour des animes pourtant
-  // présents. Le formulaire Madara du site poste `?s=…&post_type=wp-manga`
-  // (recherche restreinte aux fiches anime) : on interroge les DEUX en
-  // parallèle et on fusionne (dédup par slug) — l'union ne peut qu'élargir.
-  const urls = [
-    `${VOIRANIME_ORIGIN}/?s=${encodeURIComponent(query)}&post_type=wp-manga`,
-    `${VOIRANIME_ORIGIN}/?s=${encodeURIComponent(query)}`,
-  ];
-  const settled = await Promise.allSettled(urls.map((u) => fetchHtml(u)));
-  const merged: VoiranimeSearchResult[] = [];
-  const seen = new Set<string>();
-  let contributing = 0;
-  for (const r of settled) {
-    if (r.status !== "fulfilled") continue;
-    const parsed = parseVoiranimeSearch(r.value);
-    if (parsed.length) contributing++;
-    for (const e of parsed) {
-      if (seen.has(e.slug)) continue;
-      seen.add(e.slug);
-      merged.push(e);
-    }
-  }
-  if (contributing > 1) {
-    console.log(`[NOVABOX] recherche va « ${query} » : ${merged.length} entrée(s) après fusion des deux modes de recherche du site`);
-  }
-  if (merged.length === 0) {
-    const failed = settled.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
-    if (failed) {
-      // Au moins une requête a échoué réseau : erreur honnête plutôt qu'un
-      // faux « aucun résultat ».
-      throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
-    }
-  }
-  return merged;
-}
-
 /**
- * 9.18ppp : décompose un slug en franchise — base (sans langue ni marqueur
- * de saison), saison détectée, langue structurelle. Pur. « …-s4-vf » →
- * base « … », saison 4, VF ; « …-vf » → saison null (convention S1) ;
- * « mushoku-tensei-3-vf » → saison 3 (marqueur numérique nu du site).
+ * Recherche publique. Semantique WordPress heritee : [] quand le catalogue
+ * n a rien (l appelant gere les variantes de requete et l affichage honnete).
  */
-export function voiranimeSlugFamily(slug: string): { base: string; season: number | null; language: "VF" | "VOSTFR" | null } {
-  const s = (slug || "").toLowerCase().replace(/\/+$/, "");
+export async function voiranimeSearch(query: string): Promise<VoiranimeSearchResult[]> {
+  try {
+    return await searchWithLanguages(query);
+  } catch (e) {
+    console.log(`[NOVABOX] recherche voiranime indisponible : ${e instanceof Error ? e.message : e}`);
+    return [];
+  }
+}
+
+/** Pur : base/season d un slug DLE (ignore le marqueur ~vostfr). */
+export function voiranimeSlugFamily(slug: string): {
+  base: string;
+  season: number | null;
+  language: "VF" | "VOSTFR" | null;
+} {
+  const s = (slug || "")
+    .toLowerCase()
+    .replace(/~vostfr$/, "")
+    .replace(/^\/?(\d+)-/, "")
+    .replace(/\.html$/, "");
   let language: "VF" | "VOSTFR" | null = null;
-  let rest = s;
-  if (/(^|[-_])vost(?:fr)?$/.test(rest)) {
-    language = "VOSTFR";
-    rest = rest.replace(/[-_]vost(?:fr)?$/, "");
-  } else if (/(^|[-_])vf$/.test(rest)) {
-    language = "VF";
-    rest = rest.replace(/[-_]vf$/, "");
-  }
+  if (/~vostfr$/.test((slug || "").toLowerCase())) language = "VOSTFR";
   let season: number | null = null;
-  const m =
-    rest.match(/-saison-(\d+)$/) || rest.match(/-s(\d+)$/) ||
-    rest.match(/-r(\d+)$/) || rest.match(/-(\d+)$/);
-  if (m && m.index !== undefined) {
-    season = parseInt(m[1], 10);
-    rest = rest.slice(0, m.index);
-  }
-  return { base: rest, season, language };
+  const m = s.match(/-saison-(\d+)(?:-|$)/) || s.match(/-s(\d+)(?:-|$)/);
+  if (m) season = parseInt(m[1], 10);
+  const base = s.replace(/-saison-\d+/, "").replace(/-\d{4}$/, "");
+  return { base, season, language };
 }
 
 /**
- * 9.18ppp (terrain 18/10 04:41) : la recherche du site rate des SAISONS
- * entières d'une franchise — « rezero » ne matche pas « Re:Zero » dans le
- * titre (WordPress cherche le mot entier, deux-points compris), donc seules
- * les pages dont le CONTENU contient la requête remontent : 2 saisons VF
- * sur 4 (lien owner : …/rezero-kara-hajimeru-isekai-seikatsu-s4-vf/).
- * Correctif générique, sans aucune URL devinée : dès qu'une saison d'une
- * franchise est trouvée, on RECHERCHE LE TITRE DE BASE de la franchise —
- * tous les titres de ses saisons le contiennent (le titre matche le titre).
- * Les résultats hors franchise sont filtrés par base de slug (pas de bruit),
- * la fusion est dédupliquée, ≤ 3 familles (latence), et un échec réseau
- * laisse la liste inchangée — jamais de régression.
+ * 9.18ppp heritee : la recherche peut rater des saisons d une franchise —
+ * des qu une famille est trouvee, on RECHERCHE LE TITRE DE BASE (le titre
+ * matche le titre). DLE : fusion dedupliquee par url, echec reseau = liste
+ * inchangee.
  */
 export async function completeVoiranimeFranchises(
   results: VoiranimeSearchResult[]
@@ -278,27 +283,28 @@ export async function completeVoiranimeFranchises(
     if (list) list.push(r);
     else families.set(base, [r]);
   }
-  const seen = new Set(results.map((r) => r.slug));
+  const seen = new Set(results.map((r) => `${r.slug}|${r.url}`));
   const additions = await Promise.all(
     Array.from(families.entries())
       .slice(0, 3)
       .map(async ([base, members]) => {
         try {
-          // Titre le plus court de la famille (= titre de base de la franchise).
           const title = members
-            .map((m) => stripSeasonMarker(m.title).replace(/\s*\(vf\)\s*$/i, "").trim())
+            .map((m) => m.title.replace(/\s*\(\d{4}\)\s*$/, "").trim())
+            .map((t) => t.replace(/\s*[-–]\s*saison\s*\d+\s*$/i, "").trim())
             .filter((t) => t.length >= 3)
             .sort((a, b) => a.length - b.length)[0];
           if (!title) return [] as VoiranimeSearchResult[];
-          const html = await fetchHtml(
-            `${VOIRANIME_ORIGIN}/?s=${encodeURIComponent(title)}&post_type=wp-manga`
-          );
-          const fresh = parseVoiranimeSearch(html).filter((f) => {
-            if (!f.slug || seen.has(f.slug)) return false;
-            const fb = voiranimeSlugFamily(f.slug).base;
-            return fb === base || fb.startsWith(`${base}-`);
-          });
-          for (const f of fresh) seen.add(f.slug);
+          // La langue sondee fait partie du contrat public : elle est
+          // conservee (animeSources en depend pour language/subtitle).
+          const fresh = (await searchWithLanguages(title))
+            .filter((f) => {
+              const key = `${f.slug}|${f.url}`;
+              if (seen.has(key)) return false;
+              const fb = voiranimeSlugFamily(f.slug).base;
+              return fb === base || fb.startsWith(`${base}-`);
+            });
+          for (const f of fresh) seen.add(`${f.slug}|${f.url}`);
           if (fresh.length) {
             console.log(
               `[NOVABOX] complétion « ${title} » : +${fresh.length} entrée(s) — saisons retrouvées via le titre de la franchise`
@@ -314,107 +320,216 @@ export async function completeVoiranimeFranchises(
   return flat.length ? [...results, ...flat] : results;
 }
 
+// ---------------------------------------------------------------------------
+// Episodes + lecteurs (l API sert TOUT en un appel)
+// ---------------------------------------------------------------------------
+
 export interface VoiranimeEpisode {
-  n: number; // episode number from the URL (0 for film/oav)
-  url: string;
-  label: string; // "Épisode N" | "Film" | "OAV"
+  n: number; // numero d episode (1-based ; 0 = sans numero)
+  url: string; // handle : {fiche}#vaep={vf|vostfr}:{n}
+  label: string; // « Épisode N »
+}
+
+const LANG_KEYS = ["vf", "vostfr"] as const;
+type LangKey = (typeof LANG_KEYS)[number];
+
+/** Pur : carte JSON -> liste positionnelle triee. */
+export function voiranimeEpisodesFromMap(
+  map: VoiranimeEpisodeMap,
+  ficheUrl: string,
+  langKey: string
+): VoiranimeEpisode[] {
+  const nums = Object.keys(map)
+    .map((k) => parseInt(k, 10))
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => a - b);
+  return nums.map((n) => ({
+    n,
+    url: `${ficheUrl}#vaep=${langKey}:${n}`,
+    label: `Épisode ${n}`
+  }));
+}
+
+function handleOf(url: string): { newsId: number; lang: LangKey; n: number } | null {
+  const m = String(url || "").match(/#vaep=(vf|vostfr):(\d+)$/);
+  if (!m) return null;
+  const newsId = parseVoiranimeNewsId(url);
+  if (!newsId) return null;
+  return { newsId, lang: m[1] as LangKey, n: parseInt(m[2], 10) };
 }
 
 /**
- * Parses an anime page into its episode list (exported for tests).
- * Episode URLs end with -NN-vf/ or -NN-vostfr/; films/OAVs use film-/oav-
- * prefixes without a number.
+ * Episodes d une saison dans la langue demandee (repli : l autre langue si
+ * la carte demandee est vide — honnete, la langue reellement servie est
+ * visible via l appelant). Le resultat est MIS EN CACHE cote episodes API.
  */
-export function parseVoiranimeEpisodes(html: string, animeUrl: string): VoiranimeEpisode[] {
-  if (!html) return [];
-  const $ = cheerio.load(html);
-  const base = animeUrl.replace(/\/$/, "");
-  const slug = base.split("/").pop() || "";
-  const out: VoiranimeEpisode[] = [];
-  const seen = new Set<string>();
-
-  $(`a[href*='/${slug}/']`).each((_, el) => {
-    const href = $(el).attr("href") || "";
-    const m = href.match(new RegExp(`^${base}/(.+)$`, "i"));
-    if (!m) return;
-    const tail = m[1].replace(/\/$/, "");
-    if (tail.includes("/")) return; // sub-path, not an episode
-    const key = tail.toLowerCase();
-    if (seen.has(key)) return;
-
-    const epNum = tail.match(/-(\d+)-(?:vf|vostfr)$/i);
-    if (epNum) {
-      seen.add(key);
-      out.push({ n: parseInt(epNum[1], 10), url: `${base}/${tail}/`, label: `Épisode ${parseInt(epNum[1], 10)}` });
-      return;
-    }
-    if (/^(film|oav|movie)-/.test(key) || /-(film|oav|movie)$/i.test(key)) {
-      seen.add(key);
-      const label = key.startsWith("film") || /film/.test(key) ? "Film" : "OAV";
-      out.push({ n: 0, url: `${base}/${tail}/`, label });
-    }
-  });
-
-  out.sort((a, b) => a.n - b.n);
-  return out;
+export async function voiranimeEpisodes(
+  animeUrl: string,
+  lang?: string | null
+): Promise<VoiranimeEpisode[]> {
+  const newsId = parseVoiranimeNewsId(animeUrl);
+  if (!newsId) return [];
+  const map = await fetchEpisodesMap(newsId);
+  if (!map) return [];
+  const wantLang = String(lang || "").trim().toUpperCase();
+  const want: LangKey =
+    wantLang === "VOSTFR"
+      ? "vostfr"
+      : wantLang === "VF"
+        ? "vf"
+        : Object.keys(map.vf).length
+          ? "vf"
+          : "vostfr";
+  const chosen = Object.keys(map[want]).length ? map[want] : Object.keys(map.vf).length ? map.vf : map.vostfr;
+  const langKey: LangKey = chosen === map.vf ? "vf" : "vostfr";
+  // Le handle s appuie sur l URL fiche passe par l appelant (son newsid
+  // est deja la source de verite de cette resolution).
+  const base = String(animeUrl || "").split("#")[0];
+  return voiranimeEpisodesFromMap(chosen, base, langKey);
 }
 
-/** Episode list of a VoirAnime entry. */
-export async function voiranimeEpisodes(animeUrl: string): Promise<VoiranimeEpisode[]> {
-  const html = await fetchHtml(animeUrl);
-  return parseVoiranimeEpisodes(html, animeUrl);
+/** Preference d hebergeur : vidzy d abord (HLS, le plus rapide et le mieux supporte par l extracteur). */
+const PLAYER_PREFERENCE = ["vidzy", "luluvid", "lplaygo", "luluvdo", "lulustream", "filemoon", "uqload", "sibnet"];
+
+function rankPlayer(host: string): number {
+  const h = (host || "").toLowerCase();
+  const i = PLAYER_PREFERENCE.findIndex((p) => h.includes(p));
+  return i === -1 ? PLAYER_PREFERENCE.length : i;
 }
 
-/**
- * Parses an episode page and returns the player embed URL (voembed.net or
- * any iframe embed host). Exported for tests.
- */
-export function parseVoiranimePlayer(html: string): string | null {
-  if (!html) return null;
-  const $ = cheerio.load(html);
-  let found: string | null = null;
-  $("iframe").each((_, el) => {
-    if (found) return;
-    const src = $(el).attr("src") || $(el).attr("data-src") || "";
-    if (/^https?:\/\/[^/]+\/embed-/i.test(src) || /(embed|player)[^/]*\.[a-z]{2,}\//i.test(src)) {
-      found = src;
-    }
-  });
-  if (!found) {
-    const m = html.match(/https?:\/\/[^\s"'<>]+\/embed-[a-z0-9-]+\.html/i);
-    if (m) found = m[0];
-  }
-  return found;
+/** Tous les miroirs d un episode (ordre de preference), depuis le handle. */
+export async function voiranimeEpisodeMirrors(episodeUrl: string): Promise<string[]> {
+  const h = handleOf(episodeUrl);
+  if (!h) return [];
+  const map = await fetchEpisodesMap(h.newsId);
+  if (!map) return [];
+  const ep = map[h.lang][String(h.n)];
+  if (!ep) return [];
+  return Object.entries(ep)
+    .sort((a, b) => rankPlayer(a[0]) - rankPlayer(b[0]) || a[0].localeCompare(b[0]))
+    .map(([, url]) => url)
+    .filter(Boolean);
 }
 
-/** Player embed URL for one episode page. */
+/** Le meilleur miroir d un episode (contrat historique : 1 URL ou null). */
 export async function voiranimeEpisodePlayer(episodeUrl: string): Promise<string | null> {
-  try {
-    const html = await fetchHtml(episodeUrl);
-    return parseVoiranimePlayer(html);
-  } catch {
-    return null;
+  const mirrors = await voiranimeEpisodeMirrors(episodeUrl);
+  return mirrors[0] ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Season resolution + organisation d ecran (semantique DLE)
+// ---------------------------------------------------------------------------
+
+/** True when a slug/href identified a VF entry (WordPress) — DLE : plus de suffixe, toujours faux. */
+export function isVoiranimeVfSlug(_slugOrUrl: string): boolean {
+  return false;
+}
+
+const FILM_SLUG_RE = /(^|[-_])(film|movie|oav)([-_]|$)/i;
+
+/**
+ * Terrain 05/12 : les FILMS DLE portent -saison-1-<annee> dans leur slug
+ * (« l-ep-e-de-lempereur-mage-saison-1-2023 ») SANS jamais « Saison » dans
+ * le titre, tandis que les series ont « - Saison N » litteral au titre.
+ * Un slug -saison-N avec un titre muet = contenu autonome (film).
+ */
+function isVoiranimeFilmEntry(slug: string, title: string): boolean {
+  if (FILM_SLUG_RE.test(slug || "")) return true;
+  if (/\b(film|movie|oav)\b/i.test(title || "")) return true;
+  if (!/saison\s*\d+/i.test(title || "")) {
+    return /-saison-\d+-\d{4}/.test((slug || "").replace(/~vostfr$/, ""));
   }
+  return false;
 }
 
 /**
- * Picks the VF entry matching a requested season number from a franchise's
- * VF entries: an entry whose title/slug carries the number (e.g. "R2",
- * "-2", "season 2") wins; season 1 falls back to the first VF entry.
- * Exported for tests.
+ * Choisi l entree de la saison demandee. DLE : le marqueur de saison est
+ * « -saison-N » dans le slug ou « Saison N » dans le titre (l annee finale
+ * du slug n est PAS un numero de saison). Repli : la premiere entree (s1).
  */
 export function resolveVoiranimeSeason(
-  vfEntries: VoiranimeSearchResult[],
-  requestedSeason: number
-): VoiranimeSearchResult | null {
-  if (vfEntries.length === 0) return null;
-  for (const e of vfEntries) {
-    const hay = `${e.title} ${e.slug}`.toLowerCase();
-    // explicit season markers
-    if (new RegExp(`(^|[^0-9])(s|saison|season)[ .-]?${requestedSeason}([^0-9]|$)`).test(hay)) return e;
-    // trailing number in the slug ("...-2-vf") or title ("... 2")
-    if (new RegExp(`(^|[^0-9])${requestedSeason}([^0-9]|$)`).test(hay)) return e;
+  asEntries: Array<{ title: string; slug: string; url: string; isVf?: boolean }>,
+  targetSeasonNum: number
+): { title: string; slug: string; url: string; isVf?: boolean } | null {
+  if (!asEntries || !asEntries.length) return null;
+  const seasonOf = (e: { slug: string; title: string }): number | null => {
+    // Terrain 05/12 : les TITRES des series portent « - Saison N » litteral
+    // (« Black Clover - Saison 2 ») ; les FILMS portent parfois -saison-1
+    // dans le slug (« l-ep-e-de-lempereur-mage-saison-1-2023 ») sans
+    // jamais « Saison » dans le titre. Le titre est donc le signal le
+    // plus fiable, le slug le second.
+    let m = (e.title || "").match(/saison\s*(\d+)/i);
+    if (m) return parseInt(m[1], 10);
+    const slug = (e.slug || "").replace(/~vostfr$/, "");
+    m = slug.match(/-saison-(\d+)(?:-|$)/);
+    if (m) return parseInt(m[1], 10);
+    return null;
+  };
+  const titleSaysSeason = (e: { title: string }) => /saison\s*\d+/i.test(e.title || "");
+  const nonFilm = asEntries.filter((e) => !isVoiranimeFilmEntry(e.slug, e.title));
+  // Series (titre « Saison N ») avant le reste — un film au slug
+  // -saison-1 ne doit jamais voler la place de la serie.
+  const series = nonFilm.filter(titleSaysSeason);
+  const pool = (series.length ? series : nonFilm.length ? nonFilm : asEntries).slice();
+  const exact = pool.find((e) => seasonOf(e) === targetSeasonNum);
+  if (exact) return exact;
+  if (targetSeasonNum === 1) {
+    const unmarked = pool.find((e) => seasonOf(e) === null);
+    if (unmarked) return unmarked;
   }
-  if (requestedSeason <= 1) return vfEntries[0];
-  return null;
+  return pool[0] ?? null;
+}
+
+export interface OrganizedVfEntry {
+  result: VoiranimeSearchResult;
+  /** Saison déduite (null pour les films/OAV). */
+  season: number | null;
+  isFilm: boolean;
+  baseTitle: string;
+  /** Étiquette prête pour la liste : « Black Clover — Saison 2 ». */
+  label: string;
+}
+
+/**
+ * Regroupe et étiquette les entrées : par franchise (ordre d apparition),
+ * saisons croissantes puis films. DLE : une entree par saison et langue ;
+ * le marqueur « -saison-N » du slug fait foi, l annee finale est depouillee.
+ */
+export function organizeVfSelection(entries: VoiranimeSearchResult[]): OrganizedVfEntry[] {
+  const analyzed: OrganizedVfEntry[] = entries.map((e) => {
+    const fam = voiranimeSlugFamily(e.slug);
+    const bareTitle = (e.title || e.slug).replace(/\s*\(\d{4}\)\s*$/, "").trim();
+    // DLE : « - Saison N » vit dans le TITRE ; le slug porte aussi
+    // -saison-N (films compris — d ou le detecteur isVoiranimeFilmEntry).
+    const titleSeason = bareTitle.match(/saison\s*(\d+)/i);
+    const season = fam.season ?? (titleSeason ? parseInt(titleSeason[1], 10) : null);
+    const baseTitle = bareTitle.replace(/\s*[-–]?\s*saison\s*\d+\s*$/i, "").trim();
+    const isFilm = isVoiranimeFilmEntry(e.slug, e.title);
+    const label = isFilm
+      ? `${baseTitle} — Film`
+      : season
+        ? `${baseTitle} — Saison ${season}`
+        : baseTitle;
+    return { result: e, season, isFilm, baseTitle, label };
+  });
+  const order = new Map<string, number>();
+  for (const a of analyzed) {
+    if (!order.has(a.baseTitle)) order.set(a.baseTitle, order.size);
+  }
+  const filmGroup = (base: string): boolean =>
+    analyzed.filter((a) => a.baseTitle === base).every((a) => a.isFilm);
+  return [...analyzed]
+    .sort((a, b) => {
+      // Les groupes serie d abord, les groupes film en fin (comme
+      // l ancien ecran WordPress) ; dans un groupe, saisons croissantes.
+      const fa = filmGroup(a.baseTitle) ? 1 : 0;
+      const fb = filmGroup(b.baseTitle) ? 1 : 0;
+      if (fa !== fb) return fa - fb;
+      const ga = order.get(a.baseTitle) ?? 0;
+      const gb = order.get(b.baseTitle) ?? 0;
+      if (ga !== gb) return ga - gb;
+      if (a.isFilm !== b.isFilm) return a.isFilm ? 1 : -1;
+      return (a.season ?? 99) - (b.season ?? 99) || a.label.localeCompare(b.label);
+    });
 }

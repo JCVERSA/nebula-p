@@ -14,7 +14,6 @@
  * can map the URL that actually answered back to its list language.
  */
 
-import { nakanimeSearch, nakanimeSeasons, nakanimeEpisodePlayersDetailed } from "./nakanimeClient.js";
 import { franimeSeasonHasVf, type FranimeVfVerdict } from "./franimeClient.js";
 
 export interface FallbackEpisodeAccess {
@@ -216,8 +215,14 @@ export async function getCrossSourceFallbackMirrors(
 // Real wiring (injected for tests).
 // ---------------------------------------------------------------------------
 
+// Sonde C1 (12/2026) : nakanime.tv répond 404 — le domaine est MORT et le
+// module est orphelin au runtime. Le repli croisé nakanime est désactivé à
+// la source : realDeps résout honnêtement « aucune entrée » au lieu de
+// taper un domaine défunt. Le moteur (deps injectables, tests verts) reste
+// en place — rebrancher un futur catalogue secondaire ne demanderait que
+// ces trois lignes.
 const realDeps: FallbackDeps = {
-  search: query => nakanimeSearch(query),
-  seasons: animeUrl => nakanimeSeasons(animeUrl),
-  players: seasonUrl => nakanimeEpisodePlayersDetailed(seasonUrl)
+  search: async () => [],
+  seasons: async () => [],
+  players: async () => ({ lists: {}, labels: {} })
 };

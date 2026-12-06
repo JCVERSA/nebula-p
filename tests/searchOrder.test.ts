@@ -71,9 +71,10 @@ describe("searchAnime source routing (8.69)", () => {
 
   it("`va` searches the va catalog (VF-first) and never touches fetch.php", async () => {
     const voiranimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
+    // DLE (12/2026) : les resultats portent leur langue SONDEE (twins).
     voiranimeSearch.mockResolvedValue([
-      { title: "Solo Leveling VOSTFR", url: "https://voir-anime.to/anime/solo-leveling-vostfr/", slug: "solo-leveling-vostfr", isVf: false },
-      { title: "Solo Leveling VF", url: "https://voir-anime.to/anime/solo-leveling-vf/", slug: "solo-leveling-vf", isVf: true }
+      { title: "Solo Leveling - Saison 1", url: "https://voiranime.homes/165487-solo-leveling-saison-1-2024.html", slug: "165487-solo-leveling-saison-1-2024~vostfr", isVf: false, language: "VOSTFR" },
+      { title: "Solo Leveling - Saison 1", url: "https://voiranime.homes/165487-solo-leveling-saison-1-2024.html", slug: "165487-solo-leveling-saison-1-2024", isVf: true, language: "VF" }
     ]);
     const { searchAnime } = await loadNovabox();
 
@@ -81,25 +82,28 @@ describe("searchAnime source routing (8.69)", () => {
 
     expect(results).toHaveLength(2);
     expect(results[0].language).toBe("VF"); // VF-first ordering
-    expect(results[0].url).toContain("-vf");
+    expect(results[0].url).toContain("solo-leveling");
     expect(results[1].language).toBe("VOSTFR");
     expect(axiosPostMock).not.toHaveBeenCalled();
   });
 
-  it("9.18ooo : slug nu = page VOSTFR du site (plus d'entrée « sans langue » invisible)", async () => {
+  it("DLE : la langue sondee des resultats est structurelle (jumeau VOSTFR visible, jamais invisible)", async () => {
     const voiranimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
+    // Fiche mixte -> deux entrees jumelees, la langue vient du contrat.
     voiranimeSearch.mockResolvedValue([
       {
-        title: "Re:Zero kara Hajimeru Isekai Seikatsu",
-        url: "https://voir-anime.to/anime/rezero-kara-hajimeru-isekai-seikatsu/",
-        slug: "rezero-kara-hajimeru-isekai-seikatsu",
-        isVf: false,
+        title: "Re:Zero - Saison 1",
+        url: "https://voiranime.homes/140001-rezero-saison-1-2020.html",
+        slug: "140001-rezero-saison-1-2020",
+        isVf: true,
+        language: "VF",
       },
       {
-        title: "Re:Zero kara Hajimeru Isekai Seikatsu S2",
-        url: "https://voir-anime.to/anime/rezero-kara-hajimeru-isekai-seikatsu-s2-vf/",
-        slug: "rezero-kara-hajimeru-isekai-seikatsu-s2-vf",
-        isVf: true,
+        title: "Re:Zero - Saison 1",
+        url: "https://voiranime.homes/140001-rezero-saison-1-2020.html",
+        slug: "140001-rezero-saison-1-2020~vostfr",
+        isVf: false,
+        language: "VOSTFR",
       },
     ]);
     const { searchAnime } = await loadNovabox();
@@ -109,23 +113,26 @@ describe("searchAnime source routing (8.69)", () => {
     expect(results).toHaveLength(2);
     expect(results[0].language).toBe("VF"); // VF-first inchangé
     expect(results[0].subtitle).toBe("VF");
-    expect(results[1].language).toBe("VOSTFR"); // slug nu → VOSTFR (9.18ooo)
+    expect(results[1].language).toBe("VOSTFR"); // jumeau -> VOSTFR
     expect(results[1].subtitle).toBe("VOSTFR");
   });
 
-  it("no flag → the EFFECTIVE DEFAULT (va, 8.96/9.18rrr) — as is never touched", async () => {
+  it("no flag → the EFFECTIVE DEFAULT (as, 9.20/owner 06/12) — va is never touched", async () => {
     const nakanimeSearch0 = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/nakanimeClient.js", "nakanimeSearch");
     nakanimeSearch0.mockClear();
-    const { searchAnime } = await loadNovabox();
-    // L'instance utilisée par CE module régistry-fraîche : impl posée après.
     const voiranimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
-    voiranimeSearch.mockResolvedValue([]);
+    voiranimeSearch.mockClear();
+    axiosPostMock.mockResolvedValue({ data: "<html>no results</html>" });
+    const { searchAnime } = await loadNovabox();
 
     const results = await searchAnime("vinland");
 
-    expect(results).toEqual([]); // réponse vide = la réponse (pas de bascule as)
-    expect(axiosPostMock).not.toHaveBeenCalled(); // fetch.php (as) jamais touché
-    expect(voiranimeSearch).toHaveBeenCalled(); // c'est bien va qui a cherché
+    expect(results).toEqual([]); // réponse vide = la réponse (pas de bascule va)
+    // C'est bien as (fetch.php) qui a cherché — via le retry à variantes
+    // (9.18kkk : « vinland » → variantes, toutes vides ici).
+    expect(axiosPostMock.mock.calls.length).toBeGreaterThan(0);
+    expect(axiosPostMock.mock.calls.every((c: unknown[]) => String(c[0]).includes("fetch.php"))).toBe(true);
+    expect(voiranimeSearch).not.toHaveBeenCalled(); // va jamais touché
     const nakanimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/nakanimeClient.js", "nakanimeSearch");
     expect(nakanimeSearch).not.toHaveBeenCalled();
   });

@@ -15,6 +15,7 @@ import { animeReuseKey, lookupMediaReuse, storeMediaReuse } from "../services/me
 import { buildDownloadPage, registerDownloadPage } from "../services/downloadPage.js";
 import { formatFailedEpisodes, fastLaneMismatch } from "../services/batchRecap.js";
 import { animeProxyOptions } from "../services/scrapingProxy.js";
+import { parseSamaSeasonRefs, resolveSamaLienRefs } from "../services/samaEpisodes.js";
 import { ensureSamaOrigin, samaOrigin } from "../services/samaOrigin.js";
 import { isNakanimeUrl, nakanimeSeasons, nakanimeEpisodePlayers, nakanimeEpisodePlayersDetailed } from "../services/nakanimeClient.js"; // 8.69: dormant mirror — parse helpers only, never searched
 import { recordAnimeChoice } from "../services/animeChoices.js";
@@ -39,7 +40,7 @@ import {
 } from "../services/animeSources.js";
 import {
   voiranimeEpisodes,
-  voiranimeEpisodePlayer,
+  voiranimeEpisodeMirrors,
   resolveVoiranimeSeason,
   type VoiranimeEpisode
 } from "../services/voiranimeClient.js";
@@ -397,36 +398,67 @@ export async function parseEpisodes(jsUrl: string) {
   if (isNakanimeUrl(jsUrl)) {
     return nakanimeEpisodePlayers(jsUrl.replace(/episodes\.js$/, "").replace(/\/$/, ""));
   }
-  if (!(await isPublicFetchTarget(jsUrl, "episode list"))) return {};
-  const res = await axios.get(jsUrl, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    },
-    timeout: 8000,
-    ...animeProxyOptions()
-  });
 
-  const jsContent = res.data;
-  const regex = /(?:var|\/\/var|\/\/\/var)\s+eps(\d+)\s*=\s*\[([\s\S]*?)\]\s*;/gi;
-  let match;
-  const episodeLists: Record<number, string[]> = {};
-
-  while ((match = regex.exec(jsContent)) !== null) {
-    const listId = parseInt(match[1]);
-    const arrayStr = match[2];
-
-    const urlRegex = /'([^']+)'|"([^"]+)"/g;
-    let urlMatch;
-    const urls: string[] = [];
-    while ((urlMatch = urlRegex.exec(arrayStr)) !== null) {
-      urls.push(urlMatch[1] || urlMatch[2]);
+  // 9.20 (terrain 06/12/2026) : episodes.js est MORT (404). La page saison
+  // porte les listes (« var epsN = ["lien:NNN"] ») + epsJeton, résolues via
+  // /api/lien.php — jeton horodaté, donc page et résolution dans la même
+  // passe. Format des listes inchangé : une liste par hébergeur, un entry
+  // par épisode (le câblage aval ne bouge pas).
+  const samaSeasonUrl = jsUrl.replace(/episodes\.js.*$/, "");
+  try {
+    if (await isPublicFetchTarget(samaSeasonUrl, "season page")) {
+      const page = await axios.get(samaSeasonUrl, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        },
+        timeout: 8000,
+        ...animeProxyOptions()
+      });
+      const refs = parseSamaSeasonRefs(String(page.data ?? ""));
+      if (refs) return await resolveSamaLienRefs(samaSeasonUrl, refs);
+      // Page muette (ni jeton ni refs) -> repli historique episodes.js.
     }
-    if (urls.length > 0) {
-      episodeLists[listId] = urls;
-    }
+  } catch (e) {
+    console.log(`[NOVABOX] page saison (episodes 9.20) indisponible : ${e instanceof Error ? e.message : e}`);
   }
 
-  return episodeLists;
+  if (!(await isPublicFetchTarget(jsUrl, "episode list"))) return {};
+  try {
+    const res = await axios.get(jsUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+      },
+      timeout: 8000,
+      ...animeProxyOptions()
+    });
+
+    const jsContent = res.data;
+    const regex = /(?:var|\/\/var|\/\/\/var)\s+eps(\d+)\s*=\s*\[([\s\S]*?)\]\s*;/gi;
+    let match;
+    const episodeLists: Record<number, string[]> = {};
+
+    while ((match = regex.exec(jsContent)) !== null) {
+      const listId = parseInt(match[1]);
+      const arrayStr = match[2];
+
+      const urlRegex = /'([^']+)'|"([^"]+)"/g;
+      let urlMatch;
+      const urls: string[] = [];
+      while ((urlMatch = urlRegex.exec(arrayStr)) !== null) {
+        urls.push(urlMatch[1] || urlMatch[2]);
+      }
+      if (urls.length > 0) {
+        episodeLists[listId] = urls;
+      }
+    }
+
+    return episodeLists;
+  } catch (e) {
+    // episodes.js 404 (nouveau site) : déjà couvert par la voie page saison ;
+    // ici on rend honnêtement « aucune liste » plutôt que de crasher le wiring.
+    console.log(`[NOVABOX] episodes.js indisponible : ${e instanceof Error ? e.message : e}`);
+    return {};
+  }
 }
 
 /**
@@ -571,26 +603,40 @@ export async function fillVoiranimePlayers(session: AnimeSession, indices: numbe
   if (!session.voiranimeEpisodes || !session.voiranimeAnimeUrl) return;
   const lists: Record<number, string[]> = session.episodes || { 1: new Array(session.voiranimeEpisodes.length).fill("") };
   const labels = session.episodeListLabels || {};
-  let host = "voembed";
+  // DLE (12/2026) : l API episodes sert TOUS les miroirs d un coup — on
+  // remplit jusqu a 3 listes (une par hebergeur, ordre de preference :
+  // vidzy puis luluvid) : la redondance anti-perte du moteur de
+  // telechargement s applique enfin a ce catalogue (avant : 1 seul miroir).
+  const MIRROR_LISTS = [1, 2, 3];
+  for (const k of MIRROR_LISTS) {
+    lists[k] = lists[k] && lists[k].length === session.voiranimeEpisodes.length
+      ? lists[k]
+      : new Array(session.voiranimeEpisodes.length).fill("");
+  }
   try {
     for (const idx of indices) {
       const ep = session.voiranimeEpisodes[idx];
       if (!ep) continue;
-      const player = await voiranimeEpisodePlayer(ep.url);
-      if (player) {
-        lists[1][idx] = player;
-        try {
-          host = new URL(player).hostname;
-        } catch {}
-      }
+      const mirrors = await voiranimeEpisodeMirrors(ep.url);
+      MIRROR_LISTS.forEach((k, i) => {
+        const url = mirrors[i];
+        if (url) lists[k][idx] = url;
+      });
     }
   } catch {}
-  if ((lists[1] || []).some(Boolean)) {
-    // 8.78 (bug isVf) : le label VF "par construction" (audit 8.9, epoque ou
-    // seul le VF va existait dans le pipeline) mentait pour une saison
-    // VOSTFR — splitMirrorsByLanguage jettait alors le seul vrai miroir va
-    // en secondaire. La saison cablee porte sa langue REELLE (policy 8.69).
-    labels[1] = { host, language: session.selectedLanguage || "VF" };
+  // 8.78 (bug isVf) : le label VF "par construction" (audit 8.9, epoque ou
+  // seul le VF va existait dans le pipeline) mentait pour une saison
+  // VOSTFR — splitMirrorsByLanguage jettait alors le seul vrai miroir va
+  // en secondaire. La saison cablee porte sa langue REELLE (policy 8.69).
+  for (const k of MIRROR_LISTS) {
+    if ((lists[k] || []).some(Boolean)) {
+      const first = (lists[k] || []).find(Boolean) || "";
+      let host = "miroir"; // neutre (8.42 : jamais de nom de source privee)
+      try {
+        host = new URL(first).hostname;
+      } catch {}
+      labels[k] = { host, language: session.selectedLanguage || "VF" };
+    }
   }
   session.episodes = lists;
   session.episodeListLabels = labels;
@@ -934,7 +980,11 @@ async function executeQuickDownloadPipeline(
     session.pipelineStartedAt = session.pipelineStartedAt || tPlayers;
     let totalEpisodes = 0;
     if (targetSeason.isVoiranime) {
-      const vaEps = voiranimeSelectableEpisodes(await voiranimeEpisodes(targetSeason.url));
+      // DLE : la langue demandee oriente la carte (vf/vostfr) de l API
+      // episodes ; wired.language est la langue reelle de l entree choisie.
+      const vaEps = voiranimeSelectableEpisodes(
+        await voiranimeEpisodes(targetSeason.url, wired.language ?? effectiveWant)
+      );
       if (vaEps.length === 0) {
         clearUserSession(context.sender);
         return context.reply("❌ *Erreur:* Aucun épisode numéroté trouvé pour cette saison.");
@@ -1737,7 +1787,9 @@ const animeCommand: BotCommand = {
           if (selectedSeason.isVoiranime) {
             // voiranime VF season (audit 8.17): positional episode list instead
             // of nakanime episodes.js; players are resolved lazily later.
-            const vaEps = voiranimeSelectableEpisodes(await voiranimeEpisodes(selectedSeason.url));
+            const vaEps = voiranimeSelectableEpisodes(
+              await voiranimeEpisodes(selectedSeason.url, session.selectedLanguage ?? undefined)
+            );
             if (vaEps.length === 0) {
               clearUserSession(sender);
               return context.reply(`❌ *Erreur :* aucun épisode numéroté trouvé pour cette entrée. Session terminée.`);

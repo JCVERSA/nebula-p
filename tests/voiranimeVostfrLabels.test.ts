@@ -15,11 +15,15 @@ import type { AnimeSession } from "../src/bot/commands/novabox.js";
 
 const PLAYER_URL = "https://voembed.xyz/embed-abc123.html";
 
+// DLE (12/2026) : fillVoiranimePlayers consomme TOUS les miroirs
+// (voiranimeEpisodeMirrors) pour remplir plusieurs listes — le mock fournit
+// un seul miroir, comme l ancien voiranimeEpisodePlayer.
 vi.mock("../src/bot/services/voiranimeClient.js", async (importOriginal) => {
   const original = await importOriginal<Record<string, unknown>>();
   return {
     ...original,
     voiranimeEpisodePlayer: vi.fn(async () => PLAYER_URL),
+    voiranimeEpisodeMirrors: vi.fn(async () => [PLAYER_URL]),
   };
 });
 

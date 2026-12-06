@@ -1,0 +1,120 @@
+name: Nebula Sonde fournisseurs
+
+# Sonde reseau manuelle (meme pattern que la Sonde anime-sama de
+# novay.yml) : evalue les fournisseurs d'anime qui remplacent
+# voir-anime.to (mort le 13/11 - domaine dereference) depuis une IP
+# datacenter, la meme classe que le VPS du bot (le sandbox n'a pas
+# acces aux sites).
+# Declenchee UNIQUEMENT par [nprobe] dans le message de commit, ou par
+# workflow_dispatch. Outil de diagnostic : le job finit vert des que la
+# sonde a produit ses donnees.
+
+on:
+  push:
+    branches: [arena/01a05555-p]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write   # publier le check-run "Sonde verdicts" via l API
+
+jobs:
+  probe:
+    name: Sonde fournisseurs anime
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[nprobe]'))
+    runs-on: ubuntu-24.04  # epingle : ubuntu-latest passe a Ubuntu 26 le 19/10/2026
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Preparation (ffprobe)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null 2>&1 || true
+          ffprobe -version 2>/dev/null | head -n 1 || echo "::error::ffprobe indisponible"
+
+      - name: Sonde fournisseurs
+        run: |
+          set +e
+          python3 scripts/nebula-provider-probe.py 2>&1 | tee probe.log
+          status=${PIPESTATUS[0]}
+          set -e
+          # Le script est cense toujours sortir 0 (outil de diagnostic) ;
+          # un crash ici = bug de la sonde, pas un verdict fournisseur.
+          if [ "$status" -ne 0 ]; then
+            echo "::error::la sonde a crashe (code $status) - voir probe.log"
+            exit "$status"
+          fi
+
+      # L API d annotations plafonne a ~10 messages : on n emit QUE les
+      # verdicts numerotes (pas les entetes de section) pour tenir dans
+      # la limite ; le log complet est l artifact probe-log.
+      # Le pipeline ::notice:: s est montre peu fiable (run du 05/12 :
+      # 0 annotation malgre des etapes vertes) : le runner publie LUI-MEME
+      # un check-run "Sonde verdicts" via l API Checks + un resume de job.
+      - name: Verdicts (API Checks + resume)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -e
+          python3 - <<'PYEOF' > /tmp/check-body.json
+          import json
+          verdicts = []
+          try:
+              for l in open("probe.log", encoding="utf-8", errors="replace"):
+                  l = l.rstrip("\n")
+                  if l.startswith("VERDICT "):
+                      verdicts.append(l)
+          except FileNotFoundError:
+              pass
+          annotations = [
+              {"path": "scripts/nebula-provider-probe.py", "start_line": 1, "end_line": 1,
+               "annotation_level": "notice", "message": v[:240], "title": "Sonde"}
+              for v in verdicts[:10]
+          ]
+          summary = "\n".join(f"- {v}" for v in verdicts) or "aucun verdict"
+          body = {
+              "name": "Sonde verdicts fournisseurs",
+              "head_sha": __import__("os").environ["SHA"],
+              "status": "completed",
+              "conclusion": "success",
+              "output": {
+                  "title": "Verdicts de la sonde fournisseurs anime",
+                  "summary": summary[:65000],
+                  "annotations": annotations,
+              },
+          }
+          json.dump(body, __import__("sys").stdout)
+          PYEOF
+          # resume visible dans la page du run
+          {
+            echo "## Verdicts de la sonde fournisseurs"
+            echo
+            grep -E '^VERDICT' probe.log | sed 's/^VERDICT /- /' || echo "- aucun verdict"
+          } >> "$GITHUB_STEP_SUMMARY" || true
+          if gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" --input /tmp/check-body.json > /dev/null; then
+            echo "check-run Sonde verdicts publie"
+          else
+            echo "::warning::publication du check-run echouee - verdicts dans le resume du job et l artifact"
+          fi
+
+      - name: Annotations (notices)
+        if: always()
+        run: |
+          set +e
+          grep -E '^VERDICT [A-D][0-9]' probe.log | while IFS= read -r l; do
+            echo "::notice::${l:0:240}"
+          done
+          # Le job Sonde finit VERT : ses donnees valent succes (lecon
+          # 12b78e4 - un outil de diagnostic ne doit pas finir rouge).
+          true
+
+      - name: Upload du log de sonde (toujours)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nebula-provider-probe-log
+          path: probe.log
+          if-no-files-found: ignore

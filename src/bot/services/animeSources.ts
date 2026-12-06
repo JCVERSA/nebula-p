@@ -31,23 +31,26 @@ export type AnimeSourceId = "as" | "va" | "jt";
 export type SeasonLanguage = "VF" | "VOSTFR" | null;
 
 /**
- * Default catalog when the user types no flag. Owner decision 2026-10-10
- * (8.96): voir-anime (va) — the VF catalog, aligned with the VF-by-default
- * language policy and the .w watcher. 9.18rrr (owner 18/10): VOSTFR
- * downloads come from va TOO (VOSTFR coverage complete since ooo/ppp).
- * `.a as <titre>` reaches the other catalog explicitly.
+ * Default catalog when the user types no flag. Owner decision 06/12/2026 :
+ * anime-sama (as) — VPS-fiable (recherche+saisons+lecteurs confirmés, pas de
+ * mur Cloudflare), parseur episodes réparé (9.20 : page saison + epsJeton +
+ * api/lien.php). Historique : 8.96 (18/10) avait fixé va après la mort du
+ * voir-anime.to ; va reste le catalogue VF explicite (`.a va`) et le repli
+ * du kill-switch. Note produit : as est VOSTFR-majoritaire — l écran par
+ * défaut le dit honnêtement (note « aucune entrée VF »), la VF reste à un
+ * `.a vf` via la bascule 8.95.
  */
-export const DEFAULT_ANIME_SOURCE: AnimeSourceId = "va";
+export const DEFAULT_ANIME_SOURCE: AnimeSourceId = "as";
 
 /**
  * 8.96 — effective default: the implicit default must NEVER crash when the
- * operator disabled voir-anime (NEBULA_VOIRANIME_DISABLED=1) — it falls
- * back to the full catalog instead.
+ * operator disabled the default catalog (kill-switch env) — it falls back to
+ * the other catalog instead.
  */
 export function effectiveDefaultSource(): AnimeSourceId {
-  return DEFAULT_ANIME_SOURCE === "va" && process.env.NEBULA_VOIRANIME_DISABLED === "1"
-    ? "as"
-    : DEFAULT_ANIME_SOURCE;
+  if (DEFAULT_ANIME_SOURCE === "as" && process.env.NEBULA_SAMA_DISABLED === "1") return "va";
+  if (DEFAULT_ANIME_SOURCE === "va" && process.env.NEBULA_VOIRANIME_DISABLED === "1") return "as";
+  return DEFAULT_ANIME_SOURCE;
 }
 
 /** Error code surfaced when the operator disabled the va catalog. */
@@ -55,6 +58,9 @@ export const VA_DISABLED_CODE = "NEBULA_VA_DISABLED";
 
 /** Error code surfaced when the operator disabled the jt catalog (gggg). */
 export const JT_DISABLED_CODE = "NEBULA_JT_DISABLED";
+
+/** Error code surfaced when the operator disabled the as catalog (9.20). */
+export const SAMA_DISABLED_CODE = "NEBULA_SAMA_DISABLED";
 
 export interface SourceSearchResult {
   title: string;
@@ -367,14 +373,15 @@ export async function searchAnimeBySource(
     rawResults = await completeVoiranimeFranchises(rawResults);
     const results = rawResults;
     const withLang: SourceSearchResult[] = results.map((r) => {
-      // 9.18ooo (terrain 18/10 « ça n'a pas changé ») : sur ce catalogue, un
-      // slug NU — sans suffixe -vf — est la page VOSTFR de l'anime
-      // (convention structurelle du site). Lui donner la langue « VOSTFR »
-      // au lieu de « inconnue » : ces entrées étaient invisibles à l'écran.
-      const language = voiranimeSlugLanguage(r.slug) ?? "VOSTFR";
+      // DLE (12/2026) : la langue vient de la SONDE API faite pendant la
+      // recherche (twins ~vostfr pour les fiches mixtes) — plus de
+      // convention de slug (l ancien WordPress etait le seul a encoder
+      // la langue dans le slug). Null = fiche au-dela de la borne de
+      // sonde : visible, jamais perdue.
+      const language: SeasonLanguage = r.language ?? (r.isVf ? "VF" : null);
       return {
         title: r.title,
-        subtitle: language,
+        subtitle: language ?? "",
         url: r.url,
         slug: r.slug,
         language,
@@ -412,6 +419,9 @@ export async function searchAnimeBySource(
     return [];
   }
   // 9.18kkk — même retry à variantes pour le catalogue as.
+  if (process.env.NEBULA_SAMA_DISABLED === "1") {
+    throw new Error(SAMA_DISABLED_CODE);
+  }
   const samaVariants = searchQueryVariants(query);
   for (let i = 0; i < samaVariants.length; i++) {
     const results = await searchAnimeSama(samaVariants[i]);

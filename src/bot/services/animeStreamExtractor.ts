@@ -184,7 +184,7 @@ export function hostPriority(url: string): number {
   if (l.includes("sibnet")) return 5;
   if (l.includes("sendvid")) return 6;
   if (l.includes("smoothpre") || l.includes("dramiyos") || l.includes("movearnpre") || l.includes("ovaltinecdn")) return 6;
-  if (l.includes("uqload") || l.includes("vidzy") || l.includes("luluvdo") || l.includes("lulustream")) return 7;
+  if (l.includes("uqload") || l.includes("vidzy") || l.includes("luluvdo") || l.includes("lulustream") || l.includes("lplaygo")) return 7;
   if (l.includes("oneupload") || l.includes("filemoon") || l.includes("bysesukior") || l.includes("mivalyo") || l.includes("dingtezuni")) return 8;
   if (l.includes("doods") || l.includes("veev") || l.includes("kinoger") || l.includes("poophq")) return 7;
   if (l.includes("voe")) return 9;
@@ -202,7 +202,8 @@ const DEFAULT_USER_AGENT =
 //   movearnpre.com / ovaltinecdn.com  packed page, HLS under /stream/...
 //   uqload.is                         embed-<code>.html, plain or packed m3u8
 //   vidzy.live / vidzy.org            packed page + XOR(base64, var k=[..])
-//   luluvdo.com / lulustream.com      plain or packed m3u8
+//   luluvdo.com / lulustream.com / lplaygo.com (domaine actuel du lecteur
+//   luluvid de voiranime.homes, terrain 05/12) : plain or packed m3u8
 //   oneupload.net / .to               jwplayer file:"https://...m3u8"
 //   filemoon / bysesukior.com         /api/videos/<code> AES-GCM JSON payload
 //   voe (rotating domains, /e/<code>) rot13+base64 JSON payload in the page
@@ -211,7 +212,7 @@ const DEFAULT_USER_AGENT =
 
 /** Player hosts handled by the generic page probe (packed / m3u8 / mp4 scan). */
 export const NAKANIME_GENERIC_PLAYER_HINTS = [
-  "movearnpre", "ovaltinecdn", "uqload", "vidzy", "luluvdo", "lulustream",
+  "movearnpre", "ovaltinecdn", "uqload", "vidzy", "luluvdo", "lulustream", "lplaygo",
   "oneupload", "mivalyo", "dingtezuni", "smoothpre", "dramiyos"
 ];
 
@@ -574,7 +575,7 @@ export function isVoeStyleUrl(url: string): boolean {
   if (l.includes("voe")) return true;
   if (/^https?:\/\/[^\/]+\/e\/[a-z0-9]+/.test(l)) {
     const knownOthers = [
-      "sibnet", "vidmoly", "lulustream", "luluvdo", "vidzy", "filemoon", "bysesukior",
+      "sibnet", "vidmoly", "lulustream", "luluvdo", "lplaygo", "vidzy", "filemoon", "bysesukior",
       "uqload", "ansembed", "embed4me", "sendvid", "oneupload", "movearnpre"
     ];
     return !knownOthers.some((p) => l.includes(p));
@@ -923,7 +924,7 @@ export async function extractMultiHostStream(
     // Le scan generique seul gobait la playlist LEURRE du lecteur (terrain
     // 30/10 : `.f 1` -> fichier de 0.4 MB). En cas d'echec, on retombe sur
     // les branches existantes — aucun retour en arriere.
-    if (/(?:vidzy|fsvid|uqload|luluvdo|lulustream)/i.test(playerUrl)) {
+    if (/(?:vidzy|fsvid|uqload|luluvdo|lulustream|lplaygo)/i.test(playerUrl)) {
       const xuStream = await extractXUploadFamilyStream(playerUrl, options);
       if (xuStream) return xuStream;
     }

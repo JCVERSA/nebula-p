@@ -22,21 +22,25 @@ import { parseQuickDownloadParams } from "../src/bot/utils/quickAnimeParser.js";
 
 const PRIVACY_RE = /nakanime|voir[- ]?anime|franime|anime[- ]?sama/i;
 
-describe("catalogue par défaut (8.96 — owner : voir-anime)", () => {
-  it("le défaut est voir-anime (va)", () => {
-    expect(DEFAULT_ANIME_SOURCE).toBe("va");
+describe("catalogue par défaut (9.20 — owner 06/12 : anime-sama)", () => {
+  it("le défaut est anime-sama (as)", () => {
+    expect(DEFAULT_ANIME_SOURCE).toBe("as");
   });
 
-  it("défaut effectif : as si l'opérateur a désactivé va, sinon va", () => {
-    const saved = process.env.NEBULA_VOIRANIME_DISABLED;
+  it("défaut effectif : va si l'opérateur a désactivé as (kill-switch), sinon as", () => {
+    const savedSama = process.env.NEBULA_SAMA_DISABLED;
+    const savedVa = process.env.NEBULA_VOIRANIME_DISABLED;
     try {
+      delete process.env.NEBULA_SAMA_DISABLED;
       delete process.env.NEBULA_VOIRANIME_DISABLED;
-      expect(effectiveDefaultSource()).toBe("va");
-      process.env.NEBULA_VOIRANIME_DISABLED = "1";
       expect(effectiveDefaultSource()).toBe("as");
+      process.env.NEBULA_SAMA_DISABLED = "1";
+      expect(effectiveDefaultSource()).toBe("va");
     } finally {
-      if (saved === undefined) delete process.env.NEBULA_VOIRANIME_DISABLED;
-      else process.env.NEBULA_VOIRANIME_DISABLED = saved;
+      if (savedSama === undefined) delete process.env.NEBULA_SAMA_DISABLED;
+      else process.env.NEBULA_SAMA_DISABLED = savedSama;
+      if (savedVa === undefined) delete process.env.NEBULA_VOIRANIME_DISABLED;
+      else process.env.NEBULA_VOIRANIME_DISABLED = savedVa;
     }
   });
 });
