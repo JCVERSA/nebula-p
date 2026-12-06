@@ -187,7 +187,7 @@ async function main() {
       .map((id) => botLists[id][0])
       .filter((u: string) => !!u && !mirrorUrlsSeen.has(u));
     if (mirrorUrls.length) {
-      const scan = await collectMirrorQualityTracks(mirrorUrls);
+      const scan = await collectMirrorQualityTracks(mirrorUrls, { refererHint: target.url });
       const perTrack = scan.tracks
         .map((t) => `${t.resolution}${t.headers?.Referer ? "" : ""} (${t.type === "direct_mp4" ? "mp4" : "hls"})`)
         .join(", ");

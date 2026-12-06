@@ -186,6 +186,35 @@ describe("9.21 — voe : étiquette réelle du payload (file_tag)", () => {
     expect(ex?.availableTracks?.map((t) => t.resolution)).toEqual(["1080P", "720P", "480P"]);
   });
 
+  it("9.21b : attributs dans un autre ordre / quotes simples / bloc leurre en tête → résout quand même", async () => {
+    // Terrain 06/12 : front voe loritrainingstate — l'ancien regex exigeait
+    // type en PREMIER attribut entre doubles quotes et n'essayait que le
+    // PREMIER bloc (leurre possible).
+    const decoy = encodeVoe({ source: "https://bigbuckbunny.example/sample.mp4" });
+    const real = encodeVoe({ source: "https://cdn.voe/720.mp4", file_tag: "720p" });
+    axiosGetMock.mockResolvedValue({
+      status: 200,
+      data: `<html><body>
+        <script data-c="1" type='application/json'>[${JSON.stringify(decoy)}]</script>
+        <script id="v2" type="application/json" defer>[${JSON.stringify(real)}]</script>
+      </body></html>`
+    });
+    const mod = await import("../src/bot/services/animeStreamExtractor.js");
+    const ex = await mod.extractMultiHostStream("https://voe-front.example/e/xyz");
+    expect(ex?.url).toBe("https://cdn.voe/720.mp4");
+    expect(ex?.availableTracks?.[0]?.resolution).toBe("720P");
+  });
+
+  it("9.21b : le refererHint du catalogue est envoyé au front voe (fini le nakanime mort)", async () => {
+    axiosGetMock.mockResolvedValue({ status: 200, data: voePage({ source: "https://cdn.voe/v.mp4" }) });
+    const mod = await import("../src/bot/services/animeStreamExtractor.js");
+    await mod.extractMultiHostStream("https://voe-front.example/e/xyz", {
+      refererHint: "https://anime-sama.to/catalogue/tokyo-revengers/saison4/vostfr/"
+    });
+    const headers = (axiosGetMock.mock.calls[0]?.[1] as { headers: Record<string, string> })?.headers;
+    expect(headers?.Referer).toBe("https://anime-sama.to/catalogue/tokyo-revengers/saison4/vostfr/");
+  });
+
   it("le décodeur reste stable (round-trip, garde anti-regression)", () => {
     const decoded = decodeVoePayload(encodeVoe({ source: "https://x/v.mp4", file_tag: "720p" }));
     expect(decoded).toMatchObject({ source: "https://x/v.mp4", file_tag: "720p" });

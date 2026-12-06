@@ -1130,7 +1130,11 @@ async function executeQuickDownloadPipeline(
       const orderedMirrors = [...primary, ...secondary.filter((u) => !primary.includes(u))];
 
       const tScan = Date.now();
-      const match = await resolveCanonicalQualityTrack(orderedMirrors, canonical);
+      // 9.21b : referer du catalogue (page saison/fiche) — certains lecteurs
+      // (fronts voe) rejettent les embeds sans referer cohérent.
+      const match = await resolveCanonicalQualityTrack(orderedMirrors, canonical, undefined, {
+        refererHint: session.selectedSeason?.url || session.animeUrl || undefined
+      });
 
       let finalRes = canonical;
       if (match) {
@@ -1175,7 +1179,9 @@ async function executeQuickDownloadPipeline(
           // 9.21 : pistes fusionnées de TOUS les miroirs (l'écran de résolution
           // montrait celles du premier miroir seulement — le 720P voe était
           // invisible alors que l'épisode le porte).
-          const scan = await collectMirrorQualityTracks(mirrorUrls);
+          const scan = await collectMirrorQualityTracks(mirrorUrls, {
+            refererHint: session.selectedSeason?.url || session.animeUrl || undefined
+          });
           bestMirrorStream = scan.best;
           if (scan.tracks.length > 0) detectedTracks = scan.tracks;
           if (scan.hosts.length > 0) hostName = scan.hosts.join(" + ");
@@ -2025,7 +2031,9 @@ const animeCommand: BotCommand = {
 
           if (mirrorUrls.length > 0) {
             // 9.21 : idem chemin rapide — union des qualités de tous les miroirs.
-            const scan = await collectMirrorQualityTracks(mirrorUrls);
+            const scan = await collectMirrorQualityTracks(mirrorUrls, {
+              refererHint: session.selectedSeason?.url || session.animeUrl || undefined
+            });
             bestMirrorStream = scan.best;
             if (scan.tracks.length > 0) detectedTracks = scan.tracks;
             if (scan.hosts.length > 0) hostName = scan.hosts.join(" + ");

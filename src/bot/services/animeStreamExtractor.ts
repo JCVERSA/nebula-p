@@ -733,12 +733,18 @@ function normalizeQualityLabel(raw: unknown): string | undefined {
   return undefined; // étiquette non reconnue : on ne devine pas
 }
 
-async function extractVoeStreamFull(voeUrl: string, depth = 0): Promise<VoeResolved | null> {
+async function extractVoeStreamFull(
+  voeUrl: string,
+  depth = 0,
+  referer?: string
+): Promise<VoeResolved | null> {
   try {
     const resp = await safeAxiosGet(voeUrl, {
       headers: {
         "User-Agent": DEFAULT_USER_AGENT,
-        "Referer": "https://nakanime.tv/"
+        // 9.21b : le referer du CATALOGUE appelant quand on l a (le nakanime
+        // historique est un domaine mort — certains fronts voe le rejettent).
+        "Referer": referer || "https://nakanime.tv/"
       },
       timeout: 8000,
       validateStatus: () => true,
@@ -747,8 +753,14 @@ async function extractVoeStreamFull(voeUrl: string, depth = 0): Promise<VoeResol
     if (resp.status !== 200) return null;
     const html = typeof resp.data === "string" ? resp.data : "";
 
-    // In-page redirect hop (voe chains landing pages)
-    const loc = html.match(/window\.location\.href\s*=\s*["']([^"']+)["']/);
+    // In-page redirect hop (voe chains landing pages) — 9.21c : plusieurs
+    // formes vivantes (href =, replace(), assign(), location = "…", meta
+    // refresh). Le front d'entrée (jeremyparticipantanything → loritraining
+    // state, terrain 06/12) peut router par n'importe laquelle.
+    const loc =
+      html.match(/window\.location\.(?:href|replace|assign)\s*[=(]\s*["']([^"']+)["']/) ||
+      html.match(/(?:^|[;\n])\s*location\s*=\s*["']([^"']+)["']/) ||
+      html.match(/<meta[^>]+http-equiv=["']refresh["'][^>]+url=([^"'>]+)/i);
     if (loc && loc[1] && loc[1] !== voeUrl && depth < 3) {
       let next = loc[1];
       if (!next.startsWith("http")) {
@@ -759,47 +771,61 @@ async function extractVoeStreamFull(voeUrl: string, depth = 0): Promise<VoeResol
         }
       }
       if (next) {
-        const nested = await extractVoeStreamFull(next, depth + 1);
+        const nested = await extractVoeStreamFull(next, depth + 1, referer);
         if (nested) return nested;
       }
     }
 
-    // Encrypted JSON payload
-    const jsonMatch = html.match(/<script type="application\/json">\s*(\[[\s\S]*?\])\s*<\/script>/);
-    if (jsonMatch) {
+    // Encrypted JSON payload — 9.21b : TOUS les blocs application/json sont
+    // essayés (attributs dans n importe quel ordre, quotes simples ou
+    // doubles, bloc leurre possible en tête). L ancien regex exigeait type
+    // en PREMIER attribut entre doubles quotes et n essayait que le premier
+    // bloc — terrain 06/12 : front voe (loritrainingstate) → 0 piste.
+    const jsonBlocks = [
+      ...html.matchAll(
+        /<script\b[^>]*\btype\s*=\s*["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi
+      )
+    ];
+    for (const block of jsonBlocks) {
+      let candidates: unknown[] = [];
       try {
-        const arr = JSON.parse(jsonMatch[1]);
-        if (Array.isArray(arr) && arr.length > 0 && typeof arr[0] === "string") {
-          const data = decodeVoePayload(arr[0]);
-          const src = data?.source || data?.direct_access_url;
-          if (typeof src === "string" && src && !/bigbuckbunny|sample/i.test(src)) {
-            // 9.21 : le payload voe porte l étiquette RÉELLE du fichier
-            // (file_tag / label / quality) — la lire au lieu de la jeter :
-            // c est elle qui fait exister « 720P » dans l écran de résolution.
-            const label = normalizeQualityLabel(
-              data?.file_tag ?? data?.label ?? data?.quality ?? data?.file_label
-            );
-            const total = typeof data?.total === "number" && data.total > 0 ? data.total : undefined;
-            // Qualités multiples (certains payloads voe listent sources[]).
-            const multi: StreamQualityTrack[] = [];
-            if (Array.isArray(data?.sources)) {
-              for (const s of data.sources as Array<Record<string, unknown>>) {
-                const file = typeof s?.file === "string" ? s.file : "";
-                if (!file || /bigbuckbunny|sample/i.test(file)) continue;
-                const l = normalizeQualityLabel(s?.label);
-                if (l) multi.push({ resolution: l, url: file, type: "direct_mp4" });
-              }
-            }
-            console.log(
-              `[STREAM_EXTRACTOR] voe : fichier ${label || "(étiquette absente)"}` +
-                (total ? `, ${Math.round(total / 1048576)} Mo` : "") +
-                (multi.length ? `, ${multi.length} qualité(s) listée(s)` : "")
-            );
-            return { url: src, label, sizeBytes: total, ...(multi.length ? { multi } : {}) };
-          }
+        const parsed = JSON.parse(block[1].trim());
+        if (Array.isArray(parsed)) candidates = parsed;
+        else if (typeof parsed === "string") candidates = [parsed];
+        else if (parsed && typeof parsed === "object") {
+          candidates = Object.values(parsed as Record<string, unknown>);
         }
       } catch {
-        // try the plain scan below
+        continue;
+      }
+      for (const cand of candidates) {
+        if (typeof cand !== "string" || !cand) continue;
+        const data = decodeVoePayload(cand);
+        const src = data?.source || data?.direct_access_url;
+        if (typeof src !== "string" || !src || /bigbuckbunny|sample/i.test(src)) continue;
+        // 9.21 : le payload voe porte l étiquette RÉELLE du fichier
+        // (file_tag / label / quality) — la lire au lieu de la jeter :
+        // c est elle qui fait exister « 720P » dans l écran de résolution.
+        const label = normalizeQualityLabel(
+          data?.file_tag ?? data?.label ?? data?.quality ?? data?.file_label
+        );
+        const total = typeof data?.total === "number" && data.total > 0 ? data.total : undefined;
+        // Qualités multiples (certains payloads voe listent sources[]).
+        const multi: StreamQualityTrack[] = [];
+        if (Array.isArray(data?.sources)) {
+          for (const s of data.sources as Array<Record<string, unknown>>) {
+            const file = typeof s?.file === "string" ? s.file : "";
+            if (!file || /bigbuckbunny|sample/i.test(file)) continue;
+            const l = normalizeQualityLabel(s?.label);
+            if (l) multi.push({ resolution: l, url: file, type: "direct_mp4" });
+          }
+        }
+        console.log(
+          `[STREAM_EXTRACTOR] voe : fichier ${label || "(étiquette absente)"}` +
+            (total ? `, ${Math.round(total / 1048576)} Mo` : "") +
+            (multi.length ? `, ${multi.length} qualité(s) listée(s)` : "")
+        );
+        return { url: src, label, sizeBytes: total, ...(multi.length ? { multi } : {}) };
       }
     }
 
@@ -935,7 +961,7 @@ export async function extractMultiHostStream(
     // labels and sizes are honest — without this, the quick flow labelled the
     // 480p voembed file "720P" from a synthesized fallback track (audit 8.11).
     if (isVoeStyleUrl(playerUrl)) {
-      const voe = await extractVoeStreamFull(playerUrl);
+      const voe = await extractVoeStreamFull(playerUrl, 0, options.refererHint);
       if (voe) {
         const isHls = /\.m3u8/i.test(voe.url);
         const voeOriginMatch = playerUrl.match(/^(https?:\/\/[^/]+)/i);
@@ -1494,8 +1520,10 @@ export interface CanonicalQualityMatch {
 export async function resolveCanonicalQualityTrack(
   mirrorUrls: string[],
   canonical: string,
-  probe: MirrorProbeFn = extractMultiHostStream
+  probe?: MirrorProbeFn,
+  options: MirrorResolveOptions = {}
 ): Promise<CanonicalQualityMatch | null> {
+  const realProbe = probe || ((url: string) => extractMultiHostStream(url, options));
   if (!mirrorUrls || mirrorUrls.length === 0) return null;
   const sorted = [...mirrorUrls].sort((a, b) => hostPriority(a) - hostPriority(b));
   // 9.21 — continuation qualité EXACTE : le premier miroir avec pistes ne
@@ -1508,7 +1536,7 @@ export async function resolveCanonicalQualityTrack(
   for (const mirror of sorted) {
     let extracted: ExtractedStreamResult | null = null;
     try {
-      extracted = await probe(mirror);
+      extracted = await realProbe(mirror);
     } catch {
       extracted = null;
     }

@@ -70,7 +70,7 @@ apt_install() { # $@ = paquets ; return 1 si échec
 }
 
 # ---------------------------------------------------------------------------
-step "1/7 · Vérifications de base"
+step "1/8 · Vérifications de base"
 # ---------------------------------------------------------------------------
 [ "$(uname -s)" = "Linux" ] || fail "Ce script cible Linux (detected: $(uname -s))."
 case "$(uname -m)" in
@@ -109,7 +109,7 @@ fi
 ok "git $(git --version 2>/dev/null | awk '{print $3}')"
 
 # ---------------------------------------------------------------------------
-step "2/7 · Node.js (>= 22)"
+step "2/8 · Node.js (>= 22)"
 # ---------------------------------------------------------------------------
 NODE_MAJOR=0
 if command -v node >/dev/null 2>&1; then
@@ -130,7 +130,7 @@ fi
 ok "node $(node -v) / npm $(npm -v)"
 
 # ---------------------------------------------------------------------------
-step "3/7 · ffmpeg (requis pour les téléchargements anime)"
+step "3/8 · ffmpeg (requis pour les téléchargements anime)"
 # ---------------------------------------------------------------------------
 if command -v ffmpeg >/dev/null 2>&1; then
   ok "ffmpeg $(ffmpeg -version 2>/dev/null | head -1 | awk '{print $3}')"
@@ -142,7 +142,40 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "4/7 · yt-dlp (téléchargeur universel : Facebook, Twitter/X, secours YouTube/TikTok/Instagram)"
+step "4/8 · cloudflared (tunnel Cloudflare — optionnel, best-effort)"
+# ---------------------------------------------------------------------------
+# Propose l'URL publique du panneau (HTTPS, cookie Secure) sans port ouvert.
+# Idempotent : déjà installé -> rien ; sans root/apt -> avertissement, jamais
+# fatal (le bot fonctionne sans tunnel). Après l'install, la mise en service
+# reste MANUELLE (un connector token par déploiement) :
+#     cloudflared service install <TOKEN>
+#     nebula env set APP_URL https://<ton-host>
+#     nebula restart
+# (docs/CLOUDFLARE_TUNNEL_DEPLOYMENT.md pour le checklist dashboard.)
+if command -v cloudflared >/dev/null 2>&1; then
+  ok "cloudflared $(cloudflared --version 2>/dev/null | awk '{print $3}') déjà présent"
+elif [ -n "$APT" ] && [ "$(id -u)" -eq 0 ]; then
+  CFD_LIST="/etc/apt/sources.list.d/cloudflared.list"
+  if [ ! -f "$CFD_LIST" ]; then
+    mkdir -p --mode=0755 /usr/share/keyrings 2>/dev/null || true
+    if curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings/cloudflare-main.gpg 2>/dev/null; then
+      printf 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main\n' > "$CFD_LIST"
+      ok "dépôt pkg.cloudflare.com ajouté"
+      APT_UPDATED=0  # forcer un apt update pour voir le nouveau dépôt
+    else
+      warn "clé GPG Cloudflare injoignable — cloudflared non installé (optionnel)."
+    fi
+  fi
+  if [ -f "$CFD_LIST" ]; then
+    apt_install cloudflared && ok "cloudflared installé (mise en service: cloudflared service install <TOKEN>)" \
+      || warn "Installation cloudflared impossible — manuelle: docs/CLOUDFLARE_TUNNEL_DEPLOYMENT.md"
+  fi
+else
+  warn "cloudflared absent (pas de root/apt) — tunnel impossible sans installation manuelle"
+fi
+
+# ---------------------------------------------------------------------------
+step "5/8 · yt-dlp (téléchargeur universel : Facebook, Twitter/X, secours YouTube/TikTok/Instagram)"
 # ---------------------------------------------------------------------------
 # Binaire autonome officiel (méthode validée en prod 8.66), pas de paquet apt
 # (souvent obsolète). Idempotent.
@@ -173,7 +206,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "5/7 · Récupération du code"
+step "5/8 · Récupération du code"
 # ---------------------------------------------------------------------------
 if [ -d "$INSTALL_DIR/.git" ]; then
   CUR_REMOTE="$(git -C "$INSTALL_DIR" remote get-url origin 2>/dev/null || true)"
@@ -212,7 +245,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "6/7 · Commande 'nebula' + dépendances + build"
+step "6/8 · Commande 'nebula' + dépendances + build"
 # ---------------------------------------------------------------------------
 mkdir -p "$BIN_DIR"
 ln -sf "$INSTALL_DIR/manage.sh" "$BIN_DIR/nebula"
@@ -239,7 +272,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "7/7 · Configuration"
+step "7/8 · Configuration"
 # ---------------------------------------------------------------------------
 if [ ! -f "$INSTALL_DIR/.env" ]; then
   if cp "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env" 2>/dev/null; then
@@ -271,5 +304,11 @@ printf '   2. \033[1mnebula start\033[0m      — démarre le bot + vérifie le 
 printf '   3. \033[1mnebula doctor\033[0m     — diagnostic complet\n'
 printf '\n'
 printf '  Mises à jour futures : \033[1mnebula update\033[0m\n'
-printf '  Tunnel Cloudflare    : docs/MIGRATION_NOUVEAU_VPS.md (dans le dépôt)\n'
+if command -v cloudflared >/dev/null 2>&1; then
+  printf '  Tunnel Cloudflare    : \033[1mcloudflared service install <TOKEN>\033[0m\n'
+  printf '     puis \033[1mnebula env set APP_URL https://<ton-host>\033[0m et \033[1mnebula restart\033[0m\n'
+  printf '     (checklist dashboard : docs/CLOUDFLARE_TUNNEL_DEPLOYMENT.md)\n'
+else
+  printf '  Tunnel Cloudflare    : cloudflared non installé — docs/MIGRATION_NOUVEAU_VPS.md\n'
+fi
 printf '\n'
