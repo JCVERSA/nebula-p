@@ -270,6 +270,45 @@ export function jtDisabledMessage(): string {
 // Search routing (mono-source, no fallback)
 // ---------------------------------------------------------------------------
 
+/**
+ * 9.24 (terrain 08/12 19:18) : la recherche fetch.php a renvoyé ECONNABORTED
+ * (timeout) ~90 s après une rafale de requêtes — et l'essai suivant est
+ * passé. Une erreur réseau PASSAGÈRE mérite un unique nouvel essai plutôt
+ * qu'un échec visible côté WhatsApp. STRICTEMENT réseau (ECONNABORTED,
+ * ETIMEDOUT, ECONNRESET, ECONNREFUSED, message timeout) : JAMAIS un 403/503
+ * — un site qui bloque ne doit pas être martelé (kill-switch, esprit 8.42).
+ */
+export function isTransientNetworkError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string; response?: unknown };
+  const code = String(e?.code || "");
+  if (["ECONNABORTED", "ETIMEDOUT", "ECONNRESET", "ECONNREFUSED"].includes(code)) return true;
+  return /timeout/i.test(String(e?.message || "")) && !e?.response;
+}
+
+/** 9.24 — un essai + un unique retry (délai par défaut 1,5 s), sleep injectable. */
+export async function withNetworkRetry<T>(
+  fn: () => Promise<T>,
+  opts: { attempts?: number; delayMs?: number; label?: string; sleep?: (ms: number) => Promise<void> } = {}
+): Promise<T> {
+  const attempts = Math.max(1, opts.attempts ?? 2);
+  const delayMs = opts.delayMs ?? 1500;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (i === attempts - 1 || !isTransientNetworkError(err)) throw err;
+      console.log(
+        `[NOVABOX] ${opts.label ?? "requête"} : erreur réseau passagère (${(err as { code?: string; message?: string })?.code || (err as { message?: string })?.message}) — nouvel essai dans ${delayMs} ms`
+      );
+      await sleep(delayMs);
+    }
+  }
+  throw lastErr; // inatteignable (attempts ≥ 1 → throw au dernier tour)
+}
+
 async function searchAnimeSama(query: string): Promise<SourceSearchResult[]> {
   // 9.19h : origine dynamique — anime-sama déménage (terrain 01/11 : 404
   // sur .to) ; le lanceur anime-sama.pw connaît le domaine courant.
@@ -278,14 +317,19 @@ async function searchAnimeSama(query: string): Promise<SourceSearchResult[]> {
   const params = new URLSearchParams();
   params.append("query", query);
 
-  const res = await axios.post(url, params, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-      "Content-Type": "application/x-www-form-urlencoded"
-    },
-    timeout: 8000,
-    ...animeProxyOptions()
-  });
+  // 9.24 : un timeout passager ne doit plus échouer la recherche entière —
+  // un unique nouvel essai 1,5 s plus tard (erreurs de blocage exclues).
+  const res = await withNetworkRetry(
+    () => axios.post(url, params, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      timeout: 8000,
+      ...animeProxyOptions()
+    }),
+    { label: "recherche fetch.php" } // 8.42 : label interne — jamais de nom de source dans un littéral hors console.*
+  );
 
   const $ = cheerio.load(res.data);
   const results: SourceSearchResult[] = [];

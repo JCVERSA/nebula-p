@@ -86,7 +86,10 @@ export function __resetSlimOffersForTests(): void {
  * la cible et le temps (ETA 2-pass selon la taille).
  */
 export function slimOfferLine(bytes: number, targetMB: number, etaMinutes: number): string {
-  const mb = Math.round(bytes / (1024 * 1024));
+  // 9.24 : Mo DÉCIMAL, la même unité que la livraison (terrain 08/12 : la
+  // question disait « 255 Mo » (binaire) juste après « 267.8 MB » (décimal)
+  // — deux unités dans le même message).
+  const mb = Math.round(bytes / 1e6);
   return (
     `⚖️ *${mb} Mo — c'est lourd ?* Réponds \`.slim\` pour une version allégée (~${targetMB} Mo, ` +
     `même résolution, ~${etaMinutes} min d'encodage) — ou ne fais rien, ce lien reste valable.`

@@ -68,7 +68,8 @@ describe("9.18ddd — registre des offres", () => {
 describe("9.18ddd — slimOfferLine (la question, honnête)", () => {
   it("annonce la taille, la cible, l'ETA et le silence par défaut", () => {
     const line = slimOfferLine(465_600_000, 190, 7);
-    expect(line).toContain("444 Mo");
+    // 9.24 : Mo décimal — même unité que la livraison (267.8 MB ≈ 267 Mo).
+    expect(line).toContain("466 Mo");
     expect(line).toContain("~190 Mo");
     expect(line).toContain("~7 min");
     expect(line).toContain(".slim");

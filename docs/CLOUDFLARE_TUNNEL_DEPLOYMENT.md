@@ -569,6 +569,24 @@ plain HTTP or the hostname doesn't match `APP_URL`.
 | **StreamConflict** (WhatsApp disconnects/reconnects repeatedly) | Two live WhatsApp sessions / a stale session | Stop the bot, clear `NEBULA_AUTH_DIR`, then Start Bot and re-pair (fresh QR/pair-code). |
 | Disk filling up | Temp-download accumulation or novabox batch overuse | Lower `NEBULA_TEMP_MAX_BYTES`, reduce `NEBULA_NOVABOX_MAX_EPISODES` / `NEBULA_NOVABOX_MAX_BATCH_MB`; the 5-min sweeper and 3h orphan sweep help but are not a substitute for caps. |
 | `[Registry] Failed to load source command "novabox": ...types.js` | Known harmless warning (command is bundled) | Ignore. Verify with `/api/health` → `commands: 152` and by testing the `novabox`/`anime` command. |
+| Container OOM-killed during `npm ci` / `npm install` (≈1 GB RAM) | Full dependency extraction + live bot in the same memory budget | Stop the bot first, cap npm's heap, serialize downloads: `NODE_OPTIONS="--max-old-space-size=384" npm install --no-audit --no-fund --prefer-offline --no-progress --maxsockets 3` (9.22b does this automatically via `setup`/`update`). Avoid `npm ci` (it wipes `node_modules`). |
+| `Cannot find module 'moment'` (or any runtime dep) after a partial install | `node_modules` truncated by an OOM mid-install | Same as above: bot stopped, capped `npm install --omit=dev` completes the tree (~30 runtime packages only). |
+| `vite build` fails with `Cannot find package 'vitest'` on a runtime-only container | Dev dependencies intentionally absent (`--omit=dev`) — `vite.config.ts` imports `vitest/config` | Harmless **if** `dist/index.html` + `dist/assets` already exist (build.sh skips the panel when unchanged). To rebuild server code only: `npm install --no-save esbuild@0.25.12 && npm run build`. |
+
+### 10.1 Low-RAM containers (~1 GB) — runtime-only profile
+
+Terrain 06-08/12 (Railway `rlwy`, Debian 12, 2 CPU, ~900 MB free):
+
+- **Install**: `NODE_OPTIONS="--max-old-space-size=384" npm install --omit=dev …` — the
+  ~30 runtime packages suffice to RUN the bot (panel + engine). Full installs
+  (686 packages, dev included) OOM-kill the container.
+- **Rebuild after a bot-code update**: only esbuild is needed —
+  `npm install --no-save --no-audit --no-fund --prefer-offline esbuild@0.25.12`
+  (~10 MB), then `npm run build`. The React panel is skipped when its sources
+  are unchanged (hash-cached, 9.18oo), so vite is never required.
+- **Never** run `npm ci` on such a box (wipes `node_modules` → full re-extract).
+- `nebula setup` / `nebula update` handle all of this automatically since 9.22b
+  (bot stopped before install, `NEBULA_NPM_MEMORY_MB` heap cap, `--maxsockets 3`).
 
 ---
 
