@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import request from "supertest";
 import express from "express";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync, statSync, readdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import {
@@ -24,7 +24,7 @@ let envFile: string;
 
 function buildApp() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "32mb" })); // comme panelApp (sinon 413 avant la garde 256 Ko)
   registerEnvRoutes(app, { editor: createEnvEditor({ envFile }) });
   return app;
 }
@@ -141,6 +141,134 @@ describe("POST /api/system/env", () => {
       .send({ key: "NEBULA_WEB_DAILY_LIMIT", value: "30" })
       .expect(200);
     expect(res.body.restartRequired).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 9.25 — import/export complet du .env (owner 08/12) : migration de conteneur
+// sans SSH. Décisions : export en clair (route derrière la session admin,
+// jamais de cache) ; import = REMPLACEMENT + backup horodaté AVANT écriture ;
+// bouton « Redémarrer maintenant » côté panneau.
+// ---------------------------------------------------------------------------
+
+describe("9.25 — GET /api/system/env/export", () => {
+  it("renvoie le .env BRUT (secrets inclus — décision owner) en pièce jointe, jamais caché", async () => {
+    const res = await request(buildApp()).get("/api/system/env/export").expect(200);
+    expect(res.headers["content-type"]).toContain("text/plain");
+    expect(res.headers["content-disposition"]).toContain('filename="nebula.env"');
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(res.text).toContain("OWNER_NUMBER=15551234567");
+  });
+
+  it(".env absent → corps vide, pas de crash (le reste du panneau reste vivant)", async () => {
+    rmSync(envFile, { force: true });
+    const res = await request(buildApp()).get("/api/system/env/export").expect(200);
+    expect(res.text).toBe("");
+  });
+});
+
+describe("9.25 — POST /api/system/env/import (remplacement + backup)", () => {
+  const NEW_ENV = 'OWNER_NUMBER="+237600000000"\nPANEL_TOKEN="deadbeef"\nAPP_URL="https://np.example.com"\n';
+
+  it("import valide : remplace TOUT, backup horodaté créé, permissions 600, restartRequired", async () => {
+    const res = await request(buildApp())
+      .post("/api/system/env/import")
+      .send({ content: NEW_ENV })
+      .expect(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.keys).toBe(3);
+    expect(res.body.restartRequired).toBe(true);
+    expect(res.body.backup).toMatch(/^\.env\.bak\.\d{8}-\d{6}$/);
+
+    const content = readFileSync(envFile, "utf-8");
+    expect(content).toContain('PANEL_TOKEN="deadbeef"');
+    expect(content).not.toContain("15551234567"); // l'ancienne valeur est PARTIE (remplacement)
+    // le backup contient l'ANCIENNE config
+    const backup = readFileSync(join(dir, res.body.backup), "utf-8");
+    expect(backup).toContain("OWNER_NUMBER=15551234567");
+    // permissions conservées (audit 8.76 SEC-04)
+    expect(statSync(envFile).mode & 0o777).toBe(0o600);
+  });
+
+  it("rejette un contenu sans aucune clé valide (HTML/binaire collé par erreur) — .env INTACT", async () => {
+    const before = readFileSync(envFile, "utf-8");
+    const res = await request(buildApp())
+      .post("/api/system/env/import")
+      .send({ content: "<html>401 Unauthorized</html>" })
+      .expect(400);
+    expect(res.body.error).toContain("Aucune ligne");
+    expect(readFileSync(envFile, "utf-8")).toBe(before);
+  });
+
+  it("rejette un octet nul (binaire) — .env intact", async () => {
+    const before = readFileSync(envFile, "utf-8");
+    await request(buildApp())
+      .post("/api/system/env/import")
+      .send({ content: "A=1\u0000B=2" })
+      .expect(400);
+    expect(readFileSync(envFile, "utf-8")).toBe(before);
+  });
+
+  it("rejette un contenu trop volumineux (> 256 Ko, garde de la route) — .env intact", async () => {
+    const before = readFileSync(envFile, "utf-8");
+    const res = await request(buildApp())
+      .post("/api/system/env/import")
+      .send({ content: "A=1\n" + "x".repeat(256 * 1024) })
+      .expect(400);
+    expect(res.body.error).toContain("volumineux");
+    expect(readFileSync(envFile, "utf-8")).toBe(before);
+  });
+
+  it("garde importRaw en direct : > 256 Ko refusé même sans la limite express (défense en profondeur)", async () => {
+    const editor = createEnvEditor({ envFile });
+    const before = readFileSync(envFile, "utf-8");
+    const res = editor.importRaw("A=1\n" + "x".repeat(256 * 1024));
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.status).toBe(400);
+    expect(readFileSync(envFile, "utf-8")).toBe(before);
+  });
+
+  it("rotation honnête : au-delà de 10 backups, les plus anciens sont purgés", async () => {
+    for (let i = 0; i < 12; i++) {
+      await request(buildApp()).post("/api/system/env/import").send({ content: `K${i}="v${i}"\n` }).expect(200);
+    }
+    const baks = readdirSync(dir).filter((f) => f.startsWith(".env.bak."));
+    expect(baks.length).toBeLessThanOrEqual(10);
+  });
+
+  it("idempotence : importer DEUX FOIS le même contenu → même résultat final", async () => {
+    await request(buildApp()).post("/api/system/env/import").send({ content: NEW_ENV }).expect(200);
+    const first = readFileSync(envFile, "utf-8");
+    await request(buildApp()).post("/api/system/env/import").send({ content: NEW_ENV }).expect(200);
+    expect(readFileSync(envFile, "utf-8")).toBe(first);
+  });
+});
+
+describe("9.25 — câblage panneau (leçon 8.49b : vert localement ≠ câblé)", () => {
+  it("la carte EnvImportExport est bien dans l'onglet Système de App.tsx", () => {
+    const app = readSrc(join(__dirname, "../src/App.tsx"), "utf-8");
+    expect(app).toContain("import EnvImportExport from");
+    const sysTab = app.slice(app.indexOf('activeTab === "system"'));
+    expect(sysTab.indexOf("<EnvImportExport />")).toBeGreaterThan(-1);
+  });
+
+  it("le composant vise les BONNES routes : export (download), import, restart", () => {
+    const comp = readSrc(join(__dirname, "../src/components/EnvImportExport.tsx"), "utf-8");
+    expect(comp).toContain('href="/api/system/env/export"');
+    expect(comp).toContain('"/api/system/env/import"');
+    expect(comp).toContain('"/api/system/restart"');
+  });
+
+  it("vite.config.ts n'importe PLUS vitest (rebuild panel sans deps dev — terrain runtime-only 08/12)", () => {
+    const vite = readSrc(join(__dirname, "../vite.config.ts"), "utf-8");
+    // cible l'IMPORT (les commentaires peuvent évoquer vitest.config.ts)
+    expect(vite).not.toMatch(/from\s+["']vitest/);
+    expect(vite).toMatch(/from ["']vite["']/);
+    // vitest.config.ts (préexistant) reste LA config de test : setupFiles +
+    // timeouts intacts — la séparation des pouvoirs est maintenant propre.
+    const vit = readSrc(join(__dirname, "../vitest.config.ts"), "utf-8");
+    expect(vit).toContain('setupFiles: ["./tests/setup.ts"]');
+    expect(vit).toContain("testTimeout: 30000");
   });
 });
 

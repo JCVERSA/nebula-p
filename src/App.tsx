@@ -81,6 +81,7 @@ import HeroKbd from "./components/HeroKbd";
 import HeroSnippet from "./components/HeroSnippet";
 import HeroUser from "./components/HeroUser";
 import SystemDiagnostics from "./components/SystemDiagnostics";
+import EnvImportExport from "./components/EnvImportExport";
 
 type TabId = NavTab;
 
@@ -1835,6 +1836,11 @@ export default function App() {
                   <div className="space-y-6">
                     <SystemPanel />
                     <SystemDiagnostics />
+
+                    {/* 9.25 (owner 08/12) — import/export du .env : migration de
+                        conteneur sans SSH (export complet, import = remplacement
+                        + backup horodaté, bouton redémarrer). */}
+                    <EnvImportExport />
 
                     {/* Export — carte compacte (ancien onglet, 9.16) */}
                     <div className="bg-[#0b0b0c] border border-white/10 rounded-2xl p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">

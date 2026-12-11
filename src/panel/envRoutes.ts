@@ -244,6 +244,17 @@ export interface EnvValueView {
 export interface EnvEditor {
   list(): EnvValueView[];
   set(key: string, value: string): { ok: true; restartRequired: boolean } | { ok: false; error: string; status: number };
+  /** 9.25 — contenu brut du .env (export complet, secrets inclus). */
+  exportRaw(): string;
+  /**
+   * 9.25 — import complet (remplace). Backup horodaté AVANT écriture,
+   * validation stricte, permissions conservées. Décision owner 08/12 :
+   * l'import est un REMPLACEMENT (restauration/migration de conteneur),
+   * jamais une fusion.
+   */
+  importRaw(content: string):
+    | { ok: true; keys: number; backup: string; restartRequired: boolean }
+    | { ok: false; error: string; status: number };
 }
 
 export function createEnvEditor(opts: EnvEditorOptions = {}): EnvEditor {
@@ -265,7 +276,57 @@ export function createEnvEditor(opts: EnvEditorOptions = {}): EnvEditor {
     fs.renameSync(tmp, envFile);
   }
 
+  // 9.25 — garde-fous import : taille bornée, pas d'octet nul, au moins une
+  // clé valide (rejette HTML/binaire collés par erreur).
+  const IMPORT_MAX_BYTES = 256 * 1024;
+  const IMPORT_BACKUPS_KEPT = 10;
+
+  function timestampName(): string {
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  }
+
   return {
+    exportRaw(): string {
+      return readRaw();
+    },
+
+    importRaw(content: string) {
+      const text = String(content ?? "");
+      if (Buffer.byteLength(text, "utf-8") > IMPORT_MAX_BYTES) {
+        return { ok: false, error: "Fichier trop volumineux (max 256 Ko).", status: 400 };
+      }
+      if (text.includes("\0")) {
+        return { ok: false, error: "Contenu binaire rejeté (octet nul).", status: 400 };
+      }
+      const parsed = parseEnvFile(text);
+      const keys = Object.keys(parsed).filter((k) => /^[A-Z0-9_]+$/.test(k));
+      if (keys.length === 0) {
+        return { ok: false, error: "Aucune ligne KEY=valeur valide trouvée dans ce fichier.", status: 400 };
+      }
+      // Backup AVANT tout (même répertoire, permissions conservées) + purge
+      // des backups trop anciens (rotation honnête).
+      const backup = `${envFile}.bak.${timestampName()}`;
+      try {
+        if (fs.existsSync(envFile)) fs.copyFileSync(envFile, backup);
+        const baks = fs
+          .readdirSync(path.dirname(envFile))
+          .filter((f) => f.startsWith(`${path.basename(envFile)}.bak.`))
+          .sort();
+        for (const old of baks.slice(0, Math.max(0, baks.length - IMPORT_BACKUPS_KEPT))) {
+          try { fs.rmSync(path.join(path.dirname(envFile), old)); } catch {}
+        }
+      } catch (e) {
+        return { ok: false, error: `Backup impossible (${e instanceof Error ? e.message : "erreur"}) — import annulé, rien n'a été modifié.`, status: 500 };
+      }
+      let normalized = text.replace(/\r\n/g, "\n");
+      if (!normalized.endsWith("\n")) normalized += "\n";
+      writeRaw(normalized); // atomique + chmod 600 (permissions conservées)
+      // La quasi-totalité des clés se lit au boot — restart requis, honnête.
+      return { ok: true, keys: keys.length, backup: path.basename(backup), restartRequired: true };
+    },
+
     list(): EnvValueView[] {
       const parsed = parseEnvFile(readRaw());
       return ENV_EDITABLE_SPECS.map((spec) => {
@@ -323,4 +384,29 @@ export function registerEnvRoutes(app: Express, options: { editor?: EnvEditor; l
 
   if (options.limiter) app.post("/api/system/env", options.limiter, post);
   else app.post("/api/system/env", post);
+
+  // 9.25 (owner 08/12) — import/export du .env complet depuis le panneau
+  // Système : migration/restauration de conteneur sans SSH. Export en clair
+  // (décision owner) : la route est derrière la session admin du panneau ;
+  // jamais de cache (secrets).
+  app.get("/api/system/env/export", (_req: any, res: any) => {
+    const body = editor.exportRaw();
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", 'attachment; filename="nebula.env"');
+    res.send(body);
+  });
+
+  const importPost = (req: any, res: any) => {
+    const result = editor.importRaw(String(req.body?.content ?? ""));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    // Contenu JAMAIS loggé (secrets) — seulement le compte de clés.
+    res.json({ ok: true, keys: result.keys, backup: result.backup, restartRequired: true });
+  };
+  if (options.limiter) app.post("/api/system/env/import", options.limiter, importPost);
+  else app.post("/api/system/env/import", importPost);
 }
