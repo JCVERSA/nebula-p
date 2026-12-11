@@ -388,4 +388,19 @@ describe("8.50/8.51 wiring (the 8.49b lesson: green locally ≠ wired in product
     expect(script).toContain("PORT_RECOVERY_DONE"); // une relance max, jamais de boucle
     expect(script).toContain("panel_health_ok");   // signature Nebula exigée
   });
+
+  it("9.22b : npm s'exécute bot ARRÊTÉ + heap plafonnée (conteneurs ~1 Go — terrain Railway 07/12)", () => {
+    const script = fs.readFileSync("manage.sh", "utf8");
+    // Terrain 07/12 : npm install en parallèle du bot vivant OOM-tuait le
+    // conteneur (~900 Mo). 9.18tt n'arrêtait le moteur que pour le BUILD ;
+    // 9.22b l'arrête AVANT l'install et plafonne la heap de npm
+    // (npm_install_lowram, NEBULA_NPM_MEMORY_MB défaut 384 + maxsockets 3).
+    expect(script).toContain("npm_install_lowram()");
+    expect(script).toContain("NEBULA_NPM_MEMORY_MB");
+    expect(script).toMatch(/Bot arrêté pendant l'installation \+ le build/);
+    // ordre réel dans cmd_setup : arrêt du bot AVANT l'appel npm (le comment
+    // mentionne le helper avant la déclaration — on cible les déclarations).
+    const setupBody = script.slice(script.indexOf("cmd_setup()"));
+    expect(setupBody.indexOf("local setup_was_running")).toBeLessThan(setupBody.indexOf("if ! npm_install_lowram"));
+  });
 });

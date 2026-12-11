@@ -388,9 +388,111 @@ export async function parseSeasons(animeUrl: string) {
   return seasons;
 }
 
+// ---------------------------------------------------------------------------
+// 9.23 (terrain 08/12) — sonde de langue frère. Le panneauAnime du catalogue
+// peut omettre une langue qui existe bel et bien : Tokyo Revengers —
+// saison1/vf (24 épisodes) et saison4/vf (11 épisodes) répondent, mais le
+// panneau ne liste que saisonN/vostfr (les liens VF vivent dans le planning
+// et le sélecteur de langue de la page saison). Le bot répondait « Pas de VF
+// pour ce titre » pour TOUT animé dans ce cas. On sonde les sous-chemins
+// frères AVANT de déclarer la langue absente — uniquement dans le chemin
+// « langue manquante » : zéro requête quand le panneau liste déjà la langue.
+// ---------------------------------------------------------------------------
+
+/** Sonde injectable (tests) : la page saison frère existe-t-elle ? */
+export type SamaLanguageProbe = (url: string) => Promise<boolean>;
+
+/** Sous-chemin frère de `subPath` pour la langue demandée (ou null). */
+export function samaSiblingLanguageSubPath(
+  subPath: string,
+  wantLang: "VF" | "VOSTFR"
+): string | null {
+  const want = wantLang === "VF" ? "vf" : "vostfr";
+  const parts = String(subPath || "")
+    .split("/")
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  const last = parts[parts.length - 1].toLowerCase();
+  if (last === want) return null; // déjà la langue demandée
+  if (last === "vf" || last === "vostfr" || last === "vost") {
+    parts[parts.length - 1] = want;
+    return parts.join("/");
+  }
+  // sous-chemin sans langue (ex. "saison1") : descendant direct
+  return parts.join("/") + "/" + want;
+}
+
+/** Signature d'une page saison VIVANTE (vs 404 « Page introuvable » du site). */
+export function samaSeasonPageLooksReal(html: string): boolean {
+  const h = String(html || "");
+  if (!h) return false;
+  if (/Page introuvable/i.test(h)) return false;
+  return /lien:|epsJeton|panneauAnime/i.test(h);
+}
+
+async function defaultSamaLanguageProbe(url: string): Promise<boolean> {
+  try {
+    if (!(await isPublicFetchTarget(url, "language probe"))) return false;
+    const res = await axios.get(url, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+      },
+      timeout: 8000,
+      ...animeProxyOptions()
+    });
+    if (res.status !== 200) return false;
+    return samaSeasonPageLooksReal(String(res.data ?? ""));
+  } catch {
+    return false; // 404/réseau → langue vraiment absente côté site
+  }
+}
+
+const SAMA_LANGUAGE_PROBE_CAP = 10;
+
+/**
+ * Enrichit les saisons « as » : si la langue demandée est absente du panneau,
+ * sonde les sous-chemins frères et ajoute les saisons qui existent vraiment.
+ * Ne sonde JAMAIS quand la langue est déjà listée (cas normal, zéro requête).
+ */
+export async function enrichSamaSeasons(
+  seasons: PolicySeason[],
+  wantLang: "VF" | "VOSTFR",
+  baseUrl: string,
+  probe: SamaLanguageProbe = defaultSamaLanguageProbe
+): Promise<PolicySeason[]> {
+  if (seasons.some((s) => s.language === wantLang)) return seasons;
+  const base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
+  const known = new Set(seasons.map((s) => s.subPath));
+  const out = [...seasons];
+  let probes = 0;
+  for (const s of seasons) {
+    if (probes >= SAMA_LANGUAGE_PROBE_CAP) break;
+    const sibling = samaSiblingLanguageSubPath(s.subPath, wantLang);
+    if (!sibling || known.has(sibling)) continue;
+    known.add(sibling);
+    probes++;
+    let exists = false;
+    try {
+      exists = await probe(base + sibling + "/");
+    } catch {
+      exists = false;
+    }
+    if (exists) {
+      out.push({ name: s.name, subPath: sibling, url: base + sibling + "/", language: wantLang });
+      console.log(
+        `[NOVABOX] sonde langue ${wantLang} : ${sibling} existe (hors panneauAnime) — saison ajoutée`
+      );
+    }
+  }
+  return out;
+}
+
 // 8.69: checkVfExists (HEAD /vostfr/→/vf/ URL guessing) is GONE — language
 // truth is now structural: panneauAnime sub-paths ("saison1/vf") and va
 // slugs ("-vf") carry it, classified by samaSubPathLanguage/voiranimeSlugLanguage.
+// 9.23 : …et, à titre de filet, la sonde ci-dessus rattrape les panneaux du
+// site qui omettent une langue existante (cf. terrain Tokyo Revengers).
 
 // Parse episodes.js file (nakanime mirror resolves players via its API).
 // Exported for scripts/anime-repro.ts.
@@ -726,7 +828,7 @@ export function sortVfEntriesBySeason<T extends { title: string; slug?: string }
 // here for backward compatibility (tests + scripts import it from novabox).
 export { foldTitleDiacritics } from "../services/animeSources.js";
 
-type PolicySeason = NonNullable<AnimeSession["sourceSeasons"]>[number];
+export type PolicySeason = NonNullable<AnimeSession["sourceSeasons"]>[number];
 
 /** Applies the language policy to the session's stored sourceSeasons and
  * updates seasons/languages/selectedLanguage — no network call (used by
@@ -801,7 +903,12 @@ export async function wireSessionSeasons(
     session.animeUrl = chosen.url;
   } else {
     const parsed = await parseSeasons(chosen.url);
-    session.sourceSeasons = parsed.map((s) => ({ ...s, language: samaSubPathLanguage(s.subPath) }));
+    let seasons: PolicySeason[] = parsed.map((s) => ({ ...s, language: samaSubPathLanguage(s.subPath) }));
+    // 9.23 : le panneau peut omettre la langue demandée alors qu'elle existe
+    // (Tokyo Revengers VF) — sonde les sous-chemins frères avant de la
+    // déclarer absente. Zéro requête si le panneau la liste déjà.
+    seasons = await enrichSamaSeasons(seasons, wantLang, chosen.url);
+    session.sourceSeasons = seasons;
   }
   const result = applyPolicyToSession(session, wantLang);
   if (result.status === "ok") {

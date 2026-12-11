@@ -80,9 +80,12 @@ describe("9.18tt — perf build : lucide importé PAR FICHIER (retour terrain 17
     }
   });
 
-  it("manage.sh setup : le bot est arrêté pendant le build (curl|sh, RAM 1 Go)", () => {
-    const sh = fs.readFileSync("manage.sh", "utf-8");
+  it("manage.sh setup : le bot est arrêté pendant l'install npm + le build (9.18tt + 9.22b, RAM 1 Go)", () => {
+    const sh = fs.readFileSync("manage.sh", "utf8");
     expect(sh).toContain("setup_was_running");
-    expect(sh).toContain("Bot arrêté pendant le build");
+    // 9.22b (terrain Railway 07/12) : l'arrêt couvre désormais npm install
+    // (pas seulement le build) — sinon OOM du conteneur ~900 Mo.
+    expect(sh).toContain("Bot arrêté pendant l'installation + le build");
+    expect(sh).toContain("npm_install_lowram");
   });
 });

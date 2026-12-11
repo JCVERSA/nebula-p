@@ -352,6 +352,7 @@ Copy `.env.example` to `.env` (or run `./manage.sh env`). Highlights:
 | `GEMINI_API_KEY` | for AI | Google Gemini key (settable from the panel, masked display) |
 | `NVIDIA_NIM_API_KEY` | optional | NVIDIA NIM key — AI fallback when Gemini is unavailable (free on build.nvidia.com) |
 | `PORT` | no | Panel HTTP port — explicit `.env` value wins, otherwise the dedicated default `3000`. The container's ambient `PORT` (e.g. Railway's web-terminal 8080) is never authoritative; set `NEBULA_ALLOW_AMBIENT_PORT=1` for a classic injected-`PORT` deployment. If the panel can't come up on a port-related cause, `nebula start` runs Auto Port Recovery: probes 3000, backs up `.env`, pins `PORT=3000`, retries once (your explicit `PORT` is never overwritten) |
+| `NEBULA_NPM_MEMORY_MB` | no | npm heap cap (default 384 MB) during `npm install` — `setup`/`update` stop the bot first and cap npm's memory so ~1 GB containers don't get OOM-killed during dependency installs (9.22b) |
 | `NEBULA_VF_DEFAULT` | no | `0` disables VF-by-default |
 | `NEBULA_VOIRANIME_DISABLED` | no | `1` disables the voir-anime.to source |
 | `NEBULA_BATCH_ZIP` | no | `1` re-enables the all-in-one season ZIP |

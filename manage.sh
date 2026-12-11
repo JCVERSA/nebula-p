@@ -291,6 +291,19 @@ auto_port_recovery() { # après un échec de démarrage du panneau → 0 si réc
   esac
 }
 
+npm_install_lowram() { # install npm plafonné en RAM — conteneurs ~1 Go (9.22b)
+  # Terrain 07/12 (Railway, ~900 Mo libres) : npm install/ci en parallèle du
+  # bot vivant OOM-tue le conteneur. On plafonne la heap de npm
+  # (NEBULA_NPM_MEMORY_MB, défaut 384 Mo) et on sérialise les téléchargements
+  # (--maxsockets 3, --no-progress). L'appelant doit avoir arrêté le bot.
+  local mem="${NEBULA_NPM_MEMORY_MB:-$(env_value NEBULA_NPM_MEMORY_MB)}"
+  case "${mem}" in ''|*[!0-9]*) mem="384" ;; esac
+  info "npm install (heap plafonnée à ${mem} Mo — conteneur basse RAM)"
+  ( cd "${APP_DIR}" && NODE_OPTIONS="--max-old-space-size=${mem}" \
+      npm install --no-audit --no-fund --prefer-offline --no-progress --maxsockets 3 2>&1 \
+      | tail -n 10 | sed 's/^/    /' )
+}
+
 # ---------------------------------------------------------------------------
 # START / STOP / RESTART
 # ---------------------------------------------------------------------------
@@ -766,10 +779,10 @@ cmd_update() {
   # prudent, quasi instantané quand rien n'a changé.
   if [ "${stale_rebuild}" = "yes" ]; then
     info "Build périmé — npm install prudent (état de node_modules inconnu)…"
-    ( cd "${APP_DIR}" && npm install --no-audit --no-fund --prefer-offline 2>&1 | tail -n 10 | sed 's/^/    /' ) || update_fail "npm install a échoué"
+    npm_install_lowram || update_fail "npm install a échoué"
   elif ( cd "${APP_DIR}" && git diff --name-only "${old_rev}" "${new_rev}" -- package.json package-lock.json | grep -q . ); then
     info "package*.json modifié → npm install…"
-    ( cd "${APP_DIR}" && npm install --no-audit --no-fund --prefer-offline 2>&1 | tail -n 10 | sed 's/^/    /' ) || update_fail "npm install a échoué"
+    npm_install_lowram || update_fail "npm install a échoué"
   else
     ok "Aucune dépendance modifiée — npm install sauté."
   fi
@@ -894,23 +907,31 @@ cmd_setup() {
   else
     warn "yt-dlp non installé (root/curl requis) — manuel : curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && chmod a+rx /usr/local/bin/yt-dlp"
   fi
-  ( cd "${APP_DIR}" && npm install --no-audit --no-fund --prefer-offline 2>&1 | tail -n 10 | sed 's/^/    /' ) || die "npm install a échoué"
+  # 9.18tt (retour terrain 17/10) : npm/vite en parallèle du bot vivant
+  # saturent la RAM du conteneur 1 Go. 9.22b (terrain 07/12, conteneur
+  # Railway ~900 Mo) : on arrête désormais le bot AVANT npm install (pas
+  # seulement avant le build) et l'install passe par npm_install_lowram
+  # (heap plafonnée). Relance automatique après ; échec → relance de
+  # l'ancien build.
+  local setup_was_running="no"
+  is_running && setup_was_running="yes"
+  if [ "${setup_was_running}" = "yes" ]; then
+    info "Bot arrêté pendant l'installation + le build (RAM partagée) — relance automatique ensuite…"
+    cmd_stop || true
+  fi
+  if ! npm_install_lowram; then
+    if [ "${setup_was_running}" = "yes" ] && [ -f "${APP_DIR}/dist/server.cjs" ]; then
+      warn "npm install échoué — relance de l'ancien build…"
+      cmd_start >/dev/null 2>&1 || true
+    fi
+    die "npm install a échoué"
+  fi
   hdr "Fichier .env"
   if [ ! -f "${ENV_FILE}" ]; then
     cp "${APP_DIR}/.env.example" "${ENV_FILE}" 2>/dev/null || true
     warn ".env créé depuis l'exemple — configure-le : ./manage.sh env"
   else
     ok ".env déjà présent (clés: $(grep -cE '^[A-Z]' "${ENV_FILE}" 2>/dev/null || echo 0))"
-  fi
-  # 9.18tt (retour terrain 17/10 : build de 20+ min par curl|sh) — npm/vite
-  # en parallèle du bot vivant saturent la RAM du conteneur 1 Go (même cause
-  # que l'audit 8.29 pour cmd_update) : on arrête le moteur pendant le
-  # build, on le relance après ; échec → relance de l'ancien build.
-  local setup_was_running="no"
-  is_running && setup_was_running="yes"
-  if [ "${setup_was_running}" = "yes" ]; then
-    info "Bot arrêté pendant le build (RAM partagée) — relance automatique ensuite…"
-    cmd_stop || true
   fi
   hdr "Build"
   info "Sortie en direct — panel reconstruit seulement si ses sources ont changé (sinon ~20 s)."

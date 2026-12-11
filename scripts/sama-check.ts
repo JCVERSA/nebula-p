@@ -55,6 +55,7 @@ async function main() {
   const { parseSeasons, parseEpisodes } = await import("../src/bot/commands/novabox.js");
   const { extractMultiHostStream, collectMirrorQualityTracks } = await import("../src/bot/services/animeStreamExtractor.js");
   const { samaOrigin } = await import("../src/bot/services/samaOrigin.js");
+  const { samaSiblingLanguageSubPath, samaSeasonPageLooksReal } = await import("../src/bot/commands/novabox.js");
   const { animeProxyOptions } = await import("../src/bot/services/scrapingProxy.js");
 
   console.log(`sama check | query="${query}" s${seasonNum} lang=${wantLang || "(toutes)"}`);
@@ -78,9 +79,38 @@ async function main() {
     console.log(`[KO] exception : ${e instanceof Error ? e.message : e}`);
   }
   seasons.forEach((s) => console.log(`  ${s.name.padEnd(28)} ${s.subPath}`));
-  const vfCount = seasons.filter((s) => samaSubPathLanguage(s.subPath) === "VF").length;
-  const vostfrCount = seasons.filter((s) => samaSubPathLanguage(s.subPath) === "VOSTFR").length;
-  say(`saisons (bot) : ${seasons.length ? `OK (${seasons.length} entrées : ${vfCount} VF / ${vostfrCount} VOSTFR)` : "KO (0 saison — panneauAnime absent ?)"}`);
+  let vfCount = seasons.filter((s) => samaSubPathLanguage(s.subPath) === "VF").length;
+  let vostfrCount = seasons.filter((s) => samaSubPathLanguage(s.subPath) === "VOSTFR").length;
+
+  // 9.23 (terrain 08/12) : le panneauAnime peut OMETTRE une langue existante
+  // (Tokyo Revengers — saison1/vf et saison4/vf vivantes mais absentes du
+  // panneau) : on sonde les sous-chemins frères, comme wireSessionSeasons.
+  const probedHits: string[] = [];
+  for (const want of ["VF", "VOSTFR"] as const) {
+    if (seasons.some((s) => samaSubPathLanguage(s.subPath) === want)) continue; // déjà listée
+    for (const s of seasons.slice(0, 10)) {
+      const sibling = samaSiblingLanguageSubPath(s.subPath, want);
+      if (!sibling || seasons.some((x) => x.subPath === sibling)) continue;
+      const url = `${results[0].url.replace(/\/?$/, "/")}${sibling}/`;
+      process.stdout.write(`  [sonde ${want}] ${sibling} … `);
+      let exists = false;
+      try {
+        const res = await axios.get(url, { headers: { "User-Agent": UA }, timeout: 8000, ...animeProxyOptions() });
+        exists = res.status === 200 && samaSeasonPageLooksReal(String(res.data ?? ""));
+      } catch {
+        exists = false;
+      }
+      console.log(exists ? "EXISTS ✔" : "absent");
+      if (exists) {
+        probedHits.push(`${sibling} (${want})`);
+        seasons.push({ name: `${s.name} (${want})`, subPath: sibling, url });
+        if (want === "VF") vfCount++;
+        else vostfrCount++;
+      }
+    }
+  }
+  if (probedHits.length) console.log(`  └─ hors panneau mais vivantes : ${probedHits.join(", ")}`);
+  say(`saisons (bot) : ${seasons.length ? `OK (${seasons.length} entrées : ${vfCount} VF / ${vostfrCount} VOSTFR${probedHits.length ? ` — dont ${probedHits.length} sonde(s) hors panneau` : ""})` : "KO (0 saison — panneauAnime absent ?)"}`);
   if (!seasons.length) return finish();
 
   const target =
