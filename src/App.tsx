@@ -1173,7 +1173,7 @@ export default function App() {
       setCommandCode("// Loading command code...");
       setEditorMessage("");
       setValidationError(null);
-      const res = await fetch(`/api/bot/commands/${cmd.name}`);
+      const res = await fetch(botUrl(`/api/bot/commands/${cmd.name}`));
       const data = await res.json();
       setCommandCode(data.code || "");
     } catch (e) {}

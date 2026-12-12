@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useBotUrl } from "../lib/botContext";
 
 /**
  * Multi-bots (8.77) — vue de supervision des bots du déploiement.
@@ -110,6 +111,10 @@ interface AgentHealthData {
 }
 
 export default function BotsPanel({ activeBotId, onSelectBot }: BotsPanelProps) {
+  // 9.27d — la santé IA est une route PAR BOT : sans ?bot=, la carte affichait
+  // TOUJOURS celle du bot par défaut, même bot sélectionné (même classe de bug
+  // que le verrou privé 9.27c).
+  const botUrl = useBotUrl();
   const [bots, setBots] = useState<BotCardData[] | null>(null);
   const [config, setConfig] = useState<BotsApiResponse["config"] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -156,7 +161,7 @@ export default function BotsPanel({ activeBotId, onSelectBot }: BotsPanelProps) 
     let cancelled = false;
     const loadHealth = async () => {
       try {
-        const res = await fetch("/api/bot/agent-health", { credentials: "same-origin" });
+        const res = await fetch(botUrl("/api/bot/agent-health"), { credentials: "same-origin" });
         if (!res.ok) {
           if (!cancelled) setAgentHealth(null);
           return;
@@ -173,7 +178,7 @@ export default function BotsPanel({ activeBotId, onSelectBot }: BotsPanelProps) 
       cancelled = true;
       clearInterval(interval);
     };
-  }, [activeBotId]);
+  }, [activeBotId, botUrl]);
 
   const runAction = useCallback(
     async (botId: string, action: BotAction) => {

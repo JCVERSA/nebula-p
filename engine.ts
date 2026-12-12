@@ -1,5 +1,6 @@
 import "dotenv/config";
 import fs from "fs";
+import path from "path";
 import { spawnSync } from "child_process";
 import { createApp } from "./app.js";
 import { initRegistry } from "./src/bot/commandRegistry.js";
@@ -11,6 +12,7 @@ import { addLog, startLiveBot, stopLiveBot } from "./src/bot/botEngine.js";
 import { readBuildSha } from "./src/bot/buildInfo.js";
 import { hasRegisteredCreds } from "./src/bot/botsConfig.js";
 import { resolvedFfmpegPath } from "./src/bot/ffmpeg.js";
+import { loadBotEnvOverrides } from "./src/bot/botEnvOverrides.js";
 
 /**
  * Multi-bots (8.75) — point d'entrée d'un MOTEUR enfant.
@@ -42,6 +44,16 @@ if (!ENGINE_PORT) {
 
 function log(message: string): void {
   console.log(`[engine:${BOT_ID}] ${message}`);
+}
+
+// 9.27d — env PAR BOT : <dataDir>/bot.env est chargé APRÈS le .env racine et
+// PRIORITAIRE (clés IA, proxy… propres à CE bot). NEBULA_* reste sous
+// l'autorité du superviseur (jamais surchargé). AVANT createApp() pour que
+// toute l'application voie l'env final du bot.
+const DATA_DIR = process.env.NEBULA_DATA_DIR || "database";
+const BOT_ENV_OVERRIDES = loadBotEnvOverrides(DATA_DIR);
+if (BOT_ENV_OVERRIDES > 0) {
+  log(`🔑 env dédié chargé (${BOT_ENV_OVERRIDES} variable(s)) — prioritaire sur le .env racine (${path.join(DATA_DIR, "bot.env")})`);
 }
 
 // Vérification ffmpeg au boot (copie de server.ts : chaque moteur télécharge

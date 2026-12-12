@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bot as BotIcon, ShieldCheck, Gauge, Zap } from "lucide-react";
+import { useBotUrl } from "../lib/botContext";
 
 /**
  * 9.18y (P3) — page « Agent IA » du panneau : santé et activité de l'agent.
@@ -71,12 +72,15 @@ function Kpi({ value, label, accent }: { value: string | number; label: string; 
 }
 
 export default function AgentPanel() {
+  // 9.27d — route PAR BOT : suit le bot sélectionné (botUrl ajoute ?bot=),
+  // sinon les métriques affichées étaient TOUJOURS celles du bot par défaut.
+  const botUrl = useBotUrl();
   const [data, setData] = useState<AgentMetricsData | null>(null);
   const [unavailable, setUnavailable] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch("/api/bot/agent-metrics", { credentials: "same-origin" });
+      const res = await fetch(botUrl("/api/bot/agent-metrics"), { credentials: "same-origin" });
       if (!res.ok) {
         setUnavailable(true);
         return;
@@ -87,7 +91,7 @@ export default function AgentPanel() {
     } catch {
       setUnavailable(true);
     }
-  }, []);
+  }, [botUrl]);
 
   useEffect(() => {
     load();
