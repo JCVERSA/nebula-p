@@ -15,7 +15,6 @@ import {
   type SystemActions,
 } from "./systemRoutes.js";
 import { registerEnvRoutes, createEnvEditor, type EnvEditor } from "./envRoutes.js";
-import { registerPrivateLockRoutes } from "./privateLockRoutes.js";
 import { registerYtCookiesRoutes, createYtCookiesHandler, type YtCookiesHandler } from "./ytCookiesRoutes.js";
 import { registerBotsRoutes } from "./botsRoutes.js";
 import type { BotsFileStore } from "../bot/botsFileStore.js";
@@ -135,10 +134,11 @@ export function createPanelApp(
     limiter: rateLimit(20, 60_000, "sysenv"),
   });
 
-  // 9.26 (owner 08/12) — mode privé : verrou d'interaction basculé en direct
-  // depuis le panneau ; le moteur relit l'état à chaque message (à chaud,
-  // aucun redémarrage). GET lecture / POST bascule.
-  registerPrivateLockRoutes(app, { limiter: rateLimit(30, 60_000, "syslock") });
+  // 9.26/9.27b : le verrou privé est PAR BOT — ses routes sont servies par
+  // chaque MOTEUR (dossier de données dédié) et proxifiées ci-dessous vers le
+  // bot sélectionné (?bot=). Le panneau n'écrit PLUS lui-même l'état : sans
+  // proxy, la bascule tombait toujours dans le dossier du bot par défaut
+  // (terrain 13/12 : « activer le mode privé du 2e bot verrouille le 1er »).
 
   // 9.4 — cookies YouTube collés depuis le panneau : validation Netscape
   // stricte, contenu JAMAIS renvoyé, écriture 0600 + .env automatique.
@@ -218,6 +218,9 @@ export function createPanelApp(
   // Routes par-bot authentifiées → moteur enfant correspondant.
   app.all("/api/bot/*", proxyHandler);
   app.all("/api/bot", proxyHandler);
+  // 9.27b — verrou privé PAR BOT : route servie par le moteur du bot
+  // sélectionné (?bot= / x-nebula-bot / défaut), pas par le panneau.
+  app.all("/api/system/private-lock", proxyHandler);
   app.all("/api/gemini/*", proxyHandler);
   app.all("/api/batch-downloads", proxyHandler);
   app.all("/api/batch-downloads/*", proxyHandler);

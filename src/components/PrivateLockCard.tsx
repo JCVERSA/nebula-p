@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Lock, LockOpen } from "lucide-react";
+import { useBotUrl } from "../lib/botContext";
 
 /**
  * 9.26 (owner 08/12) — Mode privé (verrou d'interaction) : bascule en direct.
@@ -9,16 +10,21 @@ import { Lock, LockOpen } from "lucide-react";
  * reçoivent des réponses, en privé. Groupes fermés ; veille/digest/backups
  * actifs (envois proactifs). Prise d'effet immédiate (le moteur relit
  * l'état à chaque message).
+ *
+ * 9.27b — le verrou est PAR BOT : l'état suit le bot sélectionné dans le
+ * panneau (botUrl ajoute ?bot=<id>) ; la requête est proxifiée vers SON
+ * moteur, qui écrit le private-lock.json de SON dossier de données.
  */
 
 export default function PrivateLockCard() {
+  const botUrl = useBotUrl();
   const [enabled, setEnabled] = useState<boolean | null>(null); // null = chargement
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     let alive = true;
-    fetch("/api/system/private-lock", { credentials: "same-origin" })
+    fetch(botUrl("/api/system/private-lock"), { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d: { enabled?: boolean }) => {
         if (alive) setEnabled(d?.enabled === true);
@@ -29,14 +35,14 @@ export default function PrivateLockCard() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [botUrl]);
 
   const toggle = async () => {
     if (enabled === null || pending) return;
     setPending(true);
     setError("");
     try {
-      const res = await fetch("/api/system/private-lock", {
+      const res = await fetch(botUrl("/api/system/private-lock"), {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },

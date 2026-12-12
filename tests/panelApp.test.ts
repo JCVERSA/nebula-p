@@ -334,3 +334,30 @@ describe("9.27 — création / suppression de bots depuis le dashboard", () => {
     expect(onDisk.bots[0]).toMatchObject({ id: "nebula" });
   });
 });
+
+describe("9.27b — verrou privé PAR BOT (proxy /api/system/private-lock)", () => {
+  it("exige l'authentification (aucun proxy sans session)", async () => {
+    const before = stubs.proxyCalls.length;
+    const res = await request(app).get("/api/system/private-lock");
+    expect(res.status).toBe(401);
+    expect(stubs.proxyCalls.length).toBe(before); // aucun NOUVEL appel proxy
+  });
+
+  it("GET sans sélecteur → moteur du bot PAR DÉFAUT (nebula)", async () => {
+    stubs.proxyCalls.length = 0;
+    const res = await request(app).get("/api/system/private-lock").set(auth);
+    expect(res.status).toBe(200);
+    expect(res.body.proxied).toBe(true);
+    expect(res.body.botId).toBe("nebula");
+    expect(stubs.proxyCalls.at(-1)?.path).toBe("/api/system/private-lock");
+  });
+
+  it("POST avec ?bot=bot2 → moteur du bot SÉLECTIONNÉ (body transmis)", async () => {
+    stubs.proxyCalls.length = 0;
+    const res = await request(app).post("/api/system/private-lock?bot=bot2").set(auth).send({ enabled: true });
+    expect(res.status).toBe(200);
+    expect(res.body.botId).toBe("bot2");
+    expect(res.body.body).toEqual({ enabled: true });
+    expect(stubs.proxyCalls.at(-1)?.path).toBe("/api/system/private-lock");
+  });
+});

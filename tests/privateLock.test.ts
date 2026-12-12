@@ -374,18 +374,29 @@ describe("9.26 — câblage (leçon 8.49b : vert localement ≠ câblé en prod)
     expect(echoGuard).toBeLessThan(gate);
   });
 
-  it("panelApp enregistre les routes + la carte est dans le tab Système", () => {
+  it("9.27b — le MOTEUR sert les routes, le PANNEAU proxifie vers le bot sélectionné, la carte est dans le tab Système", () => {
+    // Terrain 13/12 : la bascule du 2e bot verrouillait le 1er — les routes
+    // vivaient dans le PANNEAU (process superviseur sans NEBULA_DATA_DIR →
+    // toujours le dossier du bot par défaut). Elles vivent désormais dans le
+    // moteur (app.ts), par bot.
+    const engine = readSrc(join(__dirname, "../app.ts"), "utf-8");
+    expect(engine).toContain("registerPrivateLockRoutes(app");
     const panel = readSrc(join(__dirname, "../src/panel/panelApp.ts"), "utf-8");
-    expect(panel).toContain("registerPrivateLockRoutes(app");
+    expect(panel).not.toContain("registerPrivateLockRoutes(app");
+    expect(panel).toContain('app.all("/api/system/private-lock", proxyHandler)');
     const app = readSrc(join(__dirname, "../src/App.tsx"), "utf-8");
     expect(app).toContain("import PrivateLockCard from");
     const sysTab = app.slice(app.indexOf('activeTab === "system"'));
     expect(sysTab.indexOf("<PrivateLockCard />")).toBeGreaterThan(-1);
   });
 
-  it("la carte vise les bonnes routes (GET état + POST bascule)", () => {
+  it("la carte vise les bonnes routes (GET état + POST bascule) SUIVANT LE BOT SÉLECTIONNÉ", () => {
     const comp = readSrc(join(__dirname, "../src/components/PrivateLockCard.tsx"), "utf-8");
     expect(comp).toContain('"/api/system/private-lock"');
-    expect(comp.match(/fetch\("\/api\/system\/private-lock"/g)?.length).toBeGreaterThanOrEqual(2);
+    // 9.27b : chaque appel passe par botUrl (ajoute ?bot=<id>) — plus aucun
+    // fetch brut qui tomberait sur le bot par défaut.
+    expect(comp.match(/fetch\(botUrl\("\/api\/system\/private-lock"\)/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(comp).not.toMatch(/fetch\("\/api\/system\/private-lock"/);
+    expect(comp).toContain("useBotUrl");
   });
 });

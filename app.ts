@@ -38,6 +38,7 @@ import {
   protectApiRoutes,
   registerProjectArchiveRoute,
 } from "./src/panel/httpMiddleware.js";
+import { registerPrivateLockRoutes } from "./src/panel/privateLockRoutes.js";
 import { getTempDownload, touchTempDownload, updateServerBaseUrl, cleanupExpiredZipFiles, getTempStorageStats, getServerBaseUrl } from "./src/bot/tempDownloadManager.js";
 import { getGroupPolicy, setGroupPolicy, listGroupPolicies } from "./src/bot/groupAccessStore.js";
 import { DEFAULT_GROUP_POLICY } from "./src/bot/accessControl.js";
@@ -146,6 +147,14 @@ export function createApp(): express.Express {
   app.get("/api/bot/access", rateLimit(30, 60_000));
   app.post("/api/bot/access/:groupJid", rateLimit(20, 60_000));
   app.delete("/api/bot/secrets", rateLimit(10, 60_000));
+
+  // 9.27b (retour terrain 13/12 : « le mode privé du 2e bot ne s'applique
+  // qu'au 1er ») — les routes du verrou privé vivent dans le MOTEUR : chaque
+  // enfant lit/écrit le private-lock.json de SON dossier de données
+  // (NEBULA_DATA_DIR). Le panneau superviseur PROXIFIE /api/system/private-lock
+  // vers le bot sélectionné (voir panelApp.ts) — fini l'écriture systématique
+  // dans le dossier du bot par défaut.
+  registerPrivateLockRoutes(app, { limiter: rateLimit(30, 60_000, "syslock") });
 
   // ---------------------------------------------------------------------------
   // Configuration helpers
