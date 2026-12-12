@@ -61,14 +61,15 @@ export const DEFAULT_BOT_ID = "nebula";
 const LEGACY_AUTH_DIR = "nebula_auth_info";
 const LEGACY_DATA_DIR = "database";
 
-const MAX_BOTS = 8;
+// 9.27 : exportés pour botsFileStore (création/suppression depuis le panneau).
+export const MAX_BOTS = 8;
 const MIN_ENGINE_PORT = 1024;
 const MAX_ENGINE_PORT = 65535;
 const MIN_MEMORY_MB = 64;
 const MAX_MEMORY_MB = 1024;
 const MAX_PERSONA_LENGTH = 4000;
 
-const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+export const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 
 export function defaultSingleBot(): BotSlot {
   return {

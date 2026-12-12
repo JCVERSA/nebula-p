@@ -172,7 +172,9 @@ export function ensurePanelToken(envFile: string | undefined = undefined): strin
 
 export class BotSupervisor {
   private readonly runtimes = new Map<string, BotRuntime>();
-  private readonly config: BotsConfig;
+  // 9.27 : mutable — addBotSlot/removeBotSlot (création de bots depuis le
+  // panneau) tiennent la config mémoire à jour avec bots.json réécrit.
+  private config: BotsConfig;
   private readonly enginePath: string;
   private readonly token: string;
   private active = false;
@@ -241,6 +243,60 @@ export class BotSupervisor {
 
   hasBot(id: string): boolean {
     return this.runtimes.has(id);
+  }
+
+  /**
+   * 9.27 — création à chaud depuis le panneau : enregistre un slot déjà
+   * validé ET écrit dans bots.json (par le store) et lance son moteur si le
+   * superviseur tourne. Le sweep santé couvre le nouveau runtime
+   * automatiquement (il itère this.runtimes). Refuse un doublon d'id.
+   */
+  addBotSlot(slot: BotSlot): BotStartResult {
+    if (this.runtimes.has(slot.id)) return { ok: false, error: `Un bot « ${slot.id} » existe déjà.` };
+    this.config.bots.push(slot);
+    const rt: BotRuntime = {
+      slot,
+      state: "stopped",
+      child: null,
+      startedAt: 0,
+      restarts: 0,
+      ready: false,
+      intentionalStop: true,
+      restartTimer: null,
+      readyTimer: null,
+      backoffMs: 0,
+      healthFails: 0,
+    };
+    this.runtimes.set(slot.id, rt);
+    this.log(slot.id, `slot ajouté à chaud (port ${slot.enginePort}, heap ${slot.maxOldSpaceMb} Mo)`);
+    if (this.active) {
+      const spawned = this.spawnBot(rt);
+      if (!spawned) {
+        return {
+          ok: false,
+          error: `Slot enregistré mais moteur introuvable (${this.enginePath}) — démarre le bot manuellement depuis le panneau.`,
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  /**
+   * 9.27 — retrait à chaud : arrête le moteur (arrêt intentionnel → aucune
+   * relance backoff), retire le runtime et le slot mémoire. bots.json est
+   * réécrit par l'APPELANT (store) APRÈS ce retour — si l'écriture échoue, un
+   * restart ressuscite le bot (déploiement cohérent, jamais de bot fantôme
+   * actif absent du fichier). Les dossiers session/données ne sont pas
+   * touchés.
+   */
+  async removeBotSlot(id: string): Promise<BotStartResult> {
+    if (!this.runtimes.has(id)) return { ok: false, error: `Bot inconnu : « ${id} »` };
+    const stop = await this.stopBot(id);
+    if (!stop.ok) return stop;
+    this.runtimes.delete(id);
+    this.config.bots = this.config.bots.filter((b) => b.id !== id);
+    this.log(id, "slot retiré (session et données conservées sur disque)");
+    return { ok: true };
   }
 
   private log(botId: string, message: string): void {

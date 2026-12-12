@@ -1,8 +1,11 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import request from "supertest";
 import type { Express } from "express";
+import fs from "fs";
+import path from "path";
 import { createPanelApp, type PanelSupervisor } from "../src/panel/panelApp.js";
 import type { BotOverview } from "../src/bot/botSupervisor.js";
+import { createBotsFileStore } from "../src/bot/botsFileStore.js";
 
 /**
  * Multi-bots (8.75) — panneau superviseur : auth, vue bots, contrôle par bot
@@ -44,6 +47,8 @@ interface ProxyCall {
 function makeStubSupervisor() {
   const proxyCalls: ProxyCall[] = [];
   const actions: string[] = [];
+  // 9.27 : bots connus du stub (dynamique — addBotSlot/removeBotSlot).
+  const known = new Set(OVERVIEW.map((b) => b.id));
   const stub: PanelSupervisor = {
     getOverview: () => OVERVIEW,
     getDefaultBotId: () => "nebula",
@@ -59,6 +64,20 @@ function makeStubSupervisor() {
     restartBot: async (id) => {
       actions.push(`restart:${id}`);
       return OVERVIEW.some((b) => b.id === id) ? { ok: true } : { ok: false, error: `Bot inconnu : « ${id} »` };
+    },
+    // 9.27 — création/suppression à chaud (état dynamique + trace pour
+    // assertions : un bot ajouté devient connu, un retiré disparaît).
+    addBotSlot: (slot) => {
+      actions.push(`add:${slot.id}`);
+      if (known.has(slot.id)) return { ok: false, error: `Un bot « ${slot.id} » existe déjà.` };
+      known.add(slot.id);
+      return { ok: true };
+    },
+    removeBotSlot: async (id) => {
+      actions.push(`remove:${id}`);
+      if (!known.has(id)) return { ok: false, error: `Bot inconnu : « ${id} »` };
+      known.delete(id);
+      return { ok: true };
     },
     proxyRequest: async (botId, req, res) => {
       proxyCalls.push({ botId, method: req.method, path: req.path });
@@ -236,5 +255,82 @@ describe("Panel multi-bots : routage du proxy", () => {
       expect(res.status).toBe(200);
     }
     expect(saw429).toBe(true);
+  });
+});
+
+describe("9.27 — création / suppression de bots depuis le dashboard", () => {
+  // Deux apps fraîches (limiteur 9.27 indépendant par instance : 4/min)
+  // partageant le MÊME fichier bots.json : app2 pour créer (3 appels),
+  // app3 pour supprimer (3 appels).
+  let tmpDir: string;
+  let file: string;
+  let app2: Express;
+  let app3: Express;
+
+  beforeAll(() => {
+    tmpDir = fs.mkdtempSync(path.join(process.cwd(), ".test-tmp", "botsroutes-"));
+    file = path.join(tmpDir, "bots.json");
+    const store = createBotsFileStore(file);
+    app2 = createPanelApp(stubs.stub, undefined, undefined, undefined, store);
+    app3 = createPanelApp(stubs.stub, undefined, undefined, undefined, createBotsFileStore(file));
+  });
+
+  afterAll(() => {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  it("exige l'authentification — aucune écriture sans session", async () => {
+    const res = await request(app2).post("/api/bots/create").send({ name: "X" });
+    expect(res.status).toBe(401);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("crée sans bots.json : « nebula » en tête + nouveau slot + moteur enregistré à chaud", async () => {
+    const res = await request(app2).post("/api/bots/create").set(auth).send({ name: "Kit2", persona: "Tu es Kit2." });
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.bot).toMatchObject({ id: "kit2", name: "Kit2", enginePort: 4002 });
+    expect(stubs.actions).toContain("add:kit2");
+
+    const onDisk = JSON.parse(fs.readFileSync(file, "utf-8"));
+    expect(onDisk.bots).toHaveLength(2);
+    expect(onDisk.bots[0]).toMatchObject({ id: "nebula" }); // slot historique JAMAIS déplacé
+    expect(onDisk.bots[1]).toMatchObject({ id: "kit2", enginePort: 4002 });
+  });
+
+  it("doublon d'id → 400, fichier inchangé", async () => {
+    const before = fs.readFileSync(file, "utf-8");
+    const res = await request(app2).post("/api/bots/create").set(auth).send({ name: "Kit2" });
+    expect(res.status).toBe(400);
+    expect(fs.readFileSync(file, "utf-8")).toBe(before);
+  });
+
+  it("body sans nom ni id → 400", async () => {
+    const res = await request(app2).post("/api/bots/create").set(auth).send({ persona: "x" });
+    expect(res.status).toBe(400);
+  });
+
+  it("nebula (défaut) → 400 : intouchable depuis le panneau", async () => {
+    const res = await request(app3).post("/api/bots/nebula/remove").set(auth);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("nebula");
+  });
+
+  it("bot inconnu → 400", async () => {
+    const res = await request(app3).post("/api/bots/fantome/remove").set(auth);
+    expect(res.status).toBe(400);
+  });
+
+  it("retrait nominal : moteur arrêté PUIS slot retiré du fichier, nebula intact", async () => {
+    const res = await request(app3).post("/api/bots/kit2/remove").set(auth);
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(stubs.actions).toContain("remove:kit2");
+
+    const onDisk = JSON.parse(fs.readFileSync(file, "utf-8"));
+    expect(onDisk.bots).toHaveLength(1);
+    expect(onDisk.bots[0]).toMatchObject({ id: "nebula" });
   });
 });

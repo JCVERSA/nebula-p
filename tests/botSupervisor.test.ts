@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { PassThrough } from "stream";
 import { BotSupervisor, buildChildEnv, computeBackoffMs, ensurePanelToken, pipeUpstreamToClient } from "../src/bot/botSupervisor.js";
-import { defaultSingleBot, parseBotsConfig } from "../src/bot/botsConfig.js";
+import { defaultSingleBot, parseBotsConfig, type BotSlot } from "../src/bot/botsConfig.js";
 
 /**
  * Multi-bots (8.75) — superviseur : parties pures (env enfant, backoff,
@@ -229,5 +229,55 @@ describe("ensurePanelToken (jeton partagé panneau/enfants)", () => {
     delete process.env.PANEL_TOKEN;
     const token = ensurePanelToken(path.join(tmpDir, "sous-dossier-inexistant", "x.env"));
     expect(token).toMatch(/^[0-9a-f]{48}$/);
+  });
+});
+
+describe("9.27 — addBotSlot / removeBotSlot (à chaud, sans spawn réel)", () => {
+  const makeConfig = () => parseBotsConfig(JSON.stringify({ bots: [{ id: "nebula" }, { id: "bot2" }] }));
+  const slot3: BotSlot = {
+    ...defaultSingleBot(),
+    id: "bot3",
+    name: "Bot 3",
+    enginePort: 4003,
+    authDir: "bots/bot3/auth",
+    dataDir: "bots/bot3/data",
+  };
+
+  it("addBotSlot enregistre le slot (overview + describeConfig) et refuse le doublon", () => {
+    const supervisor = new BotSupervisor(makeConfig(), { enginePath: "/x" });
+    expect(supervisor.hasBot("bot3")).toBe(false);
+    expect(supervisor.addBotSlot(slot3).ok).toBe(true);
+    expect(supervisor.hasBot("bot3")).toBe(true);
+    expect(supervisor.getOverview().map((b) => b.id)).toContain("bot3");
+    expect(supervisor.describeConfig().total).toBe(3);
+    expect(supervisor.addBotSlot(slot3).ok).toBe(false); // doublon refusé
+  });
+
+  it("superviseur inactif : le runtime ajouté reste stopped, sans PID (aucun spawn)", () => {
+    const supervisor = new BotSupervisor(makeConfig(), { enginePath: "/x" });
+    supervisor.addBotSlot(slot3);
+    const overview = supervisor.getOverview().find((b) => b.id === "bot3");
+    expect(overview?.process).toBe("stopped");
+    expect(overview?.pid).toBeNull();
+  });
+
+  it("removeBotSlot retire le slot (arrêt intentionnel) ; bot inconnu → erreur", async () => {
+    const supervisor = new BotSupervisor(makeConfig(), { enginePath: "/x" });
+    supervisor.addBotSlot(slot3);
+    const rm = await supervisor.removeBotSlot("bot3");
+    expect(rm.ok).toBe(true);
+    expect(supervisor.hasBot("bot3")).toBe(false);
+    expect(supervisor.describeConfig().total).toBe(2);
+    const unknown = await supervisor.removeBotSlot("nope");
+    expect(unknown.ok).toBe(false);
+  });
+
+  it("pin : le sweep santé couvre les runtimes ajoutés à chaud (itération this.runtimes)", () => {
+    // Un bot ajouté APRÈS start() doit être couvert par le sweep : le test
+    // pin vérifie la source — sweepHealthOnce itère this.runtimes.values().
+    const src = fs.readFileSync(path.join(process.cwd(), "src/bot/botSupervisor.ts"), "utf-8");
+    expect(src).toContain("for (const rt of this.runtimes.values())");
+    expect(src).toContain("addBotSlot(slot: BotSlot)");
+    expect(src).toContain("removeBotSlot(id: string)");
   });
 });

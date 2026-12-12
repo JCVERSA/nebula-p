@@ -17,6 +17,9 @@ import {
 import { registerEnvRoutes, createEnvEditor, type EnvEditor } from "./envRoutes.js";
 import { registerPrivateLockRoutes } from "./privateLockRoutes.js";
 import { registerYtCookiesRoutes, createYtCookiesHandler, type YtCookiesHandler } from "./ytCookiesRoutes.js";
+import { registerBotsRoutes } from "./botsRoutes.js";
+import type { BotsFileStore } from "../bot/botsFileStore.js";
+import type { BotSlot } from "../bot/botsConfig.js";
 
 /**
  * Multi-bots (8.75) — application panneau du process SUPERVISEUR.
@@ -40,6 +43,10 @@ export interface PanelSupervisor {
   startBot(id: string): Promise<{ ok: boolean; error?: string }>;
   stopBot(id: string): Promise<{ ok: boolean; error?: string }>;
   restartBot(id: string): Promise<{ ok: boolean; error?: string }>;
+  /** 9.27 : enregistre un slot écrit dans bots.json et lance son moteur à chaud. */
+  addBotSlot(slot: BotSlot): { ok: boolean; error?: string };
+  /** 9.27 : arrête le moteur et retire le slot mémoire (fichier à charge de l'appelant). */
+  removeBotSlot(id: string): Promise<{ ok: boolean; error?: string }>;
   proxyRequest(botId: string, req: Request, res: Response): Promise<void>;
   proxyMediaProbe(req: Request, res: Response): Promise<void>;
   fetchWhatsAppStatuses(): Promise<Record<string, Record<string, unknown> | null>>;
@@ -50,7 +57,8 @@ export function createPanelApp(
   supervisor: PanelSupervisor,
   systemActions?: SystemActions,
   envEditor?: EnvEditor,
-  ytCookiesHandler?: YtCookiesHandler
+  ytCookiesHandler?: YtCookiesHandler,
+  botsStore?: BotsFileStore
 ): express.Express {
   const app = express();
   app.set("trust proxy", true);
@@ -171,6 +179,15 @@ export function createPanelApp(
     const result = await supervisor.restartBot(req.params.id);
     if (!result.ok) return res.status(400).json(result);
     res.json({ success: true, message: `Bot « ${req.params.id} » redémarré.` });
+  });
+
+  // 9.27 — création / suppression de bots depuis le dashboard (bots.json
+  // réécrit validé + moteur lancé/arrêté à chaud). Mêmes gardes que les
+  // actions système : session panneau + limiteur dédié (4/min).
+  registerBotsRoutes(app, {
+    supervisor,
+    store: botsStore,
+    limiter: rateLimit(4, 60_000, "sysbots"),
   });
 
   // ---------------------------------------------------------------------------

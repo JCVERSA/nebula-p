@@ -8,6 +8,9 @@ import {
   CheckCircle2,
   Circle,
   Terminal as TerminalIcon,
+  Plus,
+  Trash2,
+  X,
 } from "lucide-react";
 
 /**
@@ -112,6 +115,15 @@ export default function BotsPanel({ activeBotId, onSelectBot }: BotsPanelProps) 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<Record<string, BotAction | undefined>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
+  // 9.27 — création / suppression de bots depuis le dashboard.
+  const [showCreate, setShowCreate] = useState(false);
+  const [form, setForm] = useState({ name: "", phone: "", persona: "" });
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ id: string; message: string; warning?: string } | null>(null);
+  const [pairCode, setPairCode] = useState<{ botId: string; code: string } | null>(null);
+  const [pairError, setPairError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   // 8.99 — santé de l'agent IA (24 h) du bot sélectionné, via le proxy panneau.
   const [agentHealth, setAgentHealth] = useState<AgentHealthData | null>(null);
 
@@ -181,6 +193,86 @@ export default function BotsPanel({ activeBotId, onSelectBot }: BotsPanelProps) 
     [refresh],
   );
 
+  /**
+   * 9.27 — crée le bot (POST /api/bots/create) puis, si un numéro WhatsApp
+   * est fourni, demande immédiatement un code d'appairage (route par-bot
+   * proxifiée : /api/bot/pair-code?bot=<id>) : le nouveau bot est utilisable
+   * en moins d'une minute, sans toucher au terminal.
+   */
+  const submitCreate = useCallback(async () => {
+    const name = form.name.trim();
+    if (!name) return;
+    setCreating(true);
+    setCreateError(null);
+    setPairError(null);
+    setPairCode(null);
+    setCreated(null);
+    try {
+      const res = await fetch("/api/bots/create", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, persona: form.persona.trim() }),
+      });
+      const data: { success?: boolean; bot?: { id?: string }; message?: string; warning?: string; error?: string } =
+        await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCreateError(data.error || `Panel returned HTTP ${res.status}`);
+        return;
+      }
+      const botId = String(data.bot?.id ?? "");
+      setCreated({ id: botId, message: data.message || "Bot created.", warning: data.warning });
+
+      const phone = form.phone.replace(/\D/g, "");
+      if (botId && phone.length >= 8) {
+        try {
+          const pres = await fetch(`/api/bot/pair-code?bot=${encodeURIComponent(botId)}`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ phoneNumber: phone }),
+          });
+          const pdata: { code?: string; error?: string } = await pres.json().catch(() => ({}));
+          if (pres.ok && pdata.code) setPairCode({ botId, code: String(pdata.code) });
+          else setPairError(pdata.error || `Pairing failed (HTTP ${pres.status}) — retry in a few seconds, or use the QR code.`);
+        } catch {
+          setPairError("Network error while requesting the pairing code — the engine may still be booting. Retry shortly.");
+        }
+      }
+
+      setForm({ name: "", phone: "", persona: "" });
+      setShowCreate(false);
+      refresh();
+    } catch {
+      setCreateError("Network error while creating the bot");
+    } finally {
+      setCreating(false);
+    }
+  }, [form, refresh]);
+
+  /** 9.27 — retire un bot (moteur arrêté + slot retiré de bots.json ; dossiers conservés). */
+  const removeBotCard = useCallback(
+    async (botId: string) => {
+      const confirmed = window.confirm(
+        `Remove bot « ${botId} »?\n\nIts engine stops and its slot is removed from bots.json.\nSession and data folders are KEPT on disk — recreating the same id restores the session.`,
+      );
+      if (!confirmed) return;
+      setRemoving(botId);
+      try {
+        await fetch(`/api/bots/${encodeURIComponent(botId)}/remove`, {
+          method: "POST",
+          credentials: "same-origin",
+        });
+      } catch {
+        // The next poll refreshes the real state; surface nothing noisy.
+      } finally {
+        setRemoving(null);
+        refresh();
+      }
+    },
+    [refresh],
+  );
+
   return (
     <div className="space-y-6 animate-fade-in">
       {/* ------------------------------------------------------------ header */}
@@ -195,6 +287,17 @@ export default function BotsPanel({ activeBotId, onSelectBot }: BotsPanelProps) 
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => {
+              setShowCreate((v) => !v);
+              setCreateError(null);
+            }}
+            className="px-3 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-[11px] font-semibold text-cyan-200 transition cursor-pointer flex items-center gap-1.5"
+            title="Create a new bot (bots.json is written for you, the engine starts hot)"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add bot
+          </button>
           {activeBotId && (
             <button
               onClick={() => onSelectBot(null)}
@@ -243,6 +346,107 @@ export default function BotsPanel({ activeBotId, onSelectBot }: BotsPanelProps) 
       {bots !== null && bots.length === 0 && !loadError && !config?.error && (
         <div className="rounded-xl border border-white/10 bg-white/5 p-4 text-[13px] text-zinc-400">
           No bot is configured. {config?.source === "file" ? "Check bots.json — its bots list is empty." : ""}
+        </div>
+      )}
+
+      {/* ------------------------------------------- 9.27 — create a new bot */}
+      {showCreate && (
+        <div className="rounded-2xl border border-cyan-400/30 bg-cyan-500/5 p-4 sm:p-5" data-testid="create-bot-form">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-bold text-zinc-100">Create a new bot</h3>
+            <button
+              onClick={() => setShowCreate(false)}
+              className="p-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-zinc-400 cursor-pointer"
+              title="Close"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-3">
+            <div>
+              <label className="block text-[11px] uppercase tracking-wide text-zinc-400 font-bold mb-1">Name *</label>
+              <input
+                value={form.name}
+                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                placeholder="e.g. Kit2 — becomes the bot id and its engine gets bots/kit2/"
+                maxLength={40}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-cyan-400/50"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] uppercase tracking-wide text-zinc-400 font-bold mb-1">
+                WhatsApp number (optional)
+              </label>
+              <input
+                value={form.phone}
+                onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                placeholder="2376XXXXXXXX — digits only, international format"
+                inputMode="tel"
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-cyan-400/50"
+              />
+              <p className="text-[11px] text-zinc-500 mt-1">
+                Provided → a pairing code is generated immediately. Empty → pair later with the QR code.
+              </p>
+            </div>
+            <div>
+              <label className="block text-[11px] uppercase tracking-wide text-zinc-400 font-bold mb-1">
+                AI persona (optional)
+              </label>
+              <textarea
+                value={form.persona}
+                onChange={(e) => setForm((f) => ({ ...f, persona: e.target.value }))}
+                rows={3}
+                maxLength={4000}
+                placeholder="e.g. You are Kit2 — relaxed, direct, you answer in French."
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-cyan-400/50 resize-y"
+              />
+            </div>
+            {(bots?.length ?? 0) >= 2 && (
+              <p className="text-[11px] text-amber-300/90">
+                Heads-up: each bot runs its own engine process (~200 MB RAM) — watch your container's memory.
+              </p>
+            )}
+            {createError && <p className="text-xs text-rose-300">{createError}</p>}
+            <button
+              onClick={submitCreate}
+              disabled={creating || !form.name.trim()}
+              className="px-4 py-2 rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-[12px] font-bold text-cyan-100 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {creating ? "Creating…" : "Create bot"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {created && (
+        <div className="rounded-2xl border border-emerald-500/40 bg-emerald-950/30 p-4" data-testid="create-bot-success">
+          <p className="text-[13px] font-bold text-emerald-300">✅ {created.message}</p>
+          {created.warning && <p className="text-xs text-amber-300 mt-1">{created.warning}</p>}
+          {pairCode && (
+            <div className="mt-3 rounded-xl border border-violet-500/40 bg-violet-950/30 px-4 py-3 text-center">
+              <p className="text-[11px] uppercase tracking-widest text-violet-300/80 font-bold">
+                Pairing code — {pairCode.botId}
+              </p>
+              <p className="text-xl font-mono font-bold tracking-[0.2em] text-violet-100 mt-1">{pairCode.code}</p>
+              <p className="text-[11px] text-zinc-400 mt-1">
+                WhatsApp → Settings → Linked devices → Link with phone number instead
+              </p>
+            </div>
+          )}
+          {pairError && <p className="text-xs text-amber-300 mt-2">{pairError}</p>}
+          <p className="text-[11px] text-zinc-500 mt-2">
+            The new engine appears in the list below within a few seconds (its WhatsApp state shows the pairing steps).
+          </p>
+          <button
+            onClick={() => {
+              setCreated(null);
+              setPairCode(null);
+              setPairError(null);
+            }}
+            className="text-[11px] text-zinc-400 underline mt-2 cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -375,6 +579,17 @@ export default function BotsPanel({ activeBotId, onSelectBot }: BotsPanelProps) 
                   <RotateCcw className={`w-3.5 h-3.5 ${actionBusy === "restart" ? "animate-spin" : ""}`} />
                   {actionBusy === "restart" ? "Restarting…" : "Restart"}
                 </button>
+                {!bot.isDefault && (
+                  <button
+                    onClick={() => removeBotCard(bot.id)}
+                    disabled={actionBusy !== undefined || removing === bot.id}
+                    title="Stop the engine and remove this bot from bots.json — session and data folders are kept on disk"
+                    className="ml-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/5 hover:bg-rose-500/15 text-[11px] font-bold text-rose-300/80 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {removing === bot.id ? "Removing…" : "Remove"}
+                  </button>
+                )}
               </div>
             </div>
           );
