@@ -7,9 +7,11 @@ import {
   isPrivateLockEnabledHot,
   privateLockFilePath,
   readPrivateLockState,
+  selfMessageConversationAllowed,
   shouldIgnoreForPrivateLock,
   writePrivateLockState
 } from "../src/bot/services/privateLock.js";
+import { __resetSelfSentForTests, isSelfSentMessage, markSelfSent } from "../src/bot/services/selfSentMessages.js";
 import { registerPrivateLockRoutes } from "../src/panel/privateLockRoutes.js";
 import { readFileSync as readSrc } from "fs";
 
@@ -143,6 +145,72 @@ describe("9.26 — routes du panneau (GET/POST /api/system/private-lock)", () =>
   });
 });
 
+// ---------------------------------------------------------------------------
+// 9.26b — retour terrain 12/12 (« ça ne répond pas à mes messages ») : en
+// mode privé, l'owner converse DEPUIS le compte du bot (texte simple, pas des
+// commandes) → l'agent doit répondre. Anti-boucle : les échos des messages
+// que le MOTEUR envoie sont traqués (selfSentMessages) et jamais conversés.
+// ---------------------------------------------------------------------------
+
+describe("9.26b — selfMessageConversationAllowed (pur)", () => {
+  it("verrou ON + privé + pas un écho → conversation autorisée (LE cas terrain)", () => {
+    expect(selfMessageConversationAllowed({ isGroup: false, isSelfEcho: false, lockOn: true })).toBe(true);
+  });
+
+  it("écho de nos propres envois → JAMAIS (anti-boucle : réponse → écho → réponse…)", () => {
+    expect(selfMessageConversationAllowed({ isGroup: false, isSelfEcho: true, lockOn: true })).toBe(false);
+  });
+
+  it("groupe → jamais (même en self, décision owner : groupes fermés)", () => {
+    expect(selfMessageConversationAllowed({ isGroup: true, isSelfEcho: false, lockOn: true })).toBe(false);
+  });
+
+  it("verrou OFF → jamais (comportement normal inchangé : self = commandes seules)", () => {
+    expect(selfMessageConversationAllowed({ isGroup: false, isSelfEcho: false, lockOn: false })).toBe(false);
+  });
+});
+
+describe("9.26b — selfSentMessages (registre anti-boucle)", () => {
+  beforeEach(() => {
+    __resetSelfSentForTests();
+  });
+
+  it("aller-retour : un ID marqué est reconnu, un ID téléphone ne l'est pas", () => {
+    markSelfSent("237600000000@s.whatsapp.net", "3EB0ENGINE1");
+    expect(isSelfSentMessage("237600000000@s.whatsapp.net", "3EB0ENGINE1")).toBe(true);
+    expect(isSelfSentMessage("237600000000@s.whatsapp.net", "3EB0PHONE1")).toBe(false);
+    expect(isSelfSentMessage("9999999999@s.whatsapp.net", "3EB0ENGINE1")).toBe(false); // autre chat
+  });
+
+  it("IDs vides → ignorés sans crash (sendMessage raté, message sans id)", () => {
+    markSelfSent("", "");
+    expect(isSelfSentMessage("", "")).toBe(false);
+    expect(isSelfSentMessage("jid", "")).toBe(false);
+  });
+});
+
+describe("9.26b — câblage moteur (conversation de soi-même + anti-boucle)", () => {
+  it("sock.sendMessage est ENVELOPPÉ : tout envoi du moteur est marqué (anti-boucle)", () => {
+    const src = readSrc(join(__dirname, "../src/bot/botEngine.ts"), "utf-8");
+    expect(src).toContain("origSendMessage");
+    expect(src).toContain("markSelfSent(String(result?.key?.remoteJid || jid)");
+    // l'enveloppe est posée AVANT l'affectation du socket vivant (tous les
+    // envois passent par elle : commandes, agent, veille, digest).
+    expect(src.indexOf("origSendMessage")).toBeLessThan(src.indexOf("botState.socket = sock;"));
+  });
+
+  it("le chemin agent DM accepte le fromMe conversant (et lui seul)", () => {
+    const src = readSrc(join(__dirname, "../src/bot/botEngine.ts"), "utf-8");
+    expect(src).toContain("if (!isGroup && (!isFromMe || selfConversing) && text.trim()");
+  });
+
+  it("la garde self-messages s'ouvre UNIQUEMENT pour selfConversing (sinon inchangée)", () => {
+    const src = readSrc(join(__dirname, "../src/bot/botEngine.ts"), "utf-8");
+    expect(src).toContain("if (isFromMe && !text.startsWith(prefix) && !selfConversing) {");
+    expect(src).toContain("isSelfSentMessage(senderJid, String(msg.key?.id");
+  });
+});
+
 describe("9.26 — câblage (leçon 8.49b : vert localement ≠ câblé en prod)", () => {
   it("botEngine : le verrou est AVANT dispatchInfo (commandes ET agent couverts d'un coup)", () => {
     const src = readSrc(join(__dirname, "../src/bot/botEngine.ts"), "utf-8");
@@ -157,7 +225,8 @@ describe("9.26 — câblage (leçon 8.49b : vert localement ≠ câblé en prod)
 
   it("botEngine : le verrou est APRÈS la garde fromMe/préfixe (les échos restent ignorés)", () => {
     const src = readSrc(join(__dirname, "../src/bot/botEngine.ts"), "utf-8");
-    const echoGuard = src.indexOf('if (isFromMe && !text.startsWith(prefix))');
+    // 9.26b : la garde s'ouvre pour la conversation de soi-même (mode privé)
+    const echoGuard = src.indexOf("if (isFromMe && !text.startsWith(prefix) && !selfConversing)");
     const gate = src.indexOf("shouldIgnoreForPrivateLock({");
     expect(echoGuard).toBeGreaterThan(-1);
     expect(echoGuard).toBeLessThan(gate);

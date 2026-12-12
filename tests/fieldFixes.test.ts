@@ -21,8 +21,10 @@ describe("9.18j — DM : plus de tour IA sur prompt vide", () => {
   const src = fs.readFileSync(path.resolve(process.cwd(), "src/bot/botEngine.ts"), "utf-8");
 
   it("la porte IA DM exige un texte non vide (stickers/images muets)", () => {
+    // 9.26b : la porte s'ouvre AUSSI au compte du bot conversant avec
+    // lui-même en mode privé (selfConversing) — la garde texte reste.
     expect(src).toContain(
-      "if (!isGroup && !isFromMe && text.trim() && !text.startsWith(prefix)) {"
+      "if (!isGroup && (!isFromMe || selfConversing) && text.trim() && !text.startsWith(prefix)) {"
     );
     // plus aucun chemin DM IA sans garde-texte
     expect(src).not.toContain("if (!isGroup && !isFromMe && !text.startsWith(prefix)) {");
@@ -31,7 +33,7 @@ describe("9.18j — DM : plus de tour IA sur prompt vide", () => {
   it("les notes vocales restent traitées AVANT la porte (l'ASR ne passe pas par le prompt vide)", () => {
     const asr = src.indexOf("!isFromMe && !text.trim() && messageContent.audioMessage");
     const gate = src.indexOf(
-      "if (!isGroup && !isFromMe && text.trim() && !text.startsWith(prefix)) {"
+      "if (!isGroup && (!isFromMe || selfConversing) && text.trim() && !text.startsWith(prefix)) {"
     );
     expect(asr).toBeGreaterThan(-1);
     expect(gate).toBeGreaterThan(-1);

@@ -101,6 +101,21 @@ export function shouldIgnoreForPrivateLock(ctx: {
   return !(ctx.isFromMe || ctx.isOwner);
 }
 
+/**
+ * 9.26b (retour terrain 12/12 : « ça ne répond pas à mes messages ») —
+ * l'owner converse DEPUIS le compte du bot. En mode privé, les messages du
+ * compte du bot en PRIVÉ rejoignent l'agent (conversation), pas seulement
+ * les commandes préfixées. Conditions : verrou actif, pas un groupe, et pas
+ * un écho de nos propres envois (anti-boucle via selfSentMessages).
+ */
+export function selfMessageConversationAllowed(ctx: {
+  isGroup: boolean;
+  isSelfEcho: boolean;
+  lockOn: boolean;
+}): boolean {
+  return ctx.lockOn && !ctx.isGroup && !ctx.isSelfEcho;
+}
+
 /** Chemin du fichier d'état (tests/diagnostics). */
 export function privateLockFilePath(): string {
   return lockFilePath();

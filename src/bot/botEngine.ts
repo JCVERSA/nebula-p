@@ -35,7 +35,12 @@ import {
   defaultMemorySummarizer
 } from "./services/aiMemory.js";
 import { noteGroupRoles, notePresence } from "./services/socialMemory.js";
-import { isPrivateLockEnabledHot, shouldIgnoreForPrivateLock } from "./services/privateLock.js";
+import {
+  isPrivateLockEnabledHot,
+  selfMessageConversationAllowed,
+  shouldIgnoreForPrivateLock
+} from "./services/privateLock.js";
+import { markSelfSent, isSelfSentMessage } from "./services/selfSentMessages.js";
 import { database } from "./database.js";
 import { checkAIQuota, consumeAIQuota, withAIConcurrency } from "./aiQuota.js";
 import { setWatchSender, startWatchScheduler } from "./services/episodeWatchService.js";
@@ -696,6 +701,23 @@ async function runStartLiveBot(isManualStart = false, pairingPhone?: string) {
       retryRequestDelayMs: 250,
     });
 
+    // 9.26b — traque les IDs que CE moteur envoie : quand le compte du bot
+    // converse avec lui-même en mode privé, les échos de nos propres messages
+    // (fromMe) ne doivent jamais réveiller l'agent (anti-boucle). Un seul
+    // point d'accroche : TOUT passe par sock.sendMessage (commandes, agent,
+    // veille, digest, médias) — les messages tapés sur le téléphone du bot
+    // ont d'autres IDs et restent, eux, conversés.
+    {
+      const origSendMessage = sock.sendMessage.bind(sock);
+      (sock as any).sendMessage = async (jid: any, content: any, opts?: any) => {
+        const result = await origSendMessage(jid, content, opts);
+        try {
+          markSelfSent(String(result?.key?.remoteJid || jid), String(result?.key?.id || ""));
+        } catch {}
+        return result;
+      };
+    }
+
     botState.socket = sock;
     setLiveSocket(sock); // 9.18ggg — socket vivant publiable pour les envois tardifs
 
@@ -1119,11 +1141,6 @@ async function runStartLiveBot(isManualStart = false, pairingPhone?: string) {
 
           // Moderation hooks (antilink/antitag/antibot) were removed with the
           // 8.59 command curation; welcome/goodbye and RoleGuard remain active.
-          // Allow owner to run commands on their own session, but ignore regular self messages that don't start with prefix
-          if (isFromMe && !text.startsWith(prefix)) {
-            continue;
-          }
-
           // 9.26 (owner 08/12) — mode privé : verrou d'interaction CHAUD
           // (fichier d'état relu à chaque message, bascule depuis le panneau
           // Système). Activé : commandes ET agent muets pour tout le monde —
@@ -1138,6 +1155,24 @@ async function runStartLiveBot(isManualStart = false, pairingPhone?: string) {
               `🔒 Mode privé ${privateLockOn ? "activé" : "désactivé"} — commandes et agent ` +
                 `${privateLockOn ? "muets pour tous (sauf compte bot / owner, en privé)" : "réactivés pour tous"}.`
             );
+          }
+          // 9.26b (retour terrain 12/12 : « ça ne répond pas à mes messages »)
+          // — l'owner teste DEPUIS le compte du bot (« seul le numéro du bot
+          // va pouvoir se répondre à lui-même ») avec du TEXTE simple, pas
+          // des commandes. En mode privé, les messages du compte du bot en
+          // privé rejoignent donc AUSSI l'agent. Échos de nos propres envois
+          // exclus (anti-boucle : IDs traqués au sendMessage).
+          const selfConversing =
+            isFromMe &&
+            selfMessageConversationAllowed({
+              isGroup,
+              isSelfEcho: isSelfSentMessage(senderJid, String(msg.key?.id || "")),
+              lockOn: privateLockOn
+            });
+          // Allow owner to run commands on their own session, but ignore regular self messages that don't start with prefix
+          // (9.26b : …sauf conversation de soi-même en mode privé, ci-dessus)
+          if (isFromMe && !text.startsWith(prefix) && !selfConversing) {
+            continue;
           }
           if (shouldIgnoreForPrivateLock({ jid: senderJid, isFromMe, isOwner, enabled: privateLockOn })) {
             continue; // silence total : aucune réaction, aucune réponse, le bot semble éteint
@@ -1287,7 +1322,7 @@ async function runStartLiveBot(isManualStart = false, pairingPhone?: string) {
           // « Je suis à ton écoute ! »), brûlait le quota IA et remplissait
           // les logs d'erreurs NIM « Textless prompt ». Les notes vocales
           // restent gérées plus haut (ASR) ; un sticker n'a rien à dire.
-          if (!isGroup && !isFromMe && text.trim() && !text.startsWith(prefix)) {
+          if (!isGroup && (!isFromMe || selfConversing) && text.trim() && !text.startsWith(prefix)) {
             // 8.95b : question novabox en attente (« continuer en VOSTFR ? ») —
             // un « oui »/« non » nu doit RÉPONDRE À CETTE QUESTION, pas partir
             // dans l'agent IA (qui reformulerait une nouvelle demande).
