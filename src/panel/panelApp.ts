@@ -15,6 +15,7 @@ import {
   type SystemActions,
 } from "./systemRoutes.js";
 import { registerEnvRoutes, createEnvEditor, type EnvEditor } from "./envRoutes.js";
+import { registerPrivateLockRoutes } from "./privateLockRoutes.js";
 import { registerYtCookiesRoutes, createYtCookiesHandler, type YtCookiesHandler } from "./ytCookiesRoutes.js";
 
 /**
@@ -125,6 +126,11 @@ export function createPanelApp(
     editor: envEditor || createEnvEditor(),
     limiter: rateLimit(20, 60_000, "sysenv"),
   });
+
+  // 9.26 (owner 08/12) — mode privé : verrou d'interaction basculé en direct
+  // depuis le panneau ; le moteur relit l'état à chaque message (à chaud,
+  // aucun redémarrage). GET lecture / POST bascule.
+  registerPrivateLockRoutes(app, { limiter: rateLimit(30, 60_000, "syslock") });
 
   // 9.4 — cookies YouTube collés depuis le panneau : validation Netscape
   // stricte, contenu JAMAIS renvoyé, écriture 0600 + .env automatique.

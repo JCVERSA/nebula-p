@@ -35,6 +35,7 @@ import {
   defaultMemorySummarizer
 } from "./services/aiMemory.js";
 import { noteGroupRoles, notePresence } from "./services/socialMemory.js";
+import { isPrivateLockEnabledHot, shouldIgnoreForPrivateLock } from "./services/privateLock.js";
 import { database } from "./database.js";
 import { checkAIQuota, consumeAIQuota, withAIConcurrency } from "./aiQuota.js";
 import { setWatchSender, startWatchScheduler } from "./services/episodeWatchService.js";
@@ -190,6 +191,10 @@ export function maskLogText(text: string): string {
   }
   return "[content hidden]";
 }
+
+// 9.26 — mode privé : dernier état vu par CE moteur (pour logguer les
+// bascules une seule fois, pas à chaque message).
+let lastPrivateLockSeen = false;
 
 export function addLog(message: string) {
   const timestamp = new Date().toLocaleTimeString();
@@ -1117,6 +1122,25 @@ async function runStartLiveBot(isManualStart = false, pairingPhone?: string) {
           // Allow owner to run commands on their own session, but ignore regular self messages that don't start with prefix
           if (isFromMe && !text.startsWith(prefix)) {
             continue;
+          }
+
+          // 9.26 (owner 08/12) — mode privé : verrou d'interaction CHAUD
+          // (fichier d'état relu à chaque message, bascule depuis le panneau
+          // Système). Activé : commandes ET agent muets pour tout le monde —
+          // seuls le compte du bot (fromMe) et l'owner sont servis, en PRIVÉ
+          // uniquement. Groupes : silence total (même l'owner). La veille, le
+          // digest et les backups continuent : envois proactifs, pas des
+          // réactions à un message.
+          const privateLockOn = isPrivateLockEnabledHot();
+          if (privateLockOn !== lastPrivateLockSeen) {
+            lastPrivateLockSeen = privateLockOn;
+            addLog(
+              `🔒 Mode privé ${privateLockOn ? "activé" : "désactivé"} — commandes et agent ` +
+                `${privateLockOn ? "muets pour tous (sauf compte bot / owner, en privé)" : "réactivés pour tous"}.`
+            );
+          }
+          if (shouldIgnoreForPrivateLock({ jid: senderJid, isFromMe, isOwner, enabled: privateLockOn })) {
+            continue; // silence total : aucune réaction, aucune réponse, le bot semble éteint
           }
 
           // 8.93 : infos de dispatch partagées entre le chemin préfixe et l'agent.

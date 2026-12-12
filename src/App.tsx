@@ -82,6 +82,7 @@ import HeroSnippet from "./components/HeroSnippet";
 import HeroUser from "./components/HeroUser";
 import SystemDiagnostics from "./components/SystemDiagnostics";
 import EnvImportExport from "./components/EnvImportExport";
+import PrivateLockCard from "./components/PrivateLockCard";
 
 type TabId = NavTab;
 
@@ -1836,6 +1837,11 @@ export default function App() {
                   <div className="space-y-6">
                     <SystemPanel />
                     <SystemDiagnostics />
+
+                    {/* 9.26 (owner 08/12) — mode privé : verrou d'interaction
+                        (commandes + agent muets pour tous, sauf compte bot/owner
+                        en privé) — bascule à chaud, sans redémarrage. */}
+                    <PrivateLockCard />
 
                     {/* 9.25 (owner 08/12) — import/export du .env : migration de
                         conteneur sans SSH (export complet, import = remplacement

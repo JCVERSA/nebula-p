@@ -1,0 +1,107 @@
+import fs from "fs";
+import path from "path";
+
+/**
+ * ============================================================================
+ *  9.26 (owner 08/12) — Mode privé : verrou d'interaction complet
+ * ============================================================================
+ *  Demandé par l'owner : « si une personne écrit, ça ne va pas réagir, ni
+ *  pour les commandes ni pour l'IA — seul le numéro du bot va pouvoir se
+ *  répondre à lui-même cette fois ». Décisions owner (08/12) :
+ *   - QUI garde la main : le compte du bot (fromMe) ET le numéro owner —
+ *     en PRIVÉ seulement ;
+ *   - COMMENT les autres sont ignorés : SILENCE TOTAL (aucune réponse,
+ *     aucune réaction — le bot fait semblant d'être éteint) ;
+ *   - GROUPES : ignorés comme les MPs (même si l'owner y écrit) ; les
+ *     tâches de fond (veille épisodes, digest, backups) CONTINUENT — ce
+ *     sont des envois proactifs, pas des réactions ;
+ *   - PRISE D'EFFET : À CHAUD — le moteur relit l'état à chaque message.
+ *
+ *  Mécanique multi-process : le panneau (superviseur) et le moteur (enfant)
+ *  ne partagent pas leur mémoire — l'état vit dans un petit fichier JSON du
+ *  data dir, écrit atomiquement par le panneau, relu par le moteur à chaque
+ *  message via un cache mtime (statSync par message : négligeable).
+ *
+ *  SÉCURITÉ : fichier absent/corrompu = verrou DÉSACTIVÉ (comportement
+ *  normal — jamais de boutique fermée par accident), écriture atomique
+ *  (tmp + rename), l'état survit aux redémarrages (prévisible).
+ */
+
+export interface PrivateLockState {
+  enabled: boolean;
+}
+
+function lockFilePath(): string {
+  const dataDir = process.env.NEBULA_DATA_DIR || path.join(process.cwd(), "database");
+  return path.join(dataDir, "private-lock.json");
+}
+
+/** État actuel (lecture directe, tolérante). Absent/corrompu → désactivé. */
+export function readPrivateLockState(): PrivateLockState {
+  try {
+    const raw = JSON.parse(fs.readFileSync(lockFilePath(), "utf-8"));
+    return { enabled: raw?.enabled === true };
+  } catch {
+    return { enabled: false };
+  }
+}
+
+/**
+ * État pour le chemin PAR MESSAGE du moteur : cache mtime — on ne relit le
+ * fichier que si sa date de modification a changé (le panneau écrit en
+ * direct, le moteur voit la bascule au message suivant).
+ */
+let hotMtimeMs = -1;
+let hotEnabled = false;
+
+export function isPrivateLockEnabledHot(): boolean {
+  try {
+    const st = fs.statSync(lockFilePath());
+    if (st.mtimeMs !== hotMtimeMs) {
+      hotEnabled = readPrivateLockState().enabled;
+      hotMtimeMs = st.mtimeMs;
+    }
+    return hotEnabled;
+  } catch {
+    hotMtimeMs = -1;
+    hotEnabled = false;
+    return false;
+  }
+}
+
+/** Bascule (panneau) : écriture atomique, répertoire créé au besoin. */
+export function writePrivateLockState(enabled: boolean): PrivateLockState {
+  const file = lockFilePath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ enabled: enabled === true }, null, 2) + "\n", "utf-8");
+  fs.renameSync(tmp, file);
+  return { enabled: enabled === true };
+}
+
+/**
+ * PUR — ce message doit-il être ignoré ?
+ *   - verrou off → jamais (comportement normal) ;
+ *   - groupe → oui, pour TOUT le monde (owner et fromMe compris — décision
+ *     owner : les groupes sont fermés comme les MPs) ;
+ *   - privé (@s.whatsapp.net) → seuls le compte du bot (fromMe) et l'owner
+ *     passent ;
+ *   - autre jid (broadcast, newsletter…) → ignoré (prudence).
+ */
+export function shouldIgnoreForPrivateLock(ctx: {
+  jid: string;
+  isFromMe: boolean;
+  isOwner: boolean;
+  enabled: boolean;
+}): boolean {
+  if (!ctx.enabled) return false;
+  const jid = String(ctx.jid || "");
+  if (jid.endsWith("@g.us")) return true;
+  if (!jid.endsWith("@s.whatsapp.net")) return true;
+  return !(ctx.isFromMe || ctx.isOwner);
+}
+
+/** Chemin du fichier d'état (tests/diagnostics). */
+export function privateLockFilePath(): string {
+  return lockFilePath();
+}
