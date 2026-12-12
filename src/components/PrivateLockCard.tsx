@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Lock, LockOpen } from "lucide-react";
-import { useBotUrl } from "../lib/botContext";
+import { useActiveBotId, useBotUrl } from "../lib/botContext";
 
 /**
  * 9.26 (owner 08/12) — Mode privé (verrou d'interaction) : bascule en direct.
@@ -18,6 +18,10 @@ import { useBotUrl } from "../lib/botContext";
 
 export default function PrivateLockCard() {
   const botUrl = useBotUrl();
+  // 9.27c : le verrou est PAR BOT — on AFFICHE lequel la carte pilote, sinon
+  // la sélection (bouton « Control » de Multi-Bots) reste invisible et la
+  // bascule semble « ne pas marcher » (terrain 13/12).
+  const activeBotId = useActiveBotId();
   const [enabled, setEnabled] = useState<boolean | null>(null); // null = chargement
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -68,13 +72,19 @@ export default function PrivateLockCard() {
       }
     >
       <div className="space-y-1">
-        <h3 className="text-sm font-bold text-white flex items-center gap-2">
+        <h3 className="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
           {on ? (
             <Lock className="w-4 h-4 text-red-400" />
           ) : (
             <LockOpen className="w-4 h-4 text-zinc-400" />
           )}
           Mode privé {on ? "— ACTIF" : ""}
+          <span
+            className="text-[11px] font-mono font-semibold rounded-full border border-cyan-500/40 bg-cyan-500/10 text-cyan-300 px-2 py-0.5"
+            title="Bot piloté par cette carte — changez-le via « Control » dans Multi-Bots"
+          >
+            {activeBotId ? `@${activeBotId}` : "@bot par défaut"}
+          </span>
         </h3>
         <p className="text-xs text-zinc-400 max-w-xl leading-relaxed">
           {on ? (

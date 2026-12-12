@@ -29,6 +29,18 @@ describe("isPerBotUrl", () => {
     }
   });
 
+  it("9.27c — la route du verrou privé est PAR BOT (servie par le moteur, proxifiée)", () => {
+    // Terrain 13/12 : sans cette entrée, withBotParam n'ajoutait jamais ?bot=
+    // → la bascule tombait TOUJOURS sur le bot par défaut.
+    expect(isPerBotUrl("/api/system/private-lock")).toBe(true);
+  });
+
+  it("9.27c — le reste de /api/system/* reste au PANNEAU (pas de ?bot=)", () => {
+    for (const url of ["/api/system/status", "/api/system/logs", "/api/system/update"]) {
+      expect(isPerBotUrl(url), url).toBe(false);
+    }
+  });
+
   it("refuse les routes panneau et externes", () => {
     for (const url of [
       "/api/bots", // route superviseur — pas un moteur !
@@ -55,6 +67,10 @@ describe("withBotParam", () => {
   it("ajoute ?bot= aux routes par-bot", () => {
     expect(withBotParam("/api/bot/status", "bot2")).toBe("/api/bot/status?bot=bot2");
     expect(withBotParam("/api/batch-downloads", "bot2")).toBe("/api/batch-downloads?bot=bot2");
+  });
+
+  it("9.27c — le verrou privé reçoit le sélecteur du bot sélectionné", () => {
+    expect(withBotParam("/api/system/private-lock", "kit2")).toBe("/api/system/private-lock?bot=kit2");
   });
 
   it("complète un query existant avec &bot=", () => {

@@ -398,5 +398,11 @@ describe("9.26 — câblage (leçon 8.49b : vert localement ≠ câblé en prod)
     expect(comp.match(/fetch\(botUrl\("\/api\/system\/private-lock"\)/g)?.length).toBeGreaterThanOrEqual(2);
     expect(comp).not.toMatch(/fetch\("\/api\/system\/private-lock"/);
     expect(comp).toContain("useBotUrl");
+    // 9.27c : la route est déclarée par-bot dans botSelection (sinon ?bot=
+    // n'est JAMAIS ajouté — bug terrain 13/12) et la carte AFFICHE le bot visé.
+    const sel = readSrc(join(__dirname, "../src/lib/botSelection.ts"), "utf-8");
+    expect(sel).toContain('"/api/system/private-lock"');
+    expect(comp).toContain("useActiveBotId");
+    expect(comp).toContain("@bot par défaut");
   });
 });
