@@ -84,8 +84,11 @@ export function writePrivateLockState(enabled: boolean): PrivateLockState {
  *   - verrou off → jamais (comportement normal) ;
  *   - groupe → oui, pour TOUT le monde (owner et fromMe compris — décision
  *     owner : les groupes sont fermés comme les MPs) ;
- *   - privé (@s.whatsapp.net) → seuls le compte du bot (fromMe) et l'owner
- *     passent ;
+ *   - privé 1:1 (@s.whatsapp.net OU @lid) → seuls le compte du bot (fromMe)
+ *     et l'owner passent ; 9.26e : les DM @lid (« numéro masqué ») suivent la
+ *     MÊME règle — terrain 12/12 : le chat owner (…5378) et le self-chat du
+ *     bot (…7282) sont des @lid, l'ancien rejet « non-@s.whatsapp.net »
+ *     jetait l'owner résolu AVANT commandes et agent (silence total) ;
  *   - autre jid (broadcast, newsletter…) → ignoré (prudence).
  */
 export function shouldIgnoreForPrivateLock(ctx: {
@@ -97,7 +100,9 @@ export function shouldIgnoreForPrivateLock(ctx: {
   if (!ctx.enabled) return false;
   const jid = String(ctx.jid || "");
   if (jid.endsWith("@g.us")) return true;
-  if (!jid.endsWith("@s.whatsapp.net")) return true;
+  // 9.26e : DM 1:1 en @lid (« numéro masqué ») = même règle que @s.whatsapp.net.
+  const oneToOne = jid.endsWith("@s.whatsapp.net") || jid.endsWith("@lid");
+  if (!oneToOne) return true; // broadcast, newsletter… : hors périmètre
   return !(ctx.isFromMe || ctx.isOwner);
 }
 

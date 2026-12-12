@@ -59,6 +59,23 @@ describe("9.26 — shouldIgnoreForPrivateLock (pur, matrice owner)", () => {
     expect(shouldIgnoreForPrivateLock(ctx(DM, false, false))).toBe(true);
   });
 
+  it("9.26e — LE CAS TERRAIN : DM @lid de l'owner RÉSOLU → servi (…5378 @lid, numéro réel …3760 — l'ancien rejet « non-@s.whatsapp.net » jetait l'owner AVANT les commandes)", () => {
+    expect(shouldIgnoreForPrivateLock(ctx("372153325378@lid", false, true))).toBe(false);
+  });
+
+  it("9.26e — self-chat @lid du compte bot (fromMe) → servi (…7282 = LID du bot, « Message toi-même »)", () => {
+    expect(shouldIgnoreForPrivateLock(ctx("987654321098@lid", true, false))).toBe(false);
+  });
+
+  it("9.26e — TIERS @lid non owner → toujours ignoré (le silence total vaut AUSSI en @lid)", () => {
+    expect(shouldIgnoreForPrivateLock(ctx("65112358123@lid", false, false))).toBe(true);
+  });
+
+  it("9.26e — pin : le verrou accepte les DM @lid (source du helper)", () => {
+    const src = readSrc(join(__dirname, "../src/bot/services/privateLock.ts"), "utf-8");
+    expect(src).toContain('jid.endsWith("@lid")');
+  });
+
   it("verrou ON, GROUPE : TOUT le monde ignoré, même l'owner et même fromMe (décision owner)", () => {
     expect(shouldIgnoreForPrivateLock(ctx(GROUP, false, false))).toBe(true);
     expect(shouldIgnoreForPrivateLock(ctx(GROUP, false, true))).toBe(true);
