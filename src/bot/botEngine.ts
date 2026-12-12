@@ -1162,13 +1162,36 @@ async function runStartLiveBot(isManualStart = false, pairingPhone?: string) {
           // des commandes. En mode privé, les messages du compte du bot en
           // privé rejoignent donc AUSSI l'agent. Échos de nos propres envois
           // exclus (anti-boucle : IDs traqués au sendMessage).
+          // 9.26c — périmètre : self-chat OU DM avec le numéro owner (jamais
+          // les chats avec des tiers — l'agent ne répond pas à la place de
+          // l'owner dans une conversation privée avec quelqu'un d'autre) ;
+          // + breadcrumbs terrain : POURQUOI un self-message n'est pas
+          // conversé (diagnostic en production, une ligne par message).
+          const selfEcho = isSelfSentMessage(senderJid, String(msg.key?.id || ""));
           const selfConversing =
             isFromMe &&
             selfMessageConversationAllowed({
+              jid: senderJid,
+              botJid: sock?.user?.id,
+              ownerNumber: configuredOwner,
               isGroup,
-              isSelfEcho: isSelfSentMessage(senderJid, String(msg.key?.id || "")),
+              isSelfEcho: selfEcho,
               lockOn: privateLockOn
             });
+          if (isFromMe && privateLockOn && !isGroup && !text.startsWith(prefix)) {
+            const num = (j: string) => String(j || "").split(":")[0].split("@")[0].replace(/\D/g, "");
+            const chatNum = num(senderJid);
+            const isBotChat = !!chatNum && chatNum === num(String(sock?.user?.id || ""));
+            const isOwnerChat = !!chatNum && chatNum === num(String(configuredOwner || ""));
+            addLog(
+              `🔒 [9.26c] self-message ${maskLogNumber(senderJid)} : conversation ${selfConversing ? "OUVERTE → agent" : "refusée"}`
+                + ` (écho moteur=${selfEcho ? "oui" : "non"}`
+                + (!selfConversing && !isBotChat && !isOwnerChat
+                    ? " ; chat hors périmètre : self-chat ou numéro owner uniquement"
+                    : "")
+                + `)`
+            );
+          }
           // Allow owner to run commands on their own session, but ignore regular self messages that don't start with prefix
           // (9.26b : …sauf conversation de soi-même en mode privé, ci-dessus)
           if (isFromMe && !text.startsWith(prefix) && !selfConversing) {

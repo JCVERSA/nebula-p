@@ -102,18 +102,32 @@ export function shouldIgnoreForPrivateLock(ctx: {
 }
 
 /**
- * 9.26b (retour terrain 12/12 : « ça ne répond pas à mes messages ») —
+ * 9.26b/c (retour terrain 12/12 : « ça ne répond pas à mes messages ») —
  * l'owner converse DEPUIS le compte du bot. En mode privé, les messages du
  * compte du bot en PRIVÉ rejoignent l'agent (conversation), pas seulement
- * les commandes préfixées. Conditions : verrou actif, pas un groupe, et pas
- * un écho de nos propres envois (anti-boucle via selfSentMessages).
+ * les commandes préfixées. PÉRIMÈTRE (9.26c — le log terrain montrait des
+ * self-messages vers des TIERS) : uniquement le VRAI self-chat (« Message
+ * toi-même ») et la DM avec le numéro personnel de l'owner — jamais les
+ * chats avec des tiers (l'agent n'irait pas répondre à la place de l'owner
+ * dans une conversation privée avec quelqu'un d'autre).
  */
 export function selfMessageConversationAllowed(ctx: {
+  jid: string;
+  botJid?: string;
+  ownerNumber?: string;
   isGroup: boolean;
   isSelfEcho: boolean;
   lockOn: boolean;
 }): boolean {
-  return ctx.lockOn && !ctx.isGroup && !ctx.isSelfEcho;
+  if (!ctx.lockOn || ctx.isGroup || ctx.isSelfEcho) return false;
+  const num = (j: unknown) => String(j ?? "").split(":")[0].split("@")[0].replace(/\D/g, "");
+  const chat = num(ctx.jid);
+  if (!chat) return false;
+  const bot = num(ctx.botJid); // jid Baileys : "237…:12@s.whatsapp.net" (suffixe device)
+  if (bot && chat === bot) return true; // vrai self-chat
+  const owner = num(ctx.ownerNumber);
+  if (owner && chat === owner) return true; // DM avec le numéro personnel de l'owner
+  return false;
 }
 
 /** Chemin du fichier d'état (tests/diagnostics). */

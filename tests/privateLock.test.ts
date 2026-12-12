@@ -152,21 +152,93 @@ describe("9.26 — routes du panneau (GET/POST /api/system/private-lock)", () =>
 // que le MOTEUR envoie sont traqués (selfSentMessages) et jamais conversés.
 // ---------------------------------------------------------------------------
 
-describe("9.26b — selfMessageConversationAllowed (pur)", () => {
-  it("verrou ON + privé + pas un écho → conversation autorisée (LE cas terrain)", () => {
-    expect(selfMessageConversationAllowed({ isGroup: false, isSelfEcho: false, lockOn: true })).toBe(true);
+describe("9.26b/c — selfMessageConversationAllowed (pur, périmètre)", () => {
+  const BOT = "237697527033:12@s.whatsapp.net"; // jid Baileys avec suffixe device
+  const OWNER = "+23760005378";
+
+  it("LE cas terrain : VRAI self-chat (« Message toi-même ») → conversation ouverte (suffixe device ignoré)", () => {
+    expect(
+      selfMessageConversationAllowed({
+        jid: "237697527033@s.whatsapp.net",
+        botJid: BOT,
+        isGroup: false,
+        isSelfEcho: false,
+        lockOn: true
+      })
+    ).toBe(true);
+  });
+
+  it("DM avec le NUMÉRO OWNER → conversation ouverte (owner perso, sans botJid concerné)", () => {
+    expect(
+      selfMessageConversationAllowed({
+        jid: "23760005378@s.whatsapp.net",
+        ownerNumber: OWNER,
+        isGroup: false,
+        isSelfEcho: false,
+        lockOn: true
+      })
+    ).toBe(true);
+  });
+
+  it("9.26c — chat avec un TIERS → REFUSÉ (l'agent ne répond jamais à la place de l'owner chez quelqu'un d'autre)", () => {
+    expect(
+      selfMessageConversationAllowed({
+        jid: "23760003943@s.whatsapp.net", // « Its Love » du log terrain
+        botJid: BOT,
+        ownerNumber: OWNER,
+        isGroup: false,
+        isSelfEcho: false,
+        lockOn: true
+      })
+    ).toBe(false);
+  });
+
+  it("OWNER_NUMBER non réglé + chat ≠ self-chat → refusé (fail-safe : périmètre minimum)", () => {
+    expect(
+      selfMessageConversationAllowed({
+        jid: "23760005378@s.whatsapp.net",
+        ownerNumber: "",
+        isGroup: false,
+        isSelfEcho: false,
+        lockOn: true
+      })
+    ).toBe(false);
   });
 
   it("écho de nos propres envois → JAMAIS (anti-boucle : réponse → écho → réponse…)", () => {
-    expect(selfMessageConversationAllowed({ isGroup: false, isSelfEcho: true, lockOn: true })).toBe(false);
+    expect(
+      selfMessageConversationAllowed({
+        jid: "237697527033@s.whatsapp.net",
+        botJid: BOT,
+        isGroup: false,
+        isSelfEcho: true,
+        lockOn: true
+      })
+    ).toBe(false);
   });
 
   it("groupe → jamais (même en self, décision owner : groupes fermés)", () => {
-    expect(selfMessageConversationAllowed({ isGroup: true, isSelfEcho: false, lockOn: true })).toBe(false);
+    expect(
+      selfMessageConversationAllowed({
+        jid: "1234567890@g.us",
+        botJid: BOT,
+        isGroup: true,
+        isSelfEcho: false,
+        lockOn: true
+      })
+    ).toBe(false);
   });
 
   it("verrou OFF → jamais (comportement normal inchangé : self = commandes seules)", () => {
-    expect(selfMessageConversationAllowed({ isGroup: false, isSelfEcho: false, lockOn: false })).toBe(false);
+    expect(
+      selfMessageConversationAllowed({
+        jid: "237697527033@s.whatsapp.net",
+        botJid: BOT,
+        isGroup: false,
+        isSelfEcho: false,
+        lockOn: false
+      })
+    ).toBe(false);
   });
 });
 
@@ -208,6 +280,15 @@ describe("9.26b — câblage moteur (conversation de soi-même + anti-boucle)", 
     const src = readSrc(join(__dirname, "../src/bot/botEngine.ts"), "utf-8");
     expect(src).toContain("if (isFromMe && !text.startsWith(prefix) && !selfConversing) {");
     expect(src).toContain("isSelfSentMessage(senderJid, String(msg.key?.id");
+  });
+
+  it("9.26c — breadcrumbs terrain : chaque self-message en mode privé est EXPLIQUÉ dans le log", () => {
+    const src = readSrc(join(__dirname, "../src/bot/botEngine.ts"), "utf-8");
+    expect(src).toContain("🔒 [9.26c] self-message");
+    expect(src).toContain("hors périmètre");
+    // le périmètre est passé au helper : jid, botJid, ownerNumber
+    expect(src).toContain("botJid: sock?.user?.id");
+    expect(src).toContain("ownerNumber: configuredOwner");
   });
 });
 
