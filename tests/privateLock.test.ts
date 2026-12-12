@@ -180,6 +180,47 @@ describe("9.26b/c — selfMessageConversationAllowed (pur, périmètre)", () => 
     ).toBe(true);
   });
 
+  it("9.26d — LE CAS TERRAIN RÉEL : chat @lid résolu OWNER par le moteur (Dark Neo…5378 = LID, owner réel …3760) → OUVERTE", () => {
+    // La comparaison brute de chiffres ne VOIT PAS ce chat (5378 ≠ 3760) ;
+    // c'est l'identité résolue (resolveOwnerIdentity, LID→numéro) qui parle.
+    expect(
+      selfMessageConversationAllowed({
+        jid: "372153325378@lid", // LID « numéro masqué » — se termine en …5378 dans les logs
+        ownerNumber: "+237640143760", // le vrai numéro owner ne matche PAS le LID
+        chatPartnerIsOwner: true, // …mais le moteur l'a résolu owner
+        isGroup: false,
+        isSelfEcho: false,
+        lockOn: true
+      })
+    ).toBe(true);
+  });
+
+  it("9.26d — même chat @lid SANS résolution owner → refusé (échec de résolution = fail-safe)", () => {
+    expect(
+      selfMessageConversationAllowed({
+        jid: "372153325378@lid",
+        ownerNumber: "+237640143760",
+        chatPartnerIsOwner: false,
+        isGroup: false,
+        isSelfEcho: false,
+        lockOn: true
+      })
+    ).toBe(false);
+  });
+
+  it("9.26d — self-chat sous le LID du compte bot → OUVERTE (le self-chat peut aussi vivre en @lid)", () => {
+    expect(
+      selfMessageConversationAllowed({
+        jid: "987654321098@lid",
+        botLid: "987654321098@lid",
+        chatPartnerIsOwner: false,
+        isGroup: false,
+        isSelfEcho: false,
+        lockOn: true
+      })
+    ).toBe(true);
+  });
+
   it("9.26c — chat avec un TIERS → REFUSÉ (l'agent ne répond jamais à la place de l'owner chez quelqu'un d'autre)", () => {
     expect(
       selfMessageConversationAllowed({
@@ -282,11 +323,14 @@ describe("9.26b — câblage moteur (conversation de soi-même + anti-boucle)", 
     expect(src).toContain("isSelfSentMessage(senderJid, String(msg.key?.id");
   });
 
-  it("9.26c — breadcrumbs terrain : chaque self-message en mode privé est EXPLIQUÉ dans le log", () => {
+  it("9.26d — breadcrumbs terrain + identité LID résolue passée au périmètre", () => {
     const src = readSrc(join(__dirname, "../src/bot/botEngine.ts"), "utf-8");
-    expect(src).toContain("🔒 [9.26c] self-message");
-    expect(src).toContain("hors périmètre");
-    // le périmètre est passé au helper : jid, botJid, ownerNumber
+    expect(src).toContain("🔒 [9.26d] self-message");
+    expect(src).toContain("owner résolu=");
+    // LE point du terrain : l'identité résolue (LID) du partenaire de chat est
+    // utilisée — pas la comparaison brute des chiffres du jid.
+    expect(src).toContain("chatPartnerIsOwner: isOwner");
+    expect(src).toContain("botLid: (sock as any)?.user?.lid");
     expect(src).toContain("botJid: sock?.user?.id");
     expect(src).toContain("ownerNumber: configuredOwner");
   });

@@ -1168,28 +1168,30 @@ async function runStartLiveBot(isManualStart = false, pairingPhone?: string) {
           // + breadcrumbs terrain : POURQUOI un self-message n'est pas
           // conversé (diagnostic en production, une ligne par message).
           const selfEcho = isSelfSentMessage(senderJid, String(msg.key?.id || ""));
+          // 9.26d : isOwner est l'identité RÉSOLUE du partenaire de chat
+          // (resolveOwnerIdentity traduit les @lid « numéro masqué » — terrain
+          // 12/12 : le chat Dark Neon arrive en @lid …5378 alors que
+          // OWNER_NUMBER = …3760 ; la comparaison brute ne voyait rien).
           const selfConversing =
             isFromMe &&
             selfMessageConversationAllowed({
               jid: senderJid,
               botJid: sock?.user?.id,
+              botLid: (sock as any)?.user?.lid,
+              chatPartnerIsOwner: isOwner,
               ownerNumber: configuredOwner,
               isGroup,
               isSelfEcho: selfEcho,
               lockOn: privateLockOn
             });
           if (isFromMe && privateLockOn && !isGroup && !text.startsWith(prefix)) {
-            const num = (j: string) => String(j || "").split(":")[0].split("@")[0].replace(/\D/g, "");
-            const chatNum = num(senderJid);
-            const isBotChat = !!chatNum && chatNum === num(String(sock?.user?.id || ""));
-            const isOwnerChat = !!chatNum && chatNum === num(String(configuredOwner || ""));
+            const reasons: string[] = [];
+            if (selfEcho) reasons.push("écho moteur");
+            if (!selfConversing && !isOwner) reasons.push("chat non-owner (résolu LID) et non-self-chat");
             addLog(
-              `🔒 [9.26c] self-message ${maskLogNumber(senderJid)} : conversation ${selfConversing ? "OUVERTE → agent" : "refusée"}`
-                + ` (écho moteur=${selfEcho ? "oui" : "non"}`
-                + (!selfConversing && !isBotChat && !isOwnerChat
-                    ? " ; chat hors périmètre : self-chat ou numéro owner uniquement"
-                    : "")
-                + `)`
+              `🔒 [9.26d] self-message ${maskLogNumber(senderJid)} : conversation ` +
+                `${selfConversing ? "OUVERTE → agent" : "refusée"}` +
+                (selfConversing ? ` (owner résolu=${isOwner ? "oui" : "non"})` : ` (${reasons.join(", ") || "raison inconnue"})`)
             );
           }
           // Allow owner to run commands on their own session, but ignore regular self messages that don't start with prefix

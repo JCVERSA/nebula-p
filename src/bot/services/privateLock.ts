@@ -114,19 +114,29 @@ export function shouldIgnoreForPrivateLock(ctx: {
 export function selfMessageConversationAllowed(ctx: {
   jid: string;
   botJid?: string;
+  botLid?: string;
+  /** 9.26d : identité RÉSOLUE du partenaire de chat (resolveOwnerIdentity —
+   * gère les jids @lid « numéro masqué » : le chat apparaît sous un LID, pas
+   * sous le numéro owner ; la comparaison brute de chiffres ne voit rien). */
+  chatPartnerIsOwner?: boolean;
   ownerNumber?: string;
   isGroup: boolean;
   isSelfEcho: boolean;
   lockOn: boolean;
 }): boolean {
   if (!ctx.lockOn || ctx.isGroup || ctx.isSelfEcho) return false;
+  // Chat avec l'owner (déjà résolu LID→numéro par le moteur — terrain 12/12 :
+  // le chat Dark Neon arrive en @lid …5378, OWNER_NUMBER réel = …3760).
+  if (ctx.chatPartnerIsOwner) return true;
   const num = (j: unknown) => String(j ?? "").split(":")[0].split("@")[0].replace(/\D/g, "");
   const chat = num(ctx.jid);
   if (!chat) return false;
-  const bot = num(ctx.botJid); // jid Baileys : "237…:12@s.whatsapp.net" (suffixe device)
-  if (bot && chat === bot) return true; // vrai self-chat
+  // Vrai self-chat : jid téléphone OU LID du compte bot (le self-chat peut
+  // lui aussi vivre sous un LID).
+  if (num(ctx.botJid) === chat || num(ctx.botLid) === chat) return true;
+  // Repli : DM dont le jid est le numéro owner en clair (pas de LID).
   const owner = num(ctx.ownerNumber);
-  if (owner && chat === owner) return true; // DM avec le numéro personnel de l'owner
+  if (owner && chat === owner) return true;
   return false;
 }
 
