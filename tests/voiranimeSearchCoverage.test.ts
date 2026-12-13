@@ -18,13 +18,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiranimeSearchResult } from "../src/bot/services/voiranimeClient.js";
 import fs from "fs";
 import path from "path";
+import { mkdtempSync, rmSync } from "fs";
+import os from "os";
 
 let axiosGetMock: ReturnType<typeof vi.fn>;
 let axiosPostMock: ReturnType<typeof vi.fn>;
 
+let dataDir: string;
+
 beforeEach(() => {
   axiosGetMock = vi.fn();
   axiosPostMock = vi.fn();
+  // 9.41 : l'index catalogue as est persisté sur disque — isolement
+  // obligatoire (sinon un test persiste, le suivant ressert l'index).
+  dataDir = mkdtempSync(path.join(os.tmpdir(), "nv-va-41-"));
+  process.env.NEBULA_DATA_DIR = dataDir;
   vi.resetModules();
   vi.doMock("axios", () => ({ default: { post: axiosPostMock, get: axiosGetMock } }));
   vi.doMock("../src/bot/urlSafety.js", async (importOriginal) => {
@@ -36,6 +44,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.doUnmock("axios");
   vi.doUnmock("../src/bot/urlSafety.js");
+  delete process.env.NEBULA_DATA_DIR;
+  rmSync(dataDir, { recursive: true, force: true });
 });
 
 async function loadClient() {

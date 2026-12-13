@@ -21,6 +21,8 @@
 
 import { isExactAnimeMatch } from "../utils/quickAnimeParser.js";
 import axios from "axios";
+import fs from "fs";
+import path from "path";
 import { ensureSamaOrigin, isOfficialSamaHost, normalizeSamaOrigin, samaPrimaryOrigin } from "./samaOrigin.js";
 import { completeVoiranimeFranchises, voiranimeSearch } from "./voiranimeClient.js";
 import { jetanimesSearch } from "./jetanimesClient.js";
@@ -532,6 +534,96 @@ let samaCatalogCache: { at: number; entries: SamaCatalogEntry[] } | null = null;
 let samaCatalogInflight: Promise<SamaCatalogEntry[]> | null = null;
 
 /**
+ * 9.41 (audit terrain 13/12 20:42) : l'IP du VPS s'est fait bloquer en 403
+ * par le site (vérifié vivant depuis une autre infra — sitemap identique).
+ * L'index sitemap ne vivait qu'en MÉMOIRE : chaque redémarrage pendant un
+ * bloc = recherche morte, et chaque frappe inline retentait le réseau
+ * (martèlement). Trois correctifs, aucune invention :
+ *  - l'index est PERSISTÉ sur disque (fiches réelles, jamais simulées) ;
+ *  - refresh réseau échoue → l'index CONNU est servi (journalisé) ;
+ *  - backoff 90 s après échec : une tentative max par fenêtre, jamais une
+ *    par frappe inline (esprit 9.24 : un site qui bloque n'est pas martelé).
+ */
+const SAMA_CATALOG_FAIL_BACKOFF_MS = 90_000;
+let samaCatalogDiskLoaded = false;
+let samaCatalogFailedAt = 0;
+let samaCatalogLastError: unknown = null;
+let samaCatalogStaleLoggedAt = 0;
+
+function samaCatalogStorePath(): string {
+  return path.join(process.env.NEBULA_DATA_DIR || path.join(process.cwd(), "database"), "sama_catalog.json");
+}
+
+/** Re-valide toute fiche venue du disque (jamais de confiance aveugle). */
+function sanitizeSamaCatalogDiskEntries(raw: any): SamaCatalogEntry[] | null {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.entries)) return null;
+  const out: SamaCatalogEntry[] = [];
+  for (const e of raw.entries) {
+    if (!e || typeof e !== "object") continue;
+    let u: URL;
+    try {
+      u = new URL(String(e.url || ""));
+    } catch {
+      continue;
+    }
+    const sm = /^\/catalogue\/([a-z0-9.-]+)\/?$/i.exec(u.pathname);
+    if (!sm || !isOfficialSamaHost(u.host)) continue;
+    const slug = sm[1].toLowerCase();
+    out.push({
+      title: String(e.title || titleFromSlug(slug)).slice(0, 200),
+      url: `${u.origin}/catalogue/${slug}/`,
+      subtitle: ""
+    });
+    if (out.length >= 10_000) break;
+  }
+  return out.length > 0 ? out : null;
+}
+
+/** 9.41 : restaure l'index disque (une fois par process) si plus récent. */
+function loadSamaCatalogDisk(): void {
+  samaCatalogDiskLoaded = true;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(samaCatalogStorePath(), "utf-8"));
+    const entries = sanitizeSamaCatalogDiskEntries(parsed);
+    if (entries && typeof parsed.at === "number" && Number.isFinite(parsed.at)) {
+      if (!samaCatalogCache || samaCatalogCache.at < parsed.at) {
+        samaCatalogCache = { at: parsed.at, entries };
+        console.log(`[NOVABOX] anime-sama catalogue (disque) : ${entries.length} fiches restaurées`);
+      }
+    }
+  } catch {
+    // fichier absent (premier démarrage) ou illisible : cas normal, silencieux
+  }
+}
+
+/** 9.41 : écriture atomique (tmp + rename, pattern animeChoices). */
+function persistSamaCatalog(entries: SamaCatalogEntry[]): void {
+  try {
+    fs.mkdirSync(path.dirname(samaCatalogStorePath()), { recursive: true });
+    const tmp = `${samaCatalogStorePath()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ at: Date.now(), entries }), "utf-8");
+    fs.renameSync(tmp, samaCatalogStorePath());
+  } catch (e) {
+    console.warn(`[NOVABOX] catalogue : index non persisté (${e instanceof Error ? e.message : e})`);
+  }
+}
+
+function markSamaCatalogRefreshFailure(err: unknown): void {
+  samaCatalogFailedAt = Date.now();
+  samaCatalogLastError = err;
+}
+
+/** Sert l'index connu (réel) quand le rafraîchissement échoue — log honnête, une fois par minute max. */
+function serveSamaCatalogStale(reason: string, entries: SamaCatalogEntry[]): SamaCatalogEntry[] {
+  if (Date.now() - samaCatalogStaleLoggedAt > 60_000) {
+    samaCatalogStaleLoggedAt = Date.now();
+    const ageH = samaCatalogCache ? ((Date.now() - samaCatalogCache.at) / 3_600_000).toFixed(1) : "?";
+    console.warn(`[NOVABOX] anime-sama catalogue : index connu servi (${entries.length} fiches, âgé de ${ageH} h — ${reason})`);
+  }
+  return entries;
+}
+
+/**
  * 9.36 — catalogue en mémoire (page /catalogue/ réelle, TTL 6 h,
  * single-flight). Échec réseau/HTTP → dernières fiches connues sinon [] —
  * la cause est loggée honnêtement (jamais d'échec silencieux).
@@ -540,8 +632,21 @@ async function getSamaCatalog(samaBase: string): Promise<SamaCatalogEntry[]> {
   if (samaCatalogCache && Date.now() - samaCatalogCache.at < SAMA_CATALOG_TTL_MS) {
     return samaCatalogCache.entries;
   }
+  // 9.41 : l'index disque prolonge le cache mémoire au-delà des
+  // redémarrages — une copie encore fraîche évite TOUTE requête réseau.
+  if (!samaCatalogDiskLoaded) loadSamaCatalogDisk();
+  if (samaCatalogCache && Date.now() - samaCatalogCache.at < SAMA_CATALOG_TTL_MS) {
+    return samaCatalogCache.entries;
+  }
   if (samaCatalogInflight) return samaCatalogInflight;
   samaCatalogInflight = (async () => {
+    // 9.41 : backoff — après un échec, une seule tentative réseau par
+    // fenêtre de 90 s (jamais une requête par frappe inline).
+    if (Date.now() - samaCatalogFailedAt < SAMA_CATALOG_FAIL_BACKOFF_MS) {
+      const known = samaCatalogCache?.entries ?? null;
+      if (known) return serveSamaCatalogStale("rafraîchissement en pause après échec", known);
+      if (samaCatalogLastError) throw samaCatalogLastError;
+    }
     // 9.39 : SITEMAP d'abord — TOUT le catalogue en UNE requête (la page
     // /catalogue/ est paginée : ~46 fiches par page seulement).
     try {
@@ -562,6 +667,9 @@ async function getSamaCatalog(samaBase: string): Promise<SamaCatalogEntry[]> {
         const entries = parseSamaSitemap(String(res.data ?? ""), samaBase);
         if (entries.length > 0) {
           samaCatalogCache = { at: Date.now(), entries };
+          samaCatalogFailedAt = 0;
+          samaCatalogLastError = null;
+          persistSamaCatalog(entries); // 9.41 : survit aux redémarrages
           console.log(`[NOVABOX] anime-sama catalogue (sitemap) : ${entries.length} fiches indexées`);
           return entries;
         }
@@ -569,6 +677,7 @@ async function getSamaCatalog(samaBase: string): Promise<SamaCatalogEntry[]> {
       }
     } catch (e: any) {
       console.warn(`[nv] sitemap indisponible : ${e?.code || e?.message || e} — repli page catalogue`);
+      markSamaCatalogRefreshFailure(e); // 9.41 : backoff armé si le repli échoue aussi
     }
     // Repli : page /catalogue/ (partielle — 1re page) si le sitemap échoue.
     try {
@@ -587,25 +696,35 @@ async function getSamaCatalog(samaBase: string): Promise<SamaCatalogEntry[]> {
       );
       if (res.status !== 200) {
         console.warn(`[NOVABOX] anime-sama catalogue : HTTP ${res.status}`);
-        // Dernières fiches connues (réelles) si la source est momentanément
-        // muette ; sinon échec HONNÊTE (jamais de [] déguisé en « aucun
-        // résultat » — contrat 8.69 : pas de sauvetage silencieux).
-        if (samaCatalogCache) return samaCatalogCache.entries;
-        throw Object.assign(new Error(`HTTP ${res.status} (catalogue)`), { response: { status: res.status } });
+        markSamaCatalogRefreshFailure(
+          Object.assign(new Error(`HTTP ${res.status} (catalogue)`), { response: { status: res.status } })
+        );
+        // Dernières fiches connues (réelles, 9.41 : mémoire OU disque) si la
+        // source est momentanément muette ; sinon échec HONNÊTE (jamais de
+        // [] déguisé en « aucun résultat » — contrat 8.69).
+        if (samaCatalogCache) return serveSamaCatalogStale("échec réseau", samaCatalogCache.entries);
+        throw samaCatalogLastError;
       }
       const html = String(res.data ?? "");
       const entries = parseSamaCatalog(html, `${samaBase}/catalogue/`);
       if (entries.length === 0) {
         console.warn(`[NOVABOX] anime-sama catalogue : 200 mais 0 fiche (${html.length} o) — structure changée ?`);
-        if (samaCatalogCache) return samaCatalogCache.entries;
-        throw new Error("catalogue illisible (structure changée ?)");
+        markSamaCatalogRefreshFailure(new Error("catalogue illisible (structure changée ?)"));
+        if (samaCatalogCache) return serveSamaCatalogStale("structure changée", samaCatalogCache.entries);
+        throw samaCatalogLastError;
       }
       samaCatalogCache = { at: Date.now(), entries };
+      samaCatalogFailedAt = 0;
+      samaCatalogLastError = null;
+      persistSamaCatalog(entries); // 9.41 : survit aux redémarrages
       console.log(`[NOVABOX] anime-sama catalogue : ${entries.length} fiches indexées`);
       return entries;
     } catch (e: any) {
       console.warn(`[NOVABOX] anime-sama catalogue indisponible : ${e?.code || e?.message || e}`);
-      if (samaCatalogCache) return samaCatalogCache.entries;
+      markSamaCatalogRefreshFailure(e);
+      // 9.41 : l'index connu (mémoire ou disque) est servi plutôt que de
+      // casser toute la recherche pour un refus temporaire du site.
+      if (samaCatalogCache) return serveSamaCatalogStale("échec réseau", samaCatalogCache.entries);
       throw e;
     } finally {
       samaCatalogInflight = null;

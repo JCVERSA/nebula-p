@@ -244,6 +244,29 @@ d'envoi et Retry-After 429 conservés.
   édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
   « flood (editMessageText) ») ; les liens et réponses gardent le débit.
 
+### 9.41 — la recherche survit aux blocs IP (index persisté + backoff)
+
+Terrain 13/12 20:42 (après audit demandé) : l'IP du VPS s'est fait
+**403-bloquer** par le site (vérifié vivant depuis une autre infra :
+sitemap identique). Conséquence en cascade :
+- l'index sitemap (2604 fiches) ne vivait qu'en **mémoire** → chaque
+  redémarrage pendant un bloc = recherche **morte** (préchauffage 403,
+  puis chaque requête retentait le réseau) ;
+- chaque frappe inline retentait le sitemap → **martèlement** du site
+  qui nous bloque (aggrave le bloc) ;
+- Trends/saisons/épisodes restent dépendants du site (données vivantes)
+  — c'est attendu et journalisé honnêtement.
+
+Correctifs :
+- **index PERSISTÉ sur disque** (`sama_catalog.json`, écriture
+  atomique, re-validé au chargement : hôtes officiels, racines
+  /catalogue/ uniquement) → un redémarrage pendant un bloc **sert
+  l'index connu** (fiches réelles, jamais simulées) ;
+- **backoff 90 s** après un échec réseau : une seule tentative par
+  fenêtre — plus jamais une requête par frappe inline (esprit 9.24) ;
+- le préchauffage du boot restaure l'index disque : « catalogue prêt »
+  même pendant un bloc (provenance journalisée).
+
 ### 9.40 — pages catalogue résistantes au 502 du soir (audit complet fait)
 
 Audit (demandé par l'owner après « j'en ai marre ») — conclusions :

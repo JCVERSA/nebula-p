@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import os from "os";
+import path from "path";
 
 /**
  * 8.69 (refonte sources choisies) — search routing. ONE catalog per query,
@@ -39,9 +42,16 @@ const SAMA_CATALOG_HTML = `
 let axiosPostMock: ReturnType<typeof vi.fn>;
 let axiosGetMock: ReturnType<typeof vi.fn>;
 
+let dataDir: string;
+
 beforeEach(() => {
   axiosPostMock = vi.fn();
   axiosGetMock = vi.fn();
+  // 9.41 : l'index catalogue est persisté sur disque — chaque test doit
+  // vivre dans son NEBULA_DATA_DIR (sinon un index persisté par un test
+  // resservirait au suivant : fausses fiches + échecs honnêtes masqués).
+  dataDir = mkdtempSync(path.join(os.tmpdir(), "nv-sama-41-"));
+  process.env.NEBULA_DATA_DIR = dataDir;
   // Fresh module registry per test: novabox.js must re-import axios against
   // THIS test's mock (a cached module would keep the previous mock instance).
   vi.resetModules();
@@ -50,6 +60,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.doUnmock("axios");
+  delete process.env.NEBULA_DATA_DIR;
+  rmSync(dataDir, { recursive: true, force: true });
 });
 
 async function loadNovabox() {
@@ -186,6 +198,84 @@ describe("searchAnime source routing (8.69)", () => {
     const voiranimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
     voiranimeSearch.mockRejectedValue(new Error("network down"));
     await expect(searchAnime("vinland")).rejects.toThrow(); // défaut va (9.18rrr)
+  });
+});
+
+describe("9.41 — index catalogue PERSISTÉ (terrain 13/12 20:42 : IP VPS bloquée en 403)", () => {
+  const SITEMAP_XML = `<?xml version="1.0"?>
+    <urlset>
+      <url><loc>https://anime-sama.tv/catalogue/naruto/</loc></url>
+      <url><loc>https://anime-sama.tv/catalogue/naruto/saison1/vostfr/</loc></url>
+      <url><loc>https://anime-sama.tv/catalogue/tougen-anki/</loc></url>
+    </urlset>`;
+
+  it("réussite réseau → index persisté ; REDÉMARRAGE + bloc 403 → recherche servie depuis le disque", async () => {
+    // Phase 1 : sitemap vivant → index en mémoire + persisté sur disque.
+    axiosGetMock.mockImplementation(async (url: string) => {
+      if (String(url).includes("/sitemap.xml")) return { status: 200, data: SITEMAP_XML };
+      if (String(url).includes("/catalogue/")) return { status: 200, data: SAMA_CATALOG_HTML };
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const { searchAnime } = await loadNovabox();
+    const r1 = await searchAnime("naruto", "as");
+    expect(r1).toHaveLength(1);
+    expect(r1[0].title).toBe("Naruto");
+    expect(fs.existsSync(path.join(dataDir, "sama_catalog.json"))).toBe(true);
+
+    // Phase 2 : le process « redémarre » (modules neufs) — le site refuse
+    // TOUT (bloc IP 403, cas terrain du 13/12 soir). La recherche doit
+    // rester utilisable : l'index disque est servi, fiches RÉELLES.
+    vi.resetModules();
+    vi.doMock("axios", () => ({ default: { post: axiosPostMock, get: axiosGetMock } }));
+    axiosGetMock.mockReset();
+    axiosGetMock.mockRejectedValue(Object.assign(new Error("Request failed with status code 403"), { response: { status: 403 } }));
+    const { searchAnime: searchAnime2 } = await loadNovabox();
+
+    const r2 = await searchAnime("naruto", "as");
+
+    expect(r2).toHaveLength(1); // servi depuis le disque malgré le bloc total
+    expect(r2[0].url).toBe("https://anime-sama.tv/catalogue/naruto/");
+  });
+
+  it("backoff 90 s : échec réseau sans index → une SEULE tentative par fenêtre (jamais une requête par frappe)", async () => {
+    const err = Object.assign(new Error("Request failed with status code 403"), { response: { status: 403 } });
+    axiosGetMock.mockRejectedValue(err);
+    const { searchAnime } = await loadNovabox();
+
+    // Requêtes CATALOGUE uniquement (sitemap + page) — la résolution
+    // d'origine (lanceur/sonde) reste hors du périmètre du backoff.
+    const catalogCalls = () =>
+      axiosGetMock.mock.calls.filter((c: unknown[]) => /sitemap\.xml|\/catalogue\//.test(String(c[0]))).length;
+
+    await expect(searchAnime("vinland", "as")).rejects.toThrow(); // échec honnête
+    // Un seul tour réseau (sitemap + page) : le retry 9.19i a été
+    // court-circuité par le backoff (fast-fail, zéro requête en plus).
+    expect(catalogCalls()).toBe(2);
+
+    // Deuxième recherche immédiate (l'utilisateur retape sa requête) :
+    // AUCUNE nouvelle requête catalogue — fast-fail, même erreur honnête.
+    await expect(searchAnime("vinland", "as")).rejects.toThrow();
+    expect(catalogCalls()).toBe(2);
+  });
+
+  it("fichier disque frauduleux/corrompu → ignoré (échec honnête, jamais de fausses fiches)", async () => {
+    writeFileSync(
+      path.join(dataDir, "sama_catalog.json"),
+      JSON.stringify({
+        at: Date.now(),
+        entries: [
+          { title: "Fake", url: "https://anime-sama.com/catalogue/fake/" }, // hôte frauduleux
+          { title: "Cassé", url: "pas une url" }
+        ]
+      }),
+      "utf-8"
+    );
+    axiosGetMock.mockRejectedValue(Object.assign(new Error("Request failed with status code 403"), { response: { status: 403 } }));
+    const { searchAnime } = await loadNovabox();
+
+    // Aucune fiche frauduleuse n est servie : échec honnête, pas de rescue.
+    await expect(searchAnime("fake", "as")).rejects.toThrow();
+    await expect(searchAnime("cassé", "as")).rejects.toThrow();
   });
 });
 
