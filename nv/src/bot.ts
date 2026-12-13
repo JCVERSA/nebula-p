@@ -30,6 +30,7 @@ import {
   runNvBatch,
 } from "./delivery.js";
 import { getTempDownload, listTempRecords, touchTempDownload } from "../../src/bot/tempDownloadManager.js";
+import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamExtractor.js";
 
 /**
  * nv — BOT ENFANT (process séparé lancé par le superviseur).
@@ -74,6 +75,19 @@ interface NvChatSession {
   selected: Set<number>;
   total: number;
   awaitRange: boolean;
+  /**
+   * 9.24 (retour owner 13/12) : sonde des qualités RÉELLES de la source.
+   * Terrain : « fausses résolutions affichées avant le téléchargement » —
+   * l'écran proposait 480P/720P fixes alors que la source ne sert qu'un
+   * flux (1080P). Le cache évite de re-sonder à chaque aller-retour.
+   */
+  qualityScan?: {
+    key: string;
+    at: number;
+    labels: string[];
+    sizesMB: Record<string, number>;
+    hosts: string[];
+  };
 }
 
 const sessions = new Map<number, NvChatSession>();
@@ -327,12 +341,54 @@ async function showEpisodeGrid(chatId: number, chat: NvChatSession, page: number
 }
 
 async function showQualityScreen(chatId: number, chat: NvChatSession, messageId: number): Promise<void> {
-  const novabox = chat.novabox;
+  const novobox = chat.novabox;
   const sel = Array.from(chat.selected).sort((a, b) => a - b);
-  if (sel.length === 0 || !novabox) {
+  if (sel.length === 0 || !novobox) {
     await api.editMessageText(chatId, messageId, "Aucun épisode sélectionné.");
     return;
   }
+  const list = sel.length <= 12 ? sel.map((e) => `E${String(e).padStart(2, "0")}`).join(" · ") : `${sel.length} épisodes`;
+  const header =
+    `🎬 <b>${truncate(novobox.animeTitle, 40)}</b>\n` +
+    `📖 ${novobox.selectedSeason?.name ?? "—"} · ${langFlag(novobox.selectedLanguage)}\n` +
+    `☑️ ${list}\n\n`;
+
+  // 9.24 : les VRAIES résolutions de la source (sondées une fois, cachées
+  // 10 min pour la saison/langue/épisode — l'aller-retour ne re-sonde pas).
+  const cacheKey = `${novobox.selectedSeason?.name ?? ""}|${novobox.selectedLanguage ?? ""}|${sel[0]}`;
+  const fresh = chat.qualityScan && chat.qualityScan.key === cacheKey && Date.now() - chat.qualityScan.at < 10 * 60_000;
+  let scan = fresh ? chat.qualityScan : undefined;
+  if (!scan) {
+    await api.editMessageText(chatId, messageId, `${header}🔎 Inspection des flux réels de la source…`);
+    const probed = await probeRealQualities(novobox, sel[0]);
+    scan = { key: cacheKey, at: Date.now(), ...probed };
+    chat.qualityScan = scan;
+  }
+
+  if (scan.labels.length > 0) {
+    // Boutons = les qualités que la source SERT VRAIMENT (terrain 13/12 :
+    // « un seul flux 1080P servi » → un seul bouton, étiquette honnête).
+    const buttons = scan.labels.map((label) => {
+      const size = scan!.sizesMB[label];
+      const fast = label === "480P" || label === "360P";
+      const text = scan!.labels.length === 1
+        ? `🎥 ${label}${size ? ` · ${size} Mo` : ""} (seul flux servi)`
+        : `${fast ? "⚡" : "🎥"} ${label}${size ? ` · ${size} Mo` : ""}`;
+      return { text, callback_data: encodeCb({ scope: "dl", quality: label }) };
+    });
+    const rows: TgButton[][] = [];
+    for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+    rows.push([{ text: "⬅️ Épisodes", callback_data: encodeCb({ scope: "back", to: "grid" }) }]);
+    const qualityText =
+      scan.labels.length === 1
+        ? `Qualité réelle de la source : <b>${scan.labels[0]}</b> — la source ne sert qu'UN flux pour cet épisode.\n<i>L'étiquette du fichier livré sera exacte.</i>`
+        : `Qualités réellement servies par la source (sondées) :\n${scan.labels.map((l) => `• <b>${l}</b>${scan!.sizesMB[l] ? ` — ~${scan!.sizesMB[l]} Mo` : ""}`).join("\n")}`;
+    await editScreen(chatId, messageId, `${header}Quelle qualité ?\n${qualityText}`, rows);
+    return;
+  }
+
+  // Repli honnête : sonde muette (playlist protégée) — choix par défaut,
+  // étiquette vérifiée sur le fichier livré (honnêteté 9.18xxx en aval).
   const first = env.defaultQuality === "720P" ? "720P" : "480P";
   const second = first === "480P" ? "720P" : "480P";
   const rows: TgButton[][] = [
@@ -342,15 +398,57 @@ async function showQualityScreen(chatId: number, chat: NvChatSession, messageId:
     ],
     [{ text: "⬅️ Épisodes", callback_data: encodeCb({ scope: "back", to: "grid" }) }],
   ];
-  const list = sel.length <= 12 ? sel.map((e) => `E${String(e).padStart(2, "0")}`).join(" · ") : `${sel.length} épisodes`;
   await editScreen(
     chatId,
     messageId,
-    `🎬 <b>${truncate(novabox.animeTitle, 40)}</b>\n` +
-      `📖 ${novabox.selectedSeason?.name ?? "—"} · ${langFlag(novabox.selectedLanguage)}\n` +
-      `☑️ ${list}\n\nQuelle qualité ?\n<i>⚠️ L'étiquette est vérifiée sur le fichier livré — corrigée honnêtement si la source ment.</i>`,
+    `${header}Quelle qualité ?\n<i>⚠️ Qualités réelles non lisibles (playlist protégée) — l'étiquette est vérifiée sur le fichier livré, corrigée honnêtement si la source ment.</i>`,
     rows,
   );
+}
+
+/** Ordre novobox : rapides (480P/360P) d'abord, HD ensuite (9.21). */
+const nvQualityRank = (label: string): number => {
+  const order: Record<string, number> = { "480P": 1, "360P": 2, "720P": 3, "1080P": 4 };
+  return order[label.toUpperCase()] || 5;
+};
+
+/**
+ * 9.24 : sonde des qualités RÉELLEMENT servies par la source, pour le
+ * PREMIER épisode sélectionné — exactement le flux WhatsApp (9.21 :
+ * collectMirrorQualityTracks, union des pistes de tous les miroirs).
+ * Échec de sonde → liste vide → l'écran garde le repli honnête.
+ */
+async function probeRealQualities(
+  novobox: AnimeSession,
+  firstEpisode: number,
+): Promise<{ labels: string[]; sizesMB: Record<string, number>; hosts: string[] }> {
+  const mirrorUrls: string[] = [];
+  for (const listId of Object.keys(novobox.episodes || {}).map(Number)) {
+    const url = novobox.episodes?.[listId]?.[firstEpisode - 1];
+    if (url && !mirrorUrls.includes(url)) mirrorUrls.push(url);
+  }
+  if (mirrorUrls.length === 0) return { labels: [], sizesMB: {}, hosts: [] };
+  try {
+    const scan = await collectMirrorQualityTracks(mirrorUrls, {
+      refererHint: novobox.selectedSeason?.url || undefined,
+    });
+    const labels: string[] = [];
+    const sizesMB: Record<string, number> = {};
+    for (const t of scan.tracks) {
+      const label = (t.resolution || "").toUpperCase();
+      if (!label || labels.includes(label)) continue;
+      labels.push(label);
+      if (t.fileSizeBytes) sizesMB[label] = Math.round(t.fileSizeBytes / (1024 * 1024));
+    }
+    labels.sort((a, b) => nvQualityRank(a) - nvQualityRank(b));
+    if (labels.length > 0) {
+      log(`sonde qualités réelles : ${labels.join(" / ")} (hôtes : ${scan.hosts.join(" + ") || "?"})`);
+    }
+    return { labels, sizesMB, hosts: scan.hosts };
+  } catch (e: any) {
+    console.warn(`[nv] sonde qualités réelles échouée : ${e?.message || e}`);
+    return { labels: [], sizesMB: {}, hosts: [] };
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

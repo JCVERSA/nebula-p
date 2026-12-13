@@ -248,6 +248,26 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     expect(deliverySrc).toContain("registerTempDownload");
   });
 
+  it("9.24 — écran qualité : les VRAIES résolutions de la source (retour owner 13/12)", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // La sonde EST celle du flux WhatsApp (union des miroirs), pas une maison.
+    expect(botSrc).toContain('from "../../src/bot/services/animeStreamExtractor.js"');
+    expect(botSrc).toContain("collectMirrorQualityTracks(mirrorUrls, {");
+    expect(botSrc).toContain("refererHint");
+    // Un seul flux servi → un seul bouton, étiquette honnête AVANT le dl.
+    expect(botSrc).toContain("(seul flux servi)");
+    expect(botSrc).toContain("la source ne sert qu'UN flux pour cet épisode");
+    // Plusieurs qualités → liste réelle sondée, avec tailles quand connues.
+    expect(botSrc).toContain("Qualités réellement servies par la source (sondées)");
+    // Sonde muette → repli honnête (pas de fausse liste présentée comme vraie).
+    expect(botSrc).toContain("Qualités réelles non lisibles (playlist protégée)");
+    // Cache : l'aller-retour épisodes/qualité ne re-sonde pas (10 min).
+    expect(botSrc).toContain("qualityScan");
+    expect(botSrc).toContain("10 * 60_000");
+    // Écran transitoire pendant la sonde (jamais un silence inexpliqué).
+    expect(botSrc).toContain("Inspection des flux réels de la source");
+  });
+
   it("nom de fichier : nettoyé et formaté (le VRAI buildEpisodeFilename novabox)", async () => {
     const { nvEpisodeFilename, buildEpisodeFilename } = await import("../nv/src/pipeline.js");
     expect(nvEpisodeFilename("Tougen Anki", "VF", "480P", 1, 21)).toBe("Tougen_Anki_VF_480P_S01_E21.mp4");

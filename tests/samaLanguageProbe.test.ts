@@ -1,4 +1,5 @@
 import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
 import { describe, expect, it } from "vitest";
 import {
   enrichSamaSeasons,
@@ -17,6 +18,12 @@ import {
  * vérité langue. Le fix sonde les sous-chemins frères UNIQUEMENT quand la
  * langue demandée manque du panneau.
  */
+
+/** Chemin ABSOLU — readFileSync relatif dépend du cwd du worker vitest. */
+const novaboxSource = readFileSync(
+  fileURLToPath(new URL("../src/bot/commands/novabox.ts", import.meta.url)),
+  "utf8"
+);
 
 const season = (subPath: string, language: "VF" | "VOSTFR" | null): PolicySeason => ({
   name: subPath.startsWith("saison") ? `Saison ${subPath.replace(/^saison/, "").split("/")[0]}` : subPath,
@@ -121,7 +128,7 @@ describe("9.23 — enrichSamaSeasons (sonde DI, LE cas terrain)", () => {
   });
 
   it("catalogue géant → plafond de sondes (pas de tempête de requêtes)", async () => {
-    const many: PolicySeason[] = Array.from({ length: 20 }, (_, i) =>
+    const many: PolicySeason[] = Array.from({ length: 40 }, (_, i) =>
       season(`saison${i + 1}/vostfr`, "VOSTFR")
     );
     let calls = 0;
@@ -129,7 +136,22 @@ describe("9.23 — enrichSamaSeasons (sonde DI, LE cas terrain)", () => {
       calls++;
       return false;
     });
-    expect(calls).toBeLessThanOrEqual(10);
+    // 9.23b : cap 24 (terrain Dreamland : 12 saisons — l'ancien cap 10 ne
+    // couvrait pas). Toujours borné : 40 saisons → 24 sondes max.
+    expect(calls).toBe(24);
+  });
+
+  it("9.23b — terrain Dreamland : 12 saisons → TOUTES sondées (l'ancien cap laissait 2 de côté)", async () => {
+    const dreamland: PolicySeason[] = Array.from({ length: 12 }, (_, i) =>
+      season(`saison${i + 1}/vostfr`, "VOSTFR")
+    );
+    const probed: string[] = [];
+    const out = await enrichSamaSeasons(dreamland, "VF", "https://anime-sama.to/catalogue/dreamland/", async (url) => {
+      probed.push(url);
+      return true; // la VF existe pour chaque saison (confirmé par l'owner sur le site)
+    });
+    expect(probed).toHaveLength(12);
+    expect(out.filter((x) => x.language === "VF")).toHaveLength(12);
   });
 
   it("saisons sans langue du panneau → descendant sondé (saison1 → saison1/vf)", async () => {
@@ -153,15 +175,24 @@ describe("9.23 — enrichSamaSeasons (sonde DI, LE cas terrain)", () => {
   });
 });
 
+describe("9.23b — sonde réseau : pacing + retry + logs honnêtes (câblage)", () => {
+  it("defaultSamaLanguageProbe : retry unique sur échec non-404 + pacing 350 ms", () => {
+    expect(novaboxSource).toContain("lastSamaLanguageProbeAt");
+    expect(novaboxSource).toContain("350 - (Date.now() - lastSamaLanguageProbeAt)");
+    expect(novaboxSource).toContain("result.status !== 404"); // 404 = absence réelle, jamais retentée
+    // Échec suspect → log honnête (jamais de « langue absente » silencieuse).
+    expect(novaboxSource).toContain("(après retry) — saison non ajoutée");
+    expect(novaboxSource).toContain("200 sans signature");
+  });
+});
+
 describe("9.23 — câblage (leçon 8.49b : vert localement ≠ câblé en prod)", () => {
   it("wireSessionSeasons (branche as) passe bien par enrichSamaSeasons", () => {
-    const src = readFileSync("src/bot/commands/novabox.ts", "utf8");
-    expect(src).toContain("seasons = await enrichSamaSeasons(seasons, wantLang, chosen.url)");
+    expect(novaboxSource).toContain("seasons = await enrichSamaSeasons(seasons, wantLang, chosen.url)");
   });
 
   it("la sonde n'est pas contournée : sourceSeasons reçoit les saisons enrichies", () => {
-    const src = readFileSync("src/bot/commands/novabox.ts", "utf8");
-    const branch = src.slice(src.indexOf("const parsed = await parseSeasons(chosen.url);"));
+    const branch = novaboxSource.slice(novaboxSource.indexOf("const parsed = await parseSeasons(chosen.url);"));
     expect(branch.indexOf("enrichSamaSeasons")).toBeLessThan(branch.indexOf("session.sourceSeasons = seasons"));
   });
 });

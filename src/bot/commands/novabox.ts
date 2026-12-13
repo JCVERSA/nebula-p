@@ -430,25 +430,70 @@ export function samaSeasonPageLooksReal(html: string): boolean {
   return /lien:|epsJeton|panneauAnime/i.test(h);
 }
 
+/**
+ * 9.23b (terrain 13/12, bot nv + WhatsApp) : la sonde échouait SILENCIEUSEMENT
+ * sur les 403/503 transitoires du catalogue (IP datacenter) — le wiring
+ * annonçait alors « langue absente » alors que la page VF existe (Dreamland :
+ * 12 saisons VOSTFR, VF visible sur le site, aucune ligne de log). Trois
+ * correctifs, sans changer le contrat (retour booléen, DI pour les tests) :
+ *   - pacing ≥ 350 ms entre sondes réseau (pas de rafale = pas de mur) ;
+ *   - UN retry après 1,2 s sur échec non-404 (même pattern que searchAnime
+ *     9.19i) ;
+ *   - logs honnêtes : échec réseau et page 200 sans signature d'épisodes
+ *     sont tracés — une absence réelle (404) reste silencieuse.
+ */
+let lastSamaLanguageProbeAt = 0;
+
 async function defaultSamaLanguageProbe(url: string): Promise<boolean> {
-  try {
-    if (!(await isPublicFetchTarget(url, "language probe"))) return false;
-    const res = await axios.get(url, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-      },
-      timeout: 8000,
-      ...animeProxyOptions()
-    });
-    if (res.status !== 200) return false;
-    return samaSeasonPageLooksReal(String(res.data ?? ""));
-  } catch {
-    return false; // 404/réseau → langue vraiment absente côté site
+  const attempt = async (): Promise<{ ok: boolean; status?: number; html?: string; failure?: string }> => {
+    try {
+      if (!(await isPublicFetchTarget(url, "language probe"))) return { ok: false, failure: "cible non publique" };
+      const res = await axios.get(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        },
+        timeout: 8000,
+        ...animeProxyOptions()
+      });
+      if (res.status !== 200) return { ok: false, status: res.status, failure: `HTTP ${res.status}` };
+      return { ok: true, status: 200, html: String(res.data ?? "") };
+    } catch (e: any) {
+      const status = e?.response?.status;
+      return { ok: false, status, failure: status ? `HTTP ${status}` : String(e?.code || e?.message || e) };
+    }
+  };
+  // Pacing : jamais deux sondes à moins de 350 ms d'écart.
+  const waitMs = Math.max(0, 350 - (Date.now() - lastSamaLanguageProbeAt));
+  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+  lastSamaLanguageProbeAt = Date.now();
+
+  let result = await attempt();
+  // Retry unique sur l'échec SUSPECT (403/503/réseau) — jamais sur le 404
+  // (la langue est alors réellement absente côté site).
+  if (!result.ok && result.status !== 404) {
+    await new Promise((r) => setTimeout(r, 1200));
+    lastSamaLanguageProbeAt = Date.now();
+    const retried = await attempt();
+    if (!retried.ok) {
+      console.warn(`[NOVABOX] sonde langue : ${url} → ${retried.failure} (après retry) — saison non ajoutée`);
+      return false;
+    }
+    result = retried;
+  } else if (!result.ok) {
+    return false; // 404 : absence réelle, silencieuse (comportement 9.23)
   }
+  const looksReal = samaSeasonPageLooksReal(result.html || "");
+  if (!looksReal) {
+    console.log(`[NOVABOX] sonde langue : ${url} → 200 sans signature d'épisodes (page coquille ?)`);
+  }
+  return looksReal;
 }
 
-const SAMA_LANGUAGE_PROBE_CAP = 10;
+// 9.23b : 10 → 24 — terrain 13/12 : Dreamland porte 12 saisons, les 2
+// dernières n'étaient jamais sondées. Reste borné (anti-tempête de requêtes),
+// le pacing réseau limite de toute façon le débit.
+const SAMA_LANGUAGE_PROBE_CAP = 24;
 
 /**
  * Enrichit les saisons « as » : si la langue demandée est absente du panneau,
