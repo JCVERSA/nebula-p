@@ -483,12 +483,27 @@ const server = http.createServer(async (req, res) => {
       for (const key of NV_ENV_KEYS) {
         if (!(key in payload)) continue;
         const value = String(payload[key] ?? "");
-        // Secret vide = inchangé (on ne peut pas relire un secret masqué).
-        if ((key === "NV_TELEGRAM_TOKEN" || key === "NV_TOKEN") && !value.trim()) {
+        const trimmed = value.trim();
+        const isSecret = key === "NV_TELEGRAM_TOKEN" || key === "NV_TOKEN";
+        // 9.31 (terrain 13/12) : le champ secret du dashboard était
+        // PRÉ-REMPLI du masque « •••••••• » — à la soumission le masque était
+        // réécrit TEL QUEL dans nv/.env : token de 8 puces, getMe 401 en
+        // boucle, bot mort, dashboard figé. Un secret vide OU composé de
+        // puces = INCHANGÉ, quel que soit le client (défense côté serveur).
+        const maskedOut = /^[•·]+$/.test(trimmed);
+        if (isSecret && (!trimmed || maskedOut)) {
           skippedEmptySecret++;
           continue;
         }
-        next[key] = value.trim();
+        // 9.31 : jeton Telegram manifestement invalide → refus franc (même
+        // règle que `nv env` en CLI) plutôt qu'un bot mort au redémarrage.
+        if (key === "NV_TELEGRAM_TOKEN" && !/^[0-9]+:[A-Za-z0-9_-]{30,}$/.test(trimmed)) {
+          json(res, 400, {
+            error: "NV_TELEGRAM_TOKEN invalide — format 123456789:AAE… (laisse vide ou •••••••• pour garder l'actuel).",
+          });
+          return;
+        }
+        next[key] = trimmed;
         applied++;
       }
       if (applied === 0) {

@@ -173,8 +173,16 @@
       label.textContent = `${LABELS[key] || key}${meta.secret ? " (secret — vide = inchangé)" : ""}`;
       form.appendChild(label);
       const input = document.createElement("input");
-      input.name = key; input.value = meta.value; input.dataset.secret = meta.secret ? "1" : "0";
-      if (meta.secret) input.type = "password";
+      input.name = key; input.dataset.secret = meta.secret ? "1" : "0";
+      if (meta.secret) {
+        input.type = "password";
+        // 9.31 : JAMAIS pré-rempli du masque — la soumission du formulaire
+        // réécrivait « •••••••• » dans nv/.env et corrompait le token.
+        input.value = "";
+        input.placeholder = meta.value ? "•••••••• (inchangé — laisse vide)" : "non réglé — saisis la valeur";
+      } else {
+        input.value = meta.value;
+      }
       form.appendChild(input);
     }
   }

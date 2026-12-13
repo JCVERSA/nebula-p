@@ -125,18 +125,18 @@ describe("nv — superviseur : auth + surface HTTP", () => {
     const write = await request(
       "POST",
       "/api/env",
-      JSON.stringify({ NV_TELEGRAM_TOKEN: "123456:ABC-SECRET", NV_PUBLIC_URL: "https://nv.example.com" }),
+      JSON.stringify({ NV_TELEGRAM_TOKEN: "123456:AbCdEfGhIjKlMnOpQrStUvWxYz012345", NV_PUBLIC_URL: "https://nv.example.com" }),
       cookie,
     );
     expect(write.status).toBe(200);
     const onDisk = fs.readFileSync(path.join(tmpDir, ".env"), "utf-8");
-    expect(onDisk).toContain("NV_TELEGRAM_TOKEN=123456:ABC-SECRET");
+    expect(onDisk).toContain("NV_TELEGRAM_TOKEN=123456:AbCdEfGhIjKlMnOpQrStUvWxYz012345");
     expect(onDisk).toContain("NV_PUBLIC_URL=https://nv.example.com");
 
     // Lecture : le secret est masqué, jamais renvoyé.
     const read = await request("GET", "/api/env", undefined, cookie);
     expect(read.status).toBe(200);
-    expect(read.body).not.toContain("ABC-SECRET");
+    expect(read.body).not.toContain("KlMnOpQrSt");
     const { env } = JSON.parse(read.body);
     expect(env.NV_TELEGRAM_TOKEN.value).toBe("••••••••");
     expect(env.NV_PUBLIC_URL.value).toBe("https://nv.example.com");
@@ -148,7 +148,28 @@ describe("nv — superviseur : auth + surface HTTP", () => {
     const write = await request("POST", "/api/env", JSON.stringify({ NV_TELEGRAM_TOKEN: "" }), cookie);
     expect(write.status).toBe(200);
     const onDisk = fs.readFileSync(path.join(tmpDir, ".env"), "utf-8");
-    expect(onDisk).toContain("NV_TELEGRAM_TOKEN=123456:ABC-SECRET");
+    expect(onDisk).toContain("NV_TELEGRAM_TOKEN=123456:AbCdEfGhIjKlMnOpQrStUvWxYz012345");
+  });
+
+  it("9.31 — le MASQUE renvoyé par le dashboard n'est JAMAIS réécrit (bug terrain : token = 8 puces)", async () => {
+    const login = await request("POST", "/api/auth/login", JSON.stringify({ token: "test-nv-token" }));
+    const cookie = String(login.headers["set-cookie"]?.[0] || "").split(";")[0];
+    // Un vieux dashboard en cache renvoie le masque pré-rempli : inchangé.
+    const write = await request("POST", "/api/env", JSON.stringify({ NV_TELEGRAM_TOKEN: "••••••••", NV_TOKEN: "••" }), cookie);
+    expect(write.status).toBe(200);
+    const onDisk = fs.readFileSync(path.join(tmpDir, ".env"), "utf-8");
+    expect(onDisk).toContain("NV_TELEGRAM_TOKEN=123456:AbCdEfGhIjKlMnOpQrStUvWxYz012345");
+    expect(onDisk).not.toMatch(/•/);
+  });
+
+  it("9.31 — jeton Telegram manifestement invalide → refus franc (pas de bot mort au restart)", async () => {
+    const login = await request("POST", "/api/auth/login", JSON.stringify({ token: "test-nv-token" }));
+    const cookie = String(login.headers["set-cookie"]?.[0] || "").split(";")[0];
+    const write = await request("POST", "/api/env", JSON.stringify({ NV_TELEGRAM_TOKEN: "123456:too-short" }), cookie);
+    expect(write.status).toBe(400);
+    expect(write.body).toContain("invalide");
+    const onDisk = fs.readFileSync(path.join(tmpDir, ".env"), "utf-8");
+    expect(onDisk).toContain("NV_TELEGRAM_TOKEN=123456:AbCdEfGhIjKlMnOpQrStUvWxYz012345");
   });
 
   it("logs + métriques vivants ; proxy liens → 503 propre quand le bot est arrêté", async () => {
