@@ -1351,7 +1351,20 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
     await api.sendMessage(chatId, "◆ Commande inconnue — tape / pour la liste, ou envoie un nom d'animé.");
     return;
   }
-  if (chat.awaitRange) {
+  // 9.29 (terrain) : « @Nvjcabot … » tapé DANS le chat du bot = test du mode
+// inline au mauvais endroit — conseil honnête au lieu d'une recherche
+// catalogue perdue (terrain : « 0 result(s) for "@Nvjcabot" »). Un username
+// Telegram est toujours [A-Za-z0-9_] : aucun échappement regex nécessaire.
+if (botUsername && trimmed.toLowerCase().startsWith(`@${botUsername.toLowerCase()}`)) {
+  const inlineQuery = trimmed.slice(botUsername.length + 1).trim();
+  await api.sendMessage(
+    chatId,
+    `${NV_MARK} 🔎 <b>Mode Inline</b>\nIl s'utilise dans les <b>autres conversations</b> : tape <b>@${esc(botUsername)} &lt;titre&gt;</b> n'importe où.\n\nIci, envoie simplement le <b>titre</b> de l'animé.`,
+    inlineKeyboard([[{ text: "🔎 Essayer la recherche Inline", switch_inline_query: inlineQuery }]]),
+  );
+  return;
+}
+if (chat.awaitRange) {
     const episodes = parseEpisodeRange(trimmed, chat.total);
     if (episodes.length === 0) {
       await api.sendMessage(chatId, "◆ Plage incomprise — format : <b>1-12</b> ou <b>1,3,5-8</b> (ou /annuler).");

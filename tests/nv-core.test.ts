@@ -552,4 +552,15 @@ describe("nv — 9.28 : flood Telegram (terrain 13/12 « retry after 11 »)", ()
     expect(botSrc).toContain("tentative ${attempt}/2");
   });
 });
+
+describe("nv — 9.29 : @username du bot tapé dans son chat (terrain @Nvjcabot)", () => {
+  it("conseil Inline au lieu d'une recherche perdue (câblage)", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // Détection du préfixe @<notre username> → pas de recherche catalogue.
+    expect(botSrc).toContain('startsWith(`@${botUsername.toLowerCase()}`)');
+    // Le reste du message PRÉ-REMPLIT le bouton switch_inline (zéro frappe perdue).
+    expect(botSrc).toContain("switch_inline_query: inlineQuery");
+    expect(botSrc).toContain("autres conversations");
+  });
+});
 });
