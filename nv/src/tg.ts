@@ -142,6 +142,64 @@ export class TelegramApi {
     } catch {}
   }
 
+  /**
+   * 9.25 (refonte Premium Dark) : affiche d'un animé envoyée PAR URL —
+   * c'est Telegram qui télécharge l'image (aucune dépendance, aucun binaire).
+   * Rend null si Telegram refuse l'URL (image absente/injoignable) : l'appelant
+   * retombe sur une carte texte — jamais d'écran cassé.
+   */
+  async sendPhotoUrl(
+    chatId: number,
+    photoUrl: string,
+    caption: string,
+    keyboard?: { inline_keyboard: TgButton[][] },
+  ): Promise<TgMessage | null> {
+    try {
+      return await this.call<TgMessage>("sendPhoto", {
+        chat_id: chatId,
+        photo: photoUrl,
+        caption,
+        parse_mode: "HTML",
+        ...(keyboard ? { reply_markup: keyboard } : {}),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /** Édition de la légende d'un message photo (l'écran vivant d'une fiche). */
+  async editMessageCaption(
+    chatId: number,
+    messageId: number,
+    caption: string,
+    keyboard?: { inline_keyboard: TgButton[][] },
+  ): Promise<boolean> {
+    try {
+      await this.call("editMessageCaption", {
+        chat_id: chatId,
+        message_id: messageId,
+        caption,
+        parse_mode: "HTML",
+        ...(keyboard ? { reply_markup: keyboard } : {}),
+      });
+      return true;
+    } catch (e: any) {
+      const description = String(e?.message || "");
+      if (description.includes("message is not modified")) return true;
+      return false;
+    }
+  }
+
+  /** Nettoyage discret des messages transitoires (jamais bloquant). */
+  async deleteMessage(chatId: number, messageId: number): Promise<boolean> {
+    try {
+      await this.call("deleteMessage", { chat_id: chatId, message_id: messageId });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Envoi direct d'un fichier (limite Bot API : 50 Mo). */
   async sendDocument(chatId: number, filePath: string, filename: string): Promise<boolean> {
     const fs = await import("fs");

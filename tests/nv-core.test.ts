@@ -268,6 +268,43 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     expect(botSrc).toContain("Inspection des flux réels de la source");
   });
 
+  it("9.25 — fiche premium : affiche + écran vivant unique (câblage)", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // L'affiche est chargée en PARALLÈLE de l'analyse (jamais bloquante).
+    expect(botSrc).toContain("fetchAnimePoster");
+    expect(botSrc).toContain("Promise.all");
+    // Fiche photo = écran vivant ; tout le parcours s'édite dans sa légende.
+    expect(botSrc).toContain("sendPhotoUrl");
+    expect(botSrc).toContain('kind: "photo"');
+    expect(botSrc).toContain("editMessageCaption");
+    // La recherche n'empile plus : la sonde devient l'écran, édité en résultats.
+    expect(botSrc).toContain("Recherche");
+    expect(botSrc).toContain("Choisis ton animé");
+    // userSearchQuery conservé (le retour « ⬅️ Résultats » re-sauche la vraie requête).
+    expect(botSrc).toContain("userSearchQuery: query");
+  });
+
+  it("9.25 — parcours premium : grille, qualité, lot (câblage, contrat intact)", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf8");
+    // Grille : contrat 30/page · 5×6 TEL QUEL (cb.ts inchangé).
+    expect(botSrc).toContain("episodeGridRows(total, safePage, chat.selected)");
+    expect(botSrc).toContain("paginationRow(total, safePage)");
+    // Compteur de sélection visible en permanence + action principale violette.
+    expect(botSrc).toContain("🟣 Lancer ${sel}");
+    expect(botSrc).toContain("sélectionné(s)");
+    // Écran qualité : pastilles + honnêteté 9.24 conservée.
+    expect(botSrc).toContain("qualityDot(label)");
+    expect(botSrc).toContain("(seul flux servi)");
+    // Lot : carte dédiée, progression ▰▰▰, récap honnête, épisodes en E07.
+    expect(botSrc).toContain("Lot de ${sel.length} épisodes");
+    expect(botSrc).toContain("${bar(pct)} ${Math.round(pct)} % · ${epTag(epNum)} en cours");
+    expect(botSrc).toContain("lot terminé");
+    expect(botSrc).toContain("Télécharger ${tag}");
+    // L'écran qualité devient confirmation → pas de double lancement.
+    expect(botSrc).toContain("startBatch(chatId, chat, cb.quality, messageId)");
+    expect(botSrc).toContain("Lot lancé — ${sel.length} épisode(s) en file");
+  });
+
   it("nom de fichier : nettoyé et formaté (le VRAI buildEpisodeFilename novabox)", async () => {
     const { nvEpisodeFilename, buildEpisodeFilename } = await import("../nv/src/pipeline.js");
     expect(nvEpisodeFilename("Tougen Anki", "VF", "480P", 1, 21)).toBe("Tougen_Anki_VF_480P_S01_E21.mp4");
@@ -277,4 +314,15 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     expect(buildEpisodeFilename("A", "VF", "480P", "S01", "E03")).toBe("A_VF_480P_S01_E03.mp4");
     expect(buildEpisodeFilename("Tougen Anki", "VF", "480P", "S01", "E03")).toBe("Tougen_Anki_VF_480P_S01_E03.mp4");
   });
+
+describe("nv — affiches (poster.ts, pur)", () => {
+  it("extractPosterUrl : og:image, img affiche, URLs relatives", async () => {
+    const { extractPosterUrl } = await import("../nv/src/poster.js");
+    expect(extractPosterUrl('<meta property="og:image" content="https://x/img/a.jpg">', "https://s.to/catalogue/a/")).toBe("https://x/img/a.jpg");
+    expect(extractPosterUrl('<meta content="https://x/b.png" property="og:image">', "https://s.to/a/")).toBe("https://x/b.png");
+    expect(extractPosterUrl('<img class="affiche" src="/img/c.webp">', "https://s.to/catalogue/a/")).toBe("https://s.to/img/c.webp");
+    expect(extractPosterUrl("<html>sans image</html>", "https://s.to/a/")).toBeNull();
+    expect(extractPosterUrl('<meta property="og:image" content="javascript:alert(1)">', "https://s.to/a/")).toBeNull();
+  });
+});
 });
