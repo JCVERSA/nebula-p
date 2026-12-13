@@ -1,6 +1,6 @@
 import http from "http";
 import fs from "fs";
-import { TelegramApi, TgButton, TgUpdate, inlineKeyboard } from "./tg.js";
+import { TelegramApi, TgButton, TgUpdate, hiddenReplyMarkup, inlineKeyboard, menuReplyMarkup } from "./tg.js";
 import { isOwnerFrom } from "./access.js";
 import { ensureNvDirs, nvEnvFile } from "./paths.js";
 import { readNvEnv } from "./env.js";
@@ -32,6 +32,20 @@ import {
 import { getTempDownload, listTempRecords, touchTempDownload } from "../../src/bot/tempDownloadManager.js";
 import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamExtractor.js";
 import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot } from "./ui.js";
+import { loadSettings, saveSettings, type NvSettings } from "./store.js";
+import { fetchTrending, pickRandom, type TrendEntry } from "./trends.js";
+import {
+  addWatch,
+  applyTotals,
+  checkWatchUpdates,
+  findWatch,
+  listWatch,
+  removeWatch,
+  toggleWatchNotify,
+  watchKey,
+  type WatchEntry,
+  type WatchUpdate,
+} from "./watchlist.js";
 import { fetchAnimePoster } from "./poster.js";
 
 /**
@@ -97,13 +111,26 @@ interface NvChatSession {
   screen?: { messageId: number; kind: "text" | "photo" };
   /** Affiche de l'animé courant (URL, null = absente/vérifiée). */
   posterUrl?: string | null;
+  /** 9.26 (phase 3) : fiche ouverte via 🎲 Random → bouton « autre pioche ». */
+  randomPulse?: boolean;
+  /** Dernières pioches (évite de retomber sur le même animé). */
+  lastRandomPicks: string[];
+  /** 9.26 (phase 4) : liste de suivis rendue à l'écran (index des boutons). */
+  watchSnapshot?: WatchEntry[];
 }
+
+/**
+ * 9.26 (phase 2) : paramètres runtime PERSISTANTS (nv/data/settings.json) —
+ * l'owner change la langue par défaut et les notifications à chaud depuis
+ * ⚙️ Paramètres, sans toucher nv/.env ni redémarrer.
+ */
+const rtConfig: NvSettings = loadSettings({ defaultLang: env.defaultLang, notify: true });
 
 const sessions = new Map<number, NvChatSession>();
 const sessionsOf = (chatId: number): NvChatSession => {
   let session = sessions.get(chatId);
   if (!session) {
-    session = { selected: new Set(), total: 0, awaitRange: false };
+    session = { selected: new Set(), total: 0, awaitRange: false, lastRandomPicks: [] };
     sessions.set(chatId, session);
   }
   return session;
@@ -175,8 +202,16 @@ async function showMenu(chatId: number, chat: NvChatSession, messageId?: number)
     `⚫ Sélection multiple · plages · lot\n` +
     `⚡ Chaque épisode livré dès qu'il est prêt\n` +
     `⚖️ Qualité réelle vérifiée sur le fichier`;
-  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
-  else await sendScreen(chatId, chat, text, rows);
+  if (messageId) {
+    // Écran interactif (callback) : inline uniquement — editMessageText
+    // n'accepte pas un clavier de réponse. Le clavier permanent reste posé.
+    await editScreen(chatId, chat, messageId, text, rows);
+  } else {
+    // /start (message neuf) : on POSE le clavier permanent — c'est LUI le menu
+    // principal (boutons toujours visibles, togglables par le bouton natif).
+    await api.sendMessageWithReplyMarkup(chatId, text, menuReplyMarkup());
+    chat.screen = undefined;
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -186,6 +221,7 @@ async function showMenu(chatId: number, chat: NvChatSession, messageId?: number)
 async function startSearch(chatId: number, query: string): Promise<void> {
   const chat = sessionsOf(chatId);
   chat.selected.clear();
+  chat.randomPulse = false;
   const q = truncate(query, 60);
   const probeText = `${NV_MARK} 🔎 Recherche <b>« ${esc(q)} »</b>…`;
   // 9.25 : la recherche n'empile PLUS de messages — l'ancien écran devient
@@ -266,6 +302,7 @@ async function selectAnime(
   chatId: number,
   chat: NvChatSession,
   chosen: { title: string; url: string },
+  preferLang?: "VF" | "VOSTFR",
 ): Promise<void> {
   const novabox = newNovaboxSession(chosen.title, chosen.url);
   novabox.userSearchQuery = chat.novabox?.userSearchQuery; // conservé pour « ⬅️ Résultats »
@@ -291,7 +328,7 @@ async function selectAnime(
     // 9.25 : l'affiche est chargée en PARALLÈLE de l'analyse des saisons
     // (elle ne ralentit jamais le parcours).
     const [result, poster] = await Promise.all([
-      wireSessionSeasons(novabox, chosen, env.defaultLang),
+      wireSessionSeasons(novabox, chosen, preferLang ?? rtConfig.defaultLang),
       fetchAnimePoster(chosen.url),
     ]);
     chat.posterUrl = poster;
@@ -359,6 +396,21 @@ async function showSeasons(chatId: number, chat: NvChatSession, note?: string): 
       : { text: `🔎 ${other} (sonde)`, callback_data: encodeCb({ scope: "lang", lang: other as "VF" | "VOSTFR" }) },
     { text: "⬅️ Résultats", callback_data: encodeCb({ scope: "back", to: "res" }) },
   ]);
+  if (chat.randomPulse) {
+    rows.push([{ text: "🎲 Autre pioche", callback_data: encodeCb({ scope: "random" }) }]);
+  }
+  // 9.26 (phase 4) : suivi — suit la DERNIÈRE saison de la liste (celle qui
+  // s'étoffe). L'état du bouton reflète le suivi réel (jamais de doublon).
+  const trackSeason = seasons[seasons.length - 1];
+  if (trackSeason) {
+    const wKey = watchKey(novabox.animeUrl, (novabox.selectedLanguage || "VOSTFR").toUpperCase(), trackSeason.name);
+    const followed = findWatch(listWatch(), wKey);
+    rows.push([
+      followed
+        ? { text: `🔕 Suivi · ${truncate(trackSeason.name, 16)}`, callback_data: encodeCb({ scope: "unwatch" }) }
+        : { text: `🔔 Suivre · ${truncate(trackSeason.name, 16)}`, callback_data: encodeCb({ scope: "watch" }) },
+    ]);
+  }
   const text =
     `${NV_MARK} <b>${esc(truncate(novabox.animeTitle, 50))}</b>\n` +
     `🎞 ${seasons.length} saison(s) · ${langs.map((l) => langFlag(l)).join(" · ") || "langues inconnues"}\n` +
@@ -481,6 +533,17 @@ async function showEpisodeGrid(chatId: number, chat: NvChatSession, page: number
     { text: "⬅️ Saisons", callback_data: encodeCb({ scope: "back", to: "sez" }) },
     { text: "🔁 Langue", callback_data: encodeCb({ scope: "back", to: "lang" }) },
   ]);
+  // 9.26 (phase 4) : suivi de la saison COURANTE (précis : c'est elle qu'on
+  // compte). État réel du bouton → aucun doublon possible.
+  if (novabox.selectedSeason) {
+    const wKey = watchKey(novabox.animeUrl, (novabox.selectedLanguage || "VOSTFR").toUpperCase(), novabox.selectedSeason.name);
+    const followed = findWatch(listWatch(), wKey);
+    rows.push([
+      followed
+        ? { text: `🔕 Suivi · ${truncate(novabox.selectedSeason.name, 16)}`, callback_data: encodeCb({ scope: "unwatch" }) }
+        : { text: `🔔 Suivre · ${truncate(novabox.selectedSeason.name, 16)}`, callback_data: encodeCb({ scope: "watch" }) },
+    ]);
+  }
   // Compteur de sélection TOUJOURS visible : en-tête + bouton Lancer.
   const text =
     `${NV_MARK} <b>${esc(truncate(novabox.animeTitle, 40))}</b> · ${langFlag(novabox.selectedLanguage)}\n` +
@@ -814,6 +877,243 @@ async function runPurge(chatId: number, chat: NvChatSession, messageId: number):
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 9.26 (phase 2) : ⚙️ Paramètres + 📚 Bibliothèque
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function showSettings(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+  const lang = rtConfig.defaultLang === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR";
+  const notify = rtConfig.notify ? "🔔 Activées" : "🔕 Désactivées";
+  const text =
+    `${NV_MARK} ⚙️ <b>Paramètres</b>\n\n` +
+    `🌐 Langue par défaut : <b>${lang}</b>\n` +
+    `🔔 Notifications de suivi : <b>${notify}</b>\n` +
+    `⌨️ Clavier de navigation : <i>masquable ci-dessous</i>\n\n` +
+    `<i>Le clavier se ré-affiche avec /start.</i>`;
+  const rows: TgButton[][] = [
+    [
+      { text: "🇫🇷 VF", callback_data: encodeCb({ scope: "setlang", lang: "VF" }) },
+      { text: "🇯🇵 VOSTFR", callback_data: encodeCb({ scope: "setlang", lang: "VOSTFR" }) },
+    ],
+    [
+      { text: rtConfig.notify ? "🔕 Désactiver les notifications" : "🔔 Activer les notifications", callback_data: encodeCb({ scope: "notify" }) },
+    ],
+    [{ text: "⌨️ Masquer le clavier", callback_data: encodeCb({ scope: "hidekb" }) }],
+    [{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }],
+  ];
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+async function showLibrary(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+  const stats = nvDeliveryStats();
+  const jobs = nvRecentJobs();
+  const lines: string[] = [`${NV_MARK} 📚 <b>Bibliothèque</b>`, ""];
+  if (jobs.length === 0) {
+    lines.push("Aucun lot pour l'instant — cherche un animé et lance un téléchargement.");
+  } else {
+    lines.push(`<i>${jobs.length} lot(s) — les plus récents d'abord</i>`);
+    for (const job of jobs.slice(0, 8)) {
+      const done = job.episodes.filter((e) => e.status === "completed").length;
+      const state = job.status === "completed" ? "✅" : job.status === "failed" ? "❌" : "▶️";
+      lines.push(`${state} ${esc(cut(job.animeTitle, 30))} · ${esc(job.season)} · ${done}/${job.totalEpisodes} ép.`);
+    }
+  }
+  lines.push("", kv("🔗", `Liens actifs : <b>${stats.links}</b> · 30 min glissantes`));
+  const rows: TgButton[][] = [
+    [
+      { text: "📥 File & liens", callback_data: encodeCb({ scope: "status" }) },
+      { text: "🧹 Purger", callback_data: encodeCb({ scope: "purge" }) },
+    ],
+    [{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }],
+  ];
+  if (messageId) await editScreen(chatId, chat, messageId, lines.join("\n"), rows);
+  else await sendScreen(chatId, chat, lines.join("\n"), rows);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9.26 (phase 3) : 🔥 Trends + 🎲 Random — vivier RÉEL (planning anime-sama)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const TRENDS_PER_PAGE = 10;
+
+async function showTrends(chatId: number, chat: NvChatSession, page: number, messageId?: number): Promise<void> {
+  const entries = await fetchTrending();
+  if (entries.length === 0) {
+    const text =
+      `${NV_MARK} 🔥 <b>Tendances indisponibles</b>\n\n` +
+      `Le planning de la semaine n'a pas pu être lu (source momentanément injoignable).\n` +
+      `<i>La recherche libre, elle, fonctionne toujours.</i>`;
+    if (messageId) await editScreen(chatId, chat, messageId, text, []);
+    else await sendScreen(chatId, chat, text, [[{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }]]);
+    return;
+  }
+  const pages = Math.max(1, Math.ceil(entries.length / TRENDS_PER_PAGE));
+  const safePage = Math.max(0, Math.min(page, pages - 1));
+  const slice = entries.slice(safePage * TRENDS_PER_PAGE, safePage * TRENDS_PER_PAGE + TRENDS_PER_PAGE);
+  // Même mécanisme que la recherche : les boutons ouvrent la fiche via « res ».
+  chat.novabox = {
+    ...newNovaboxSession("", ""),
+    userSearchQuery: "🔥 Trends",
+    searchResults: entries.map((e) => ({ title: e.title, subtitle: "", url: e.url })),
+  };
+  chat.randomPulse = false;
+  const buttons: TgButton[] = slice.map((e, k) => ({
+    text: truncate(`${safePage * TRENDS_PER_PAGE + k + 1} ▸ ${e.title}`, 34),
+    callback_data: encodeCb({ scope: "res", index: entries.indexOf(e) }),
+  }));
+  const rows: TgButton[][] = [];
+  for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+  const nav: TgButton[] = [];
+  if (safePage > 0) nav.push({ text: "◀️", callback_data: encodeCb({ scope: "trendspage", page: safePage - 1 }) });
+  nav.push({ text: `${safePage + 1}/${pages}`, callback_data: encodeCb({ scope: "trends" }) });
+  if (safePage < pages - 1) nav.push({ text: "▶️", callback_data: encodeCb({ scope: "trendspage", page: safePage + 1 }) });
+  rows.push(nav);
+  rows.push([{ text: "🎲 Piocher au hasard", callback_data: encodeCb({ scope: "random" }) }]);
+  const start = safePage * TRENDS_PER_PAGE + 1;
+  const end = Math.min(entries.length, start + TRENDS_PER_PAGE - 1);
+  const text =
+    `${NV_MARK} 🔥 <b>Tendances</b>\n` +
+    `<i>Animés en diffusion cette semaine — planning anime-sama</i>\n` +
+    `#${start}–${end} sur ${entries.length} · page ${safePage + 1}/${pages}`;
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+async function randomPick(chatId: number, chat: NvChatSession): Promise<void> {
+  const pool: TrendEntry[] = await fetchTrending();
+  if (pool.length === 0) {
+    await api.sendMessage(
+      chatId,
+      `${NV_MARK} 🎲 <b>Pioche impossible</b> — le vivier (planning de la semaine) est momentanément injoignable.`,
+    );
+    return;
+  }
+  const entry = pickRandom(pool, chat.lastRandomPicks);
+  if (!entry) return;
+  chat.lastRandomPicks.push(entry.url);
+  if (chat.lastRandomPicks.length > 6) chat.lastRandomPicks.shift();
+  chat.randomPulse = true;
+  log(`random : ${entry.title}`);
+  await selectAnime(chatId, chat, { title: entry.title, url: entry.url });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9.26 (phase 4) : 🔔 Mes suivis + notifications automatiques
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Cible de suivi de la session : saison sélectionnée, sinon la dernière. */
+function watchTargetOf(chat: NvChatSession): {
+  title: string; url: string; lang: "VF" | "VOSTFR"; seasonName: string; seasonUrl: string; posterUrl?: string | null;
+} | null {
+  const novabox = chat.novabox;
+  if (!novabox) return null;
+  const season = novabox.selectedSeason ?? (novabox.seasons ?? [])[(novabox.seasons ?? []).length - 1];
+  if (!season) return null;
+  const lang = (novabox.selectedLanguage || "VOSTFR").toUpperCase() === "VF" ? "VF" : "VOSTFR";
+  return {
+    title: novabox.animeTitle,
+    url: novabox.animeUrl,
+    lang,
+    seasonName: season.name,
+    seasonUrl: season.url,
+    posterUrl: chat.posterUrl ?? undefined,
+  };
+}
+
+async function showWatchlist(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+  const entries = listWatch();
+  chat.watchSnapshot = entries;
+  const lines: string[] = [`${NV_MARK} 🔔 <b>Mes suivis</b> — ${entries.length}`, ""];
+  if (entries.length === 0) {
+    lines.push("Aucun suivi pour l'instant.\nOuvre une fiche et presse <b>🔔 Suivre</b>.");
+  } else {
+    for (const e of entries.slice(0, 8)) {
+      const last = e.lastTotal != null ? `E${String(e.lastTotal).padStart(2, "0")} connu` : "épisodes à relever";
+      lines.push(
+        `${e.notify ? "🔔" : "🔕"} ${esc(cut(e.title, 28))} · ${langFlag(e.lang)} · ${esc(cut(e.seasonName ?? "—", 18))} · ${last}`,
+      );
+    }
+    if (entries.length > 8) lines.push(`<i>+${entries.length - 8} autres…</i>`);
+    if (!rtConfig.notify) lines.push("", "<i>⚠️ Notifications globalement désactivées (⚙️ Paramètres).</i>");
+  }
+  const rows: TgButton[][] = [];
+  entries.slice(0, 8).forEach((e, i) => {
+    rows.push([
+      { text: truncate(`▶ ${e.title}`, 24), callback_data: encodeCb({ scope: "watchopen", index: i }) },
+      { text: e.notify ? "🔔" : "🔕", callback_data: encodeCb({ scope: "watchnotify", index: i }) },
+      { text: "✖", callback_data: encodeCb({ scope: "watchdel", index: i }) },
+    ]);
+  });
+  rows.push([{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }]);
+  if (messageId) await editScreen(chatId, chat, messageId, lines.join("\n"), rows);
+  else await sendScreen(chatId, chat, lines.join("\n"), rows);
+}
+
+/**
+ * Notification d'un nouvel épisode RÉELLEMENT disponible (total lu >
+ * dernier total connu). Aucune date inventée : on annonce l'épisode et
+ * « disponible sur la source », point.
+ */
+async function sendWatchNotification(chatId: number, update: WatchUpdate, snapshot: WatchEntry[]): Promise<void> {
+  const e = update.entry;
+  const eps = update.newEpisodes;
+  const epsText = eps.length === 1 ? epTag(eps[0]) : `${epTag(eps[0])}–${epTag(eps[eps.length - 1])}`;
+  const chat = sessionsOf(chatId);
+  chat.watchSnapshot = snapshot;
+  const idx = snapshot.findIndex((x) => x.key === e.key);
+  const rows: TgButton[][] = [[{ text: "▶ Ouvrir la fiche", callback_data: encodeCb({ scope: "watchopen", index: idx }) }]];
+  await api.sendMessage(
+    chatId,
+    `${NV_MARK} 🔔 <b>${esc(cut(e.title, 40))}</b> · ${langFlag(e.lang)} · ${esc(cut(e.seasonName ?? "", 20))}\n` +
+      `▶ <b>${epsText}</b> disponible sur la source.`,
+    inlineKeyboard(rows),
+  );
+}
+
+const WATCH_TICK_MS = 30 * 60_000;
+const WATCH_FIRST_TICK_MS = 3 * 60_000;
+const WATCH_PACING_MS = 1500;
+const WATCH_CHECK_CAP = 10;
+let watchBusy = false;
+
+/**
+ * Boucle de vérification : relit la page épisodes de chaque suivi (pacing
+ * 1,5 s, plafond 10/cycle — jamais de tempête de requêtes), pose la baseline
+ * au premier passage, notifie uniquement les PROGRÈS réels, recale en recul
+ * sans rien annoncer. Interrupteurs respectés : global (paramètres) ET par
+ * suivi (🔔/🔕).
+ */
+async function watchlistTick(): Promise<void> {
+  if (watchBusy || !rtConfig.notify) return;
+  watchBusy = true;
+  try {
+    const all = listWatch();
+    const toCheck = all.filter((e) => e.notify && e.seasonUrl).slice(0, WATCH_CHECK_CAP);
+    if (toCheck.length === 0) return;
+    const updates: WatchUpdate[] = [];
+    for (const entry of toCheck) {
+      const [u] = await checkWatchUpdates([entry], (url) => parseEpisodes(url));
+      if (u) updates.push(u);
+      await new Promise((r) => setTimeout(r, WATCH_PACING_MS));
+    }
+    let entries = all;
+    for (const u of updates) {
+      if (u.newEpisodes.length > 0) {
+        await sendWatchNotification(u.entry.chatId, u, entries);
+      }
+    }
+    entries = applyTotals(entries, updates);
+    if (updates.some((u) => u.newEpisodes.length > 0)) {
+      log(`suivis : ${updates.filter((u) => u.newEpisodes.length > 0).length} notification(s) envoyée(s)`);
+    }
+  } catch (e: any) {
+    log(`boucle suivis : ${String(e?.message || e)}`);
+  } finally {
+    watchBusy = false;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Commandes & texte
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -826,25 +1126,61 @@ const BOT_COMMANDS: { command: string; description: string }[] = [
   { command: "ping", description: "◆ Test" },
 ];
 
+async function sendHelp(chatId: number): Promise<void> {
+  await api.sendMessage(
+    chatId,
+    `${NV_MARK} <b>Mode d'emploi</b>\n\n` +
+      `⌨️ Le clavier sous le champ de saisie est le menu principal (🔎 Trends 🎲 🔔 …).\n` +
+      `1️⃣ Écris le nom d'un animé — <b>langue par défaut : ${rtConfig.defaultLang === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR"}</b> (bascule possible aux écrans saisons).\n` +
+      `2️⃣ Choisis les épisodes dans la grille (sélection multiple, <b>Tout</b>, <b>Plage</b> 1-12).\n` +
+      `3️⃣ Choisis la qualité — chaque épisode arrive <b>dès qu'il est prêt</b> (lien 30 min).\n` +
+      `4️⃣ L'étiquette qualité est <b>vérifiée sur le fichier livré</b>, corrigée si la source ment.\n\n` +
+      `Commandes : /etat · /purge · /annuler`,
+  );
+}
+
 async function handleMessage(chatId: number, text: string): Promise<void> {
   const trimmed = text.trim();
   const chat = sessionsOf(chatId);
   const cmd = trimmed.split(/[\s@]/)[0].toLowerCase();
+
+  // 9.26 (phase 2) : boutons du CLAVIER PERMANENT — la navigation principale.
+  // Chaque bouton est un message texte : on route AVANT tout le reste. La
+  // saisie libre (recherche) reste intacte — aucun titre ne vaut exactement
+  // ces libellés.
+  switch (trimmed) {
+    case "🔎 Rechercher":
+      await api.sendMessage(chatId, "🔎 Envoie le <b>nom de l'animé</b> à chercher :");
+      return;
+    case "🔥 Trends":
+      await showTrends(chatId, chat, 0);
+      return;
+    case "🎲 Random":
+      await randomPick(chatId, chat);
+      return;
+    case "📚 Bibliothèque":
+      await showLibrary(chatId, chat);
+      return;
+    case "🔔 Mes suivis":
+      await showWatchlist(chatId, chat);
+      return;
+    case "📥 Téléchargements":
+      await showStatus(chatId, chat);
+      return;
+    case "⚙️ Paramètres":
+      await showSettings(chatId, chat);
+      return;
+    case "❔ Aide":
+      await sendHelp(chatId);
+      return;
+  }
 
   if (cmd === "/start" || cmd === "/menu") {
     await showMenu(chatId, chat);
     return;
   }
   if (cmd === "/aide" || cmd === "/help") {
-    await api.sendMessage(
-      chatId,
-      `${NV_MARK} <b>Mode d'emploi</b>\n\n` +
-        `1️⃣ Écris le nom d'un animé — <b>VF par défaut</b>, bascule 🇯🇵 aux écrans saisons.\n` +
-        `2️⃣ Choisis les épisodes dans la grille (sélection multiple, <b>Tout</b>, <b>Plage</b> 1-12).\n` +
-        `3️⃣ Choisis la qualité — chaque épisode arrive <b>dès qu'il est prêt</b> (lien 30 min).\n` +
-        `4️⃣ L'étiquette qualité est <b>vérifiée sur le fichier livré</b>, corrigée si la source ment.\n\n` +
-        `Commandes : /etat · /purge · /annuler`,
-    );
+    await sendHelp(chatId);
     return;
   }
   if (cmd === "/etat" || cmd === "/status") {
@@ -976,6 +1312,110 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         await api.answerCallbackQuery(callbackId, "Purge…");
         await runPurge(chatId, chat, messageId);
         return;
+      case "keyboard":
+        await api.answerCallbackQuery(callbackId);
+        await api.sendMessageWithReplyMarkup(chatId, "◆ Clavier de navigation activé.", menuReplyMarkup());
+        return;
+      case "hidekb":
+        await api.answerCallbackQuery(callbackId, "Clavier masqué (/start le ré-affiche)");
+        await api.sendMessageWithReplyMarkup(chatId, "◆ Clavier masqué — <b>/start</b> le ré-affiche.", hiddenReplyMarkup());
+        return;
+      case "settings":
+        await api.answerCallbackQuery(callbackId);
+        await showSettings(chatId, chat, messageId);
+        return;
+      case "setlang":
+        rtConfig.defaultLang = cb.lang;
+        saveSettings(rtConfig);
+        await api.answerCallbackQuery(callbackId, `Langue par défaut : ${cb.lang}`);
+        await showSettings(chatId, chat, messageId);
+        return;
+      case "notify":
+        rtConfig.notify = !rtConfig.notify;
+        saveSettings(rtConfig);
+        await api.answerCallbackQuery(callbackId, rtConfig.notify ? "Notifications activées" : "Notifications désactivées");
+        await showSettings(chatId, chat, messageId);
+        return;
+      case "library":
+        await api.answerCallbackQuery(callbackId);
+        await showLibrary(chatId, chat, messageId);
+        return;
+      case "trends":
+        await api.answerCallbackQuery(callbackId);
+        await showTrends(chatId, chat, 0, messageId);
+        return;
+      case "trendspage":
+        await api.answerCallbackQuery(callbackId);
+        await showTrends(chatId, chat, cb.page, messageId);
+        return;
+      case "random":
+        await api.answerCallbackQuery(callbackId, "🎲 Autre pioche…");
+        await randomPick(chatId, chat);
+        return;
+      case "watch": {
+        const target = watchTargetOf(chat);
+        if (!target) {
+          await api.answerCallbackQuery(callbackId, "Aucune saison à suivre");
+          return;
+        }
+        const { added } = addWatch(listWatch(), { ...target, chatId, notify: true });
+        await api.answerCallbackQuery(
+          callbackId,
+          added ? `Suivi : ${truncate(target.seasonName, 24)} (notifications activées)` : "Déjà suivi",
+        );
+        // Ré-affiche l'écran courant (bouton → état réel).
+        if (chat.total > 0 && chat.novabox?.selectedSeason) await showEpisodeGrid(chatId, chat, 0, messageId);
+        else await showSeasons(chatId, chat);
+        return;
+      }
+      case "unwatch": {
+        const target = watchTargetOf(chat);
+        if (!target) {
+          await api.answerCallbackQuery(callbackId);
+          return;
+        }
+        const { removed } = removeWatch(listWatch(), watchKey(target.url, target.lang, target.seasonName));
+        await api.answerCallbackQuery(callbackId, removed ? "Suivi retiré" : "Ce n'était pas suivi");
+        if (chat.total > 0 && chat.novabox?.selectedSeason) await showEpisodeGrid(chatId, chat, 0, messageId);
+        else await showSeasons(chatId, chat);
+        return;
+      }
+      case "watchopen": {
+        const snapshot = chat.watchSnapshot ?? listWatch();
+        const entry = snapshot[cb.index];
+        await api.answerCallbackQuery(callbackId);
+        if (entry) {
+          // La fiche s'ouvre dans la LANGUE du suivi.
+          await selectAnime(chatId, chat, { title: entry.title, url: entry.url }, entry.lang);
+        } else {
+          await api.sendMessage(chatId, "◆ Ce suivi n'existe plus — affiche 🔔 Mes suivis à nouveau.");
+        }
+        return;
+      }
+      case "watchdel": {
+        const snapshot = chat.watchSnapshot ?? listWatch();
+        const entry = snapshot[cb.index];
+        if (!entry) {
+          await api.answerCallbackQuery(callbackId);
+          return;
+        }
+        removeWatch(listWatch(), entry.key);
+        await api.answerCallbackQuery(callbackId, "Suivi retiré");
+        await showWatchlist(chatId, chat, messageId);
+        return;
+      }
+      case "watchnotify": {
+        const snapshot = chat.watchSnapshot ?? listWatch();
+        const entry = snapshot[cb.index];
+        if (!entry) {
+          await api.answerCallbackQuery(callbackId);
+          return;
+        }
+        const { on } = toggleWatchNotify(listWatch(), entry.key);
+        await api.answerCallbackQuery(callbackId, on ? "🔔 Notifications activées" : "🔕 Notifications coupées");
+        await showWatchlist(chatId, chat, messageId);
+        return;
+      }
       case "cancel":
         sessions.delete(chatId);
         await api.editMessageText(chatId, messageId, "◆ Fermé — le nom d'un animé suffit pour relancer.");
@@ -1172,6 +1612,11 @@ async function main(): Promise<void> {
   log(`mode lien : ${env.publicUrl ? env.publicUrl : "envoi direct seul (< 45 Mo)"}`);
   await api.setMyCommands(BOT_COMMANDS);
   log(`commandes enregistrées (${BOT_COMMANDS.length})`);
+  // 9.26 (phase 4) : surveillance des suivis — premier passage à 3 min (pose
+  // des baselines), puis toutes les 30 min (pacing interne, plafonné).
+  setTimeout(() => void watchlistTick(), WATCH_FIRST_TICK_MS).unref();
+  setInterval(() => void watchlistTick(), WATCH_TICK_MS);
+  log(`suivis : ${listWatch().length} animé(s) sous surveillance (vérification toutes les 30 min)`);
   while (!stopping) {
     const updates = await api.pollUpdates(25);
     for (const update of updates) {

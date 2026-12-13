@@ -43,6 +43,21 @@ describe("nv — callbacks (Telegram, ≤ 64 octets)", () => {
       { scope: "purge" as const },
       { scope: "purge!" as const },
       { scope: "cancel" as const },
+      // 9.26 : clavier permanent, trends/random, paramètres, suivis.
+      { scope: "keyboard" as const },
+      { scope: "hidekb" as const },
+      { scope: "trends" as const },
+      { scope: "trendspage", page: 4 },
+      { scope: "random" as const },
+      { scope: "library" as const },
+      { scope: "settings" as const },
+      { scope: "setlang", lang: "VOSTFR" as const },
+      { scope: "notify" as const },
+      { scope: "watch" as const },
+      { scope: "unwatch" as const },
+      { scope: "watchopen", index: 2 },
+      { scope: "watchdel", index: 5 },
+      { scope: "watchnotify", index: 1 },
     ];
     for (const cb of cases) {
       const encoded = encodeCb(cb as any);
@@ -305,6 +320,39 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     expect(botSrc).toContain("Lot lancé — ${sel.length} épisode(s) en file");
   });
 
+  it("9.26 — clavier permanent + trends/random + suivis (câblage)", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    const tgSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "tg.ts"), "utf-8");
+    const watchSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "watchlist.ts"), "utf-8");
+    // Clavier de réponse officiel : resize + persistent + masquable.
+    expect(tgSrc).toContain("resize_keyboard: true");
+    expect(tgSrc).toContain("is_persistent: true");
+    expect(tgSrc).toContain("remove_keyboard");
+    expect(botSrc).toContain("menuReplyMarkup()");
+    expect(botSrc).toContain("hiddenReplyMarkup()");
+    // Les 8 boutons du menu, routés dans handleMessage.
+    for (const b of ["🔎 Rechercher", "🔥 Trends", "🎲 Random", "📚 Bibliothèque", "🔔 Mes suivis", "📥 Téléchargements", "⚙️ Paramètres", "❔ Aide"]) {
+      expect(botSrc).toContain(`case "${b}":`);
+    }
+    // Paramètres persistants (settings.json) + langue par défaut à chaud.
+    expect(botSrc).toContain("loadSettings");
+    expect(botSrc).toContain("saveSettings(rtConfig)");
+    expect(botSrc).toContain("preferLang ?? rtConfig.defaultLang");
+    // Trends : vivier RÉEL (planning), classement ordre de la page, pagination.
+    expect(botSrc).toContain("planning anime-sama");
+    expect(botSrc).toContain("TRENDS_PER_PAGE");
+    expect(botSrc).toContain("trendspage");
+    // Random : pioche dans le vivier, évite les dernières pioches.
+    expect(botSrc).toContain("lastRandomPicks");
+    expect(botSrc).toContain("pickRandom");
+    // Suivis : boutons d'état réel (aucun doublon), persistance, notifications.
+    expect(botSrc).toContain("🔔 Suivre ·");
+    expect(botSrc).toContain("🔕 Suivi ·");
+    expect(watchSrc).toContain("watchlist.json"); // persistance nv/data/
+    expect(botSrc).toContain("watchlistTick");
+    expect(botSrc).toContain("disponible sur la source");
+  });
+
   it("nom de fichier : nettoyé et formaté (le VRAI buildEpisodeFilename novabox)", async () => {
     const { nvEpisodeFilename, buildEpisodeFilename } = await import("../nv/src/pipeline.js");
     expect(nvEpisodeFilename("Tougen Anki", "VF", "480P", 1, 21)).toBe("Tougen_Anki_VF_480P_S01_E21.mp4");
@@ -323,6 +371,85 @@ describe("nv — affiches (poster.ts, pur)", () => {
     expect(extractPosterUrl('<img class="affiche" src="/img/c.webp">', "https://s.to/catalogue/a/")).toBe("https://s.to/img/c.webp");
     expect(extractPosterUrl("<html>sans image</html>", "https://s.to/a/")).toBeNull();
     expect(extractPosterUrl('<meta property="og:image" content="javascript:alert(1)">', "https://s.to/a/")).toBeNull();
+  });
+});
+
+describe("nv — 9.26 : trends, random et suivis (logique pure)", () => {
+  it("extractPlanningEntries : racines de catalogue, dédoublonnées, ordre conservé", async () => {
+    const { extractPlanningEntries } = await import("../nv/src/trends.js");
+    const html =
+      '<table><tr><td><a href="https://anime-sama.to/catalogue/one-piece/">One Piece</a></td></tr>' +
+      '<tr><td><a href="/catalogue/dreamland/">Dreamland</a></td></tr>' +
+      '<tr><td><a href="https://anime-sama.to/catalogue/one-piece/saison1/vostfr/">S1</a></td></tr>' +
+      '<tr><td><a href="/catalogue/one-piece/">doublon</a></td></tr>' +
+      '<tr><td><a href="https://exterior.site/catalogue/fake/">fake</a></td></tr></table>';
+    const out = extractPlanningEntries(html, "https://anime-sama.to/planning/");
+    expect(out).toHaveLength(2);
+    expect(out[0]).toEqual({ title: "One Piece", url: "https://anime-sama.to/catalogue/one-piece/" });
+    expect(out[1]).toEqual({ title: "Dreamland", url: "https://anime-sama.to/catalogue/dreamland/" });
+    expect(extractPlanningEntries("<html>rien</html>", "https://anime-sama.to/planning/")).toEqual([]);
+  });
+
+  it("pickRandom : évite les dernières pioches tant que possible", async () => {
+    const { pickRandom } = await import("../nv/src/trends.js");
+    const pool = [1, 2, 3, 4].map((n) => ({ title: `A${n}`, url: `https://x/${n}` }));
+    for (let i = 0; i < 20; i++) {
+      const pick = pickRandom(pool, ["https://x/1", "https://x/2"]);
+      expect(pick).not.toBeNull();
+      expect(pick!.url).toMatch(/^https:\/\/x\/[34]$/);
+    }
+    expect(pickRandom([], [])).toBeNull();
+    // vivier réduit à l'évitement → on pioche quand même (jamais bloqué).
+    expect(pickRandom(pool.slice(0, 1), ["https://x/1"])!.url).toBe("https://x/1");
+  });
+
+  it("watchlist : ajout dédoublonné, retrait, bascule notifications, persistance", async () => {
+    const { addWatch, removeWatch, toggleWatchNotify, watchKey } = await import("../nv/src/watchlist.js");
+    const dir = fs.mkdtempSync(path.join(process.cwd(), ".test-tmp", "nv-watch-"));
+    process.env.NV_HOME = dir;
+    const base = { chatId: 42, title: "Dreamland", url: "https://anime-sama.to/catalogue/dreamland/", lang: "VF" as const, seasonName: "Saison 2", seasonUrl: "https://anime-sama.to/catalogue/dreamland/saison2/vf/", notify: true };
+    let entries: any[] = [];
+    const r1 = addWatch(entries, base);
+    expect(r1.added).toBe(true);
+    const r2 = addWatch(r1.entries, base);
+    expect(r2.added).toBe(false);
+    expect(r2.entries).toHaveLength(1);
+    const t = toggleWatchNotify(r2.entries, watchKey(base.url, "VF", "Saison 2"));
+    expect(t.on).toBe(false);
+    const t2 = toggleWatchNotify(t.entries, watchKey(base.url, "VF", "Saison 2"));
+    expect(t2.on).toBe(true);
+    const rm = removeWatch(t2.entries, watchKey(base.url, "VF", "Saison 2"));
+    expect(rm.removed).toBe(true);
+    expect(rm.entries).toHaveLength(0);
+    delete process.env.NV_HOME;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("checkWatchUpdates : baseline sans notification, progrès notifié, recul silencieux", async () => {
+    const { checkWatchUpdates, applyTotals } = await import("../nv/src/watchlist.js");
+    const mk = (lastTotal?: number) => ({
+      chatId: 1, key: "k", title: "T", url: "u", lang: "VF" as const,
+      seasonName: "Saison 1", seasonUrl: "https://x/saison1/vf/", notify: true, addedAt: 0, lastTotal,
+    });
+    const parse = async () => ({ 1: new Array(13).fill("m") }); // la page porte 13 épisodes
+    // baseline : aucun épisode annoncé au premier passage
+    const b = await checkWatchUpdates([mk(undefined)], parse);
+    expect(b).toHaveLength(1);
+    expect(b[0].newEpisodes).toEqual([]);
+    expect(b[0].total).toBe(13);
+    // progrès réel : E13 uniquement
+    const p = await checkWatchUpdates([mk(12)], parse);
+    expect(p[0].newEpisodes).toEqual([13]);
+    // recul (page reprise) : recalage SILENCIEUX
+    const r = await checkWatchUpdates([mk(20)], parse);
+    expect(r[0].newEpisodes).toEqual([]);
+    expect(r[0].total).toBe(13);
+    // page illisible : rien (ni notification ni perte)
+    const broken = await checkWatchUpdates([mk(5)], async () => { throw new Error("net"); });
+    expect(broken).toEqual([]);
+    // totaux appliqués
+    const after = applyTotals([mk(12)], p);
+    expect(after[0].lastTotal).toBe(13);
   });
 });
 });

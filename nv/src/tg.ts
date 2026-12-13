@@ -46,6 +46,32 @@ export function inlineKeyboard(rows: TgButton[][]): { inline_keyboard: TgButton[
   return { inline_keyboard: rows.filter((r) => r.length > 0) };
 }
 
+/**
+ * 9.26 (phase 2) : clavier de RÉPONSE permanent (le menu principal du bot —
+ * boutons toujours visibles sous le champ de saisie, togglables par le bouton
+ * clavier natif de Telegram). `resize_keyboard` pour le mobile,
+ * `is_persistent` pour qu'il reste affiché pendant le scroll.
+ */
+export type ReplyMarkup =
+  | { keyboard: TgButton[][]; resize_keyboard: boolean; is_persistent?: boolean }
+  | { remove_keyboard: true };
+
+/** Le menu principal du bot (8 actions, 2 par rangée — mobile-first). */
+export const NV_MENU_BUTTONS: TgButton[][] = [
+  [{ text: "🔎 Rechercher" }, { text: "🔥 Trends" }],
+  [{ text: "🎲 Random" }, { text: "📚 Bibliothèque" }],
+  [{ text: "🔔 Mes suivis" }, { text: "📥 Téléchargements" }],
+  [{ text: "⚙️ Paramètres" }, { text: "❔ Aide" }],
+];
+
+export function menuReplyMarkup(): ReplyMarkup {
+  return { keyboard: NV_MENU_BUTTONS, resize_keyboard: true, is_persistent: true };
+}
+
+export function hiddenReplyMarkup(): ReplyMarkup {
+  return { remove_keyboard: true };
+}
+
 export class TelegramApi {
   private offset = 0;
 
@@ -134,6 +160,21 @@ export class TelegramApi {
     } catch {
       // non bloquant (old Bot API, flood…) — le bot reste utilisable.
     }
+  }
+
+  /**
+   * 9.26 : message portant le CLAVIER DE RÉPONSE (pose ou retire le menu
+   * permanent). Un message ne peut pas mixer clavier de réponse et clavier
+   * inline — d'où cette méthode dédiée (les écrans interactifs restent inline).
+   */
+  async sendMessageWithReplyMarkup(chatId: number, text: string, markup: ReplyMarkup): Promise<TgMessage> {
+    return this.call("sendMessage", {
+      chat_id: chatId,
+      text,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      reply_markup: markup,
+    });
   }
 
   async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {

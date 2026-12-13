@@ -26,7 +26,23 @@ export type NvCallback =
   | { scope: "status" } // état : file, liens, disque
   | { scope: "purge" } // purge → confirmation
   | { scope: "purge!" } // purge → GO
-  | { scope: "cancel" }; // fermer l'écran
+  | { scope: "cancel" } // fermer l'écran
+  // 9.26 (phases 2-4) : clavier permanent, trends/random, bibliothèque,
+  // paramètres, watchlist — toujours quelques octets.
+  | { scope: "keyboard" } // (ré)afficher le clavier de réponse
+  | { scope: "hidekb" } // retirer le clavier de réponse
+  | { scope: "trends" } // 🔥 trends, première page
+  | { scope: "trendspage"; page: number } // 🔥 trends, page N
+  | { scope: "random" } // 🎲 autre pioche
+  | { scope: "library" } // 📚 bibliothèque (lots)
+  | { scope: "settings" } // ⚙️ paramètres
+  | { scope: "setlang"; lang: "VF" | "VOSTFR" } // langue par défaut
+  | { scope: "notify" } // notifications on/off
+  | { scope: "watch" } // 🔔 suivre l'animé courant
+  | { scope: "unwatch" } // 🔕 ne plus suivre
+  | { scope: "watchopen"; index: number } // ouvrir un suivi
+  | { scope: "watchdel"; index: number } // retirer un suivi
+  | { scope: "watchnotify"; index: number }; // 🔔/🔕 un suivi
 
 export function encodeCb(cb: NvCallback): string {
   switch (cb.scope) {
@@ -62,6 +78,34 @@ export function encodeCb(cb: NvCallback): string {
       return "P";
     case "cancel":
       return "x";
+    case "keyboard":
+      return "K";
+    case "hidekb":
+      return "k";
+    case "trends":
+      return "tr"; // "t" est pris par "status" (collision détectée par le test codec)
+    case "trendspage":
+      return `T|${cb.page}`;
+    case "random":
+      return "D";
+    case "library":
+      return "B";
+    case "settings":
+      return "S";
+    case "setlang":
+      return `sd|${cb.lang}`;
+    case "notify":
+      return "n";
+    case "watch":
+      return "w+";
+    case "unwatch":
+      return "w-";
+    case "watchopen":
+      return `wo|${cb.index}`;
+    case "watchdel":
+      return `wx|${cb.index}`;
+    case "watchnotify":
+      return `wn|${cb.index}`;
   }
 }
 
@@ -102,6 +146,34 @@ export function decodeCb(data: string): NvCallback | null {
       return { scope: "purge!" };
     case "x":
       return { scope: "cancel" };
+    case "K":
+      return { scope: "keyboard" };
+    case "k":
+      return { scope: "hidekb" };
+    case "tr":
+      return { scope: "trends" };
+    case "T":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "trendspage", page: Number(parts[1]) } : null;
+    case "D":
+      return { scope: "random" };
+    case "B":
+      return { scope: "library" };
+    case "S":
+      return { scope: "settings" };
+    case "sd":
+      return parts[1] === "VF" || parts[1] === "VOSTFR" ? { scope: "setlang", lang: parts[1] } : null;
+    case "n":
+      return { scope: "notify" };
+    case "w+":
+      return { scope: "watch" };
+    case "w-":
+      return { scope: "unwatch" };
+    case "wo":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "watchopen", index: Number(parts[1]) } : null;
+    case "wx":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "watchdel", index: Number(parts[1]) } : null;
+    case "wn":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "watchnotify", index: Number(parts[1]) } : null;
     default:
       return null;
   }

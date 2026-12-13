@@ -119,6 +119,24 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
   attachment — pas un player), bouton ▶️ = lecture en ligne, TTL 30 min ;
   fichiers < 50 Mo envoyés directement dans le chat.
 
+### 9.25-9.26 — Premium Dark + menu permanent + découverte + suivis
+
+- **Premium Dark** : identité ◆ unifiée, affiches anime (fiche photo éditée
+  en place), grille/qualité/lot relookés, un SEUL écran vivant par parcours ;
+- **clavier permanent** (`/start`) : 🔎 Rechercher · 🔥 Trends · 🎲 Random ·
+  📚 Bibliothèque · 🔔 Mes suivis · 📥 Téléchargements · ⚙️ Paramètres ·
+  ❔ Aide — masquable (⚙️), la saisie libre reste la recherche ;
+- **🔥 Trends** : animés en diffusion cette semaine (planning anime-sama —
+  AUCUN classement inventé), classement = ordre de la page, pagination,
+  fiche d'un clic ;
+- **🎲 Random** : pioche dans ce vivier réel, évite les dernières pioches ;
+- **🔔 suivis** : bouton Suivre sur fiche/grille (état réel, jamais de
+  doublon), liste « Mes suivis » (dernier épisode connu, 🔔/🔕 par animé,
+  retrait), **notifications automatiques** (vérification toutes les 30 min,
+  pacing 1,5 s, plafond 10/cycle) — uniquement sur des épisodes RÉELLEMENT
+  disponibles ; persistance `nv/data/watchlist.json` + `settings.json`
+  (langue par défaut et notifications, modifiables à chaud).
+
 ## Sûreté
 
 - **Privé par conception** : tout utilisateur ≠ `NV_OWNER_ID` est ignoré en
