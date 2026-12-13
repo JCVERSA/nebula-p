@@ -21,8 +21,7 @@
 
 import { isExactAnimeMatch } from "../utils/quickAnimeParser.js";
 import axios from "axios";
-import { ensureSamaOrigin } from "./samaOrigin.js";
-import * as cheerio from "cheerio";
+import { ensureSamaOrigin, isOfficialSamaHost } from "./samaOrigin.js";
 import { completeVoiranimeFranchises, voiranimeSearch } from "./voiranimeClient.js";
 import { jetanimesSearch } from "./jetanimesClient.js";
 import { animeProxyOptions } from "./scrapingProxy.js";
@@ -309,41 +308,228 @@ export async function withNetworkRetry<T>(
   throw lastErr; // inatteignable (attempts ≥ 1 → throw au dernier tour)
 }
 
-async function searchAnimeSama(query: string): Promise<SourceSearchResult[]> {
-  // 9.19h : origine dynamique — anime-sama déménage (terrain 01/11 : 404
-  // sur .to) ; le lanceur anime-sama.pw connaît le domaine courant.
-  const samaBase = await ensureSamaOrigin();
-  const url = `${samaBase}/template-php/defaut/fetch.php`;
-  const params = new URLSearchParams();
-  params.append("query", query);
+/**
+ * 9.36 — fiche du catalogue lue sur la page /catalogue/ du site (source
+ * RÉELLE : titre, type Anime/Scans/Film/Webtoon, langues par drapeaux,
+ * vignette). Le titre vient du dernier élément textuel de la carte ; à
+ * défaut il est dérivé du slug (toujours affichable, jamais inventé).
+ */
+export interface SamaCatalogEntry {
+  title: string;
+  url: string;
+  subtitle: string;
+  posterUrl?: string;
+}
 
-  // 9.24 : un timeout passager ne doit plus échouer la recherche entière —
-  // un unique nouvel essai 1,5 s plus tard (erreurs de blocage exclues).
-  const res = await withNetworkRetry(
-    () => axios.post(url, params, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Content-Type": "application/x-www-form-urlencoded"
-      },
-      timeout: 8000,
-      ...animeProxyOptions()
-    }),
-    { label: "recherche fetch.php" } // 8.42 : label interne — jamais de nom de source dans un littéral hors console.*
-  );
+const TYPE_ONLY_RE = /^(?:\\s|Anime|Scans|Film|Webtoon|VF|VOSTFR|VASTFR|VCN|[·/\\-])+$/i;
 
-  const $ = cheerio.load(res.data);
-  const results: SourceSearchResult[] = [];
+function decodeSamaText(raw: string): string {
+  return String(raw || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&nbsp;/g, " ")
+    .replace(/&#(\d+);/g, (_, d) => {
+      try {
+        return String.fromCharCode(parseInt(d, 10));
+      } catch {
+        return "";
+      }
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
-  $(".asn-search-result").each((_, el) => {
-    const href = $(el).attr("href") || "";
-    const title = $(el).find(".asn-search-result-title").text().trim();
-    const subtitle = $(el).find(".asn-search-result-subtitle").text().trim();
-    if (href) {
-      results.push({ title, subtitle, url: href, language: null });
+/**
+ * 9.36 — PUR : extrait les fiches de la page catalogue. Ancres
+ * /catalogue/<slug> sur un hôte anime-sama OFFICIEL uniquement (la
+ * publicité et les sites frauduleux sont ignorés), dédoublonnées par
+ * slug, ordre de la page conservé, cap 1000.
+ */
+export function parseSamaCatalog(html: string, pageUrl: string): SamaCatalogEntry[] {
+  const entries: SamaCatalogEntry[] = [];
+  const seen = new Set<string>();
+  const aRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = aRe.exec(html)) !== null) {
+    let u: URL;
+    try {
+      u = new URL(m[1], pageUrl);
+    } catch {
+      continue;
     }
-  });
+    if (!isOfficialSamaHost(u.host)) continue;
+    const sm = /^\/catalogue\/([a-z0-9-]+)\/?$/i.exec(u.pathname);
+    if (!sm) continue;
+    const slug = sm[1].toLowerCase();
+    if (slug.length < 2 || seen.has(slug)) continue;
+    const body = m[2] || "";
 
-  return results;
+    // Vignette (réelle, lue sur la carte).
+    let posterUrl: string | undefined;
+    // Vignettes réelles : CDN « …/IMG@img/contenu/thumb/<slug>.webp » ou
+    // chemin relatif /img/contenu/thumb/… — on épingle « thumb/ », point
+    // commun des deux formes constatées sur la page.
+    const poster = /(?:src|data-src)=["']([^"']*\/thumb\/[^"']+\.(?:webp|jpe?g|png))["']/i.exec(body);
+    if (poster) {
+      try {
+        posterUrl = new URL(poster[1], pageUrl).toString();
+      } catch {}
+    }
+
+    // Langues réelles de la fiche (drapeaux de la carte).
+    const langs: string[] = [];
+    if (/flag_jp\.(?:png|webp)/i.test(body)) langs.push("VOSTFR");
+    if (/flag_fr\.(?:png|webp)/i.test(body)) langs.push("VF");
+    if (/flag_en\.(?:png|webp)/i.test(body)) langs.push("VASTFR");
+    if (/flag_cn\.(?:png|webp)/i.test(body)) langs.push("VCN");
+
+    // Type (jetons réels de la carte).
+    const text = decodeSamaText(body.replace(/<[^>]+>/g, " "));
+    const type = [
+      /\bAnime\b/.test(text) ? "Anime" : "",
+      /\bScans\b/.test(text) ? "Scans" : "",
+      /\bFilm\b/.test(text) ? "Film" : "",
+      /\bWebtoon\b/.test(text) ? "Webtoon" : "",
+    ]
+      .filter(Boolean)
+      .join("");
+
+    // Titre : dernier élément textuel significatif de la carte (jamais un
+    // pur jeton de type/langue) ; à défaut, dérivé du slug.
+    const cands: string[] = [];
+    const titleRe = /<(?:p|h3|h4|strong|b)[^>]*>([^<>\n]{1,140})<\/(?:p|h3|h4|strong|b)>/gi;
+    let t: RegExpExecArray | null;
+    while ((t = titleRe.exec(body)) !== null) {
+      const c = decodeSamaText(t[1]);
+      if (c.length >= 2 && !TYPE_ONLY_RE.test(c)) cands.push(c);
+    }
+    let title = cands.length > 0 ? cands[cands.length - 1] : "";
+    if (!title) {
+      const leftover = text.replace(/\b(?:Anime|Scans|Film|Webtoon)\b/g, " ").trim();
+      if (leftover.length >= 2) title = leftover;
+    }
+    if (!title) {
+      title = slug.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+
+    seen.add(slug);
+    entries.push({
+      title,
+      url: `${u.origin}/catalogue/${slug}/`,
+      subtitle: [type, langs.join("/")].filter(Boolean).join(" · "),
+      ...(posterUrl ? { posterUrl } : {}),
+    });
+    if (entries.length >= 1000) break;
+  }
+  return entries;
+}
+
+/** 9.36 — PUR : normalisation de recherche (accents, casse, ponctuation). */
+function samaNorm(s: string): string {
+  return String(s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/**
+ * 9.36 — PUR : recherche locale dans le catalogue. Tous les mots de la
+ * requête doivent être présents (titre ou slug) ; pertinence : égalité >
+ * préfixe > mot entier > inclusion ; triAlpha en départage ; cap 20.
+ */
+export function searchSamaCatalog(entries: SamaCatalogEntry[], query: string): SourceSearchResult[] {
+  const nq = samaNorm(query);
+  if (!nq) return [];
+  const words = nq.split(" ").filter(Boolean);
+  const scored: { r: SourceSearchResult; score: number }[] = [];
+  for (const e of entries) {
+    const nt = samaNorm(e.title);
+    const slug = /\/catalogue\/([a-z0-9-]+)/i.exec(e.url)?.[1] ?? "";
+    const ns = samaNorm(slug.replace(/-/g, " "));
+    const hay = `${nt} ${ns}`;
+    if (!words.every((w) => hay.includes(w))) continue;
+    let score = 1;
+    if (nt === nq) score = 4;
+    else if (nt.startsWith(nq)) score = 3;
+    else if (words.every((w) => new RegExp(`(?:^| )${w}`).test(nt))) score = 2;
+    scored.push({ r: { title: e.title, subtitle: e.subtitle, url: e.url, language: null }, score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.r.title.localeCompare(b.r.title));
+  return scored.slice(0, 20).map((x) => x.r);
+}
+
+const SAMA_CATALOG_TTL_MS = 6 * 60 * 60_000;
+let samaCatalogCache: { at: number; entries: SamaCatalogEntry[] } | null = null;
+let samaCatalogInflight: Promise<SamaCatalogEntry[]> | null = null;
+
+/**
+ * 9.36 — catalogue en mémoire (page /catalogue/ réelle, TTL 6 h,
+ * single-flight). Échec réseau/HTTP → dernières fiches connues sinon [] —
+ * la cause est loggée honnêtement (jamais d'échec silencieux).
+ */
+async function getSamaCatalog(samaBase: string): Promise<SamaCatalogEntry[]> {
+  if (samaCatalogCache && Date.now() - samaCatalogCache.at < SAMA_CATALOG_TTL_MS) {
+    return samaCatalogCache.entries;
+  }
+  if (samaCatalogInflight) return samaCatalogInflight;
+  samaCatalogInflight = (async () => {
+    try {
+      const res = await withNetworkRetry(
+        () =>
+          axios.get(`${samaBase}/catalogue/`, {
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            },
+            timeout: 10000,
+            validateStatus: () => true,
+            ...animeProxyOptions()
+          }),
+        { label: "lecture catalogue" }
+      );
+      if (res.status !== 200) {
+        console.warn(`[NOVABOX] anime-sama catalogue : HTTP ${res.status}`);
+        // Dernières fiches connues (réelles) si la source est momentanément
+        // muette ; sinon échec HONNÊTE (jamais de [] déguisé en « aucun
+        // résultat » — contrat 8.69 : pas de sauvetage silencieux).
+        if (samaCatalogCache) return samaCatalogCache.entries;
+        throw Object.assign(new Error(`HTTP ${res.status} (catalogue)`), { response: { status: res.status } });
+      }
+      const html = String(res.data ?? "");
+      const entries = parseSamaCatalog(html, `${samaBase}/catalogue/`);
+      if (entries.length === 0) {
+        console.warn(`[NOVABOX] anime-sama catalogue : 200 mais 0 fiche (${html.length} o) — structure changée ?`);
+        if (samaCatalogCache) return samaCatalogCache.entries;
+        throw new Error("catalogue illisible (structure changée ?)");
+      }
+      samaCatalogCache = { at: Date.now(), entries };
+      console.log(`[NOVABOX] anime-sama catalogue : ${entries.length} fiches indexées`);
+      return entries;
+    } catch (e: any) {
+      console.warn(`[NOVABOX] anime-sama catalogue indisponible : ${e?.code || e?.message || e}`);
+      if (samaCatalogCache) return samaCatalogCache.entries;
+      throw e;
+    } finally {
+      samaCatalogInflight = null;
+    }
+  })();
+  return samaCatalogInflight;
+}
+
+async function searchAnimeSama(query: string): Promise<SourceSearchResult[]> {
+  // 9.19h : origine dynamique — anime-sama déménage ; le lanceur
+  // anime-sama.pw connaît le domaine courant (repli : principal .tv).
+  const samaBase = await ensureSamaOrigin();
+  // 9.36 (terrain 13/12) : l'endpoint historique de recherche (template-php/
+  // defaut/fetch.php) est MORT sur le domaine principal (HTTP 500, vérifié) —
+  // la recherche lit désormais la page /catalogue/ RÉELLE et filtre
+  // localement (titres, slugs, types et langues de la page).
+  const entries = await getSamaCatalog(samaBase);
+  if (entries.length === 0) return []; // cause déjà loggée honnêtement
+  return searchSamaCatalog(entries, query);
 }
 
 /**

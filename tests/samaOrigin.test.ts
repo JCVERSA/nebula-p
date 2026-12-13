@@ -183,7 +183,7 @@ describe("9.19h — câblage : plus aucune URL anime-sama codée en dur", () => 
 
   it("la recherche utilise le domaine résolu ; referers et allowlist sont dynamiques", () => {
     expect(read("src/bot/services/animeSources.ts")).toContain("await ensureSamaOrigin()");
-    expect(read("src/bot/services/animeSources.ts")).toContain("${samaBase}/template-php/defaut/fetch.php");
+    expect(read("src/bot/services/animeSources.ts")).toContain("${samaBase}/catalogue/"); // 9.36 : page catalogue réelle
     expect(read("src/bot/commands/novabox.ts")).toContain("`${samaOrigin()}/`");
     expect(read("src/bot/services/hlsDownloader.ts")).toContain("`${samaOrigin()}/`");
     expect(read("src/bot/services/animeStreamExtractor.ts")).toContain("await ensureSamaOrigin()");

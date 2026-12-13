@@ -132,12 +132,12 @@ describe("9.24 — withNetworkRetry (sleep injectable, DI)", () => {
 });
 
 describe("9.24 — câblage (leçon 8.49b : vert localement ≠ câblé en prod)", () => {
-  it("searchAnimeSama passe le POST fetch.php par withNetworkRetry", async () => {
+  it("searchAnimeSama passe la lecture du catalogue par withNetworkRetry (9.36)", async () => {
     const fs = await import("fs");
     const src = fs.readFileSync("src/bot/services/animeSources.ts", "utf8");
     expect(src).toContain('const res = await withNetworkRetry(');
     // le label identifie la recherche dans les logs (terrain) — terme
     // interne, pas de nom de source (8.42 : littéral hors console.* interdit)
-    expect(src).toContain('label: "recherche fetch.php"');
+    expect(src).toContain('label: "lecture catalogue"');
   });
 });

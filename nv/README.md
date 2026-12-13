@@ -170,6 +170,22 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
 - explication des « 0 résultat » de recherche d'avant-9.34 : elles
   tapaient le `.to` coquille (fetch.php mort) → 0 résultat pour tout.
 
+### 9.36 — Recherche réparée : la page /catalogue/ réelle (fetch.php mort)
+
+- Terrain 13/12 (owner) : « sa dit que sa existe pas alors que sur
+  anime-sama.tv je les vois » — l'endpoint historique de recherche
+  (`template-php/defaut/fetch.php`) est **mort** sur le domaine principal
+  (HTTP 500 vérifié) → 0 résultat pour TOUT ;
+- la recherche lit désormais la **page `/catalogue/`** du site (toutes les
+  fiches : titre, type Anime/Film/Scans/Webtoon, langues par drapeaux,
+  vignettes) et filtre **localement** : tous les mots requis, accents et
+  ponctuation neutralisés, pertinence préfixe > mot > inclusion, cap 20 ;
+- catalogue en mémoire (TTL 6 h, single-flight) : la 1re recherche paie la
+  lecture, les suivantes sont instantanées ;
+- échec honnête préservé (contrat 8.69) : source muette ou structure
+  changée → « indisponible », jamais un « aucun résultat » déguisé ;
+  publicité et sites frauduleux rejetés (hôtes officiels uniquement).
+
 ### 9.32 — Favoris, historique, profil, Download Manager 2.0
 
 - **⭐ Favoris** : bouton sur chaque fiche (indépendant des suivis), liste

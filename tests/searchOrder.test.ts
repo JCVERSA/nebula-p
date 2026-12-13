@@ -3,8 +3,10 @@ import fs from "fs";
 
 /**
  * 8.69 (refonte sources choisies) — search routing. ONE catalog per query,
- * chosen by the user: `as` (default, fetch.php) or `va` (WP search). There
+ * chosen by the user: `as` (default) or `va` (WP search). There
  * is NO fallback and nakanime is dormant: an empty result is the answer.
+ * 9.36 : la recherche `as` lit la page /catalogue/ réelle (l'endpoint
+ * fetch.php est mort sur le domaine principal — HTTP 500 vérifié).
  */
 
 vi.mock("../src/bot/services/nakanimeClient.js", async (importOriginal) => {
@@ -17,10 +19,21 @@ vi.mock("../src/bot/services/voiranimeClient.js", async (importOriginal) => {
   return { ...orig, voiranimeSearch: vi.fn() };
 });
 
-const SAMA_HTML = `
-  <a class="asn-search-result" href="https://anime-sama.to/catalogue/vinland-saga/">
-    <div class="asn-search-result-title">Vinland Saga</div>
-    <div class="asn-search-result-subtitle">VOSTFR/VF</div>
+// 9.36 : structure RÉELLE de la page /catalogue/ (cartes : vignette,
+// type, drapeaux de langues, titre).
+const SAMA_CATALOG_HTML = `
+  <a href="https://anime-sama.tv/catalogue/vinland-saga/">
+    <img src="https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/contenu/thumb/vinland-saga.webp">
+    <span>Anime</span>
+    <img src="https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/autres/flag_jp.png">
+    <img src="https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/autres/flag_fr.png">
+    <p>Vinland Saga</p>
+  </a>
+  <a href="https://anime-sama.tv/catalogue/tougen-anki/">
+    <img src="https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/contenu/thumb/tougen-anki.webp">
+    <span>Anime</span>
+    <img src="https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/autres/flag_jp.png">
+    <p>Tougen Anki</p>
   </a>`;
 
 let axiosPostMock: ReturnType<typeof vi.fn>;
@@ -49,8 +62,8 @@ async function loadFn<T>(path: string, name: string): Promise<T> {
 }
 
 describe("searchAnime source routing (8.69)", () => {
-  it("the `as` flag searches the as catalog and touches nothing else", async () => {
-    axiosPostMock.mockResolvedValue({ data: SAMA_HTML });
+  it("the `as` flag searches the as catalog (page /catalogue/) and touches nothing else", async () => {
+    axiosGetMock.mockResolvedValue({ status: 200, data: SAMA_CATALOG_HTML });
     const nakanimeSearch0 = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/nakanimeClient.js", "nakanimeSearch");
     const voiranimeSearch0 = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
     nakanimeSearch0.mockClear();
@@ -61,15 +74,19 @@ describe("searchAnime source routing (8.69)", () => {
 
     expect(results).toHaveLength(1);
     expect(results[0].title).toBe("Vinland Saga");
-    expect(results[0].url).toContain("anime-sama.to");
-    expect(axiosPostMock).toHaveBeenCalledTimes(1);
+    expect(results[0].url).toContain("anime-sama.tv/catalogue/vinland-saga/");
+    expect(results[0].subtitle).toContain("VOSTFR"); // langues réelles de la carte
+    // Le mock get sert AUSSI à la résolution du domaine (lanceur + sonde) :
+    // on épingle l'appel catalogue, pas le décompte exact.
+    expect(axiosGetMock.mock.calls.some((c: unknown[]) => String(c[0]).includes("/catalogue/"))).toBe(true);
+    expect(axiosPostMock).not.toHaveBeenCalled(); // fetch.php mort : jamais rappelé
     const nakanimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/nakanimeClient.js", "nakanimeSearch");
     const voiranimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
     expect(nakanimeSearch).not.toHaveBeenCalled();
     expect(voiranimeSearch).not.toHaveBeenCalled();
   });
 
-  it("`va` searches the va catalog (VF-first) and never touches fetch.php", async () => {
+  it("`va` searches the va catalog (VF-first) and never touches the as catalog", async () => {
     const voiranimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
     // DLE (12/2026) : les resultats portent leur langue SONDEE (twins).
     voiranimeSearch.mockResolvedValue([
@@ -84,6 +101,7 @@ describe("searchAnime source routing (8.69)", () => {
     expect(results[0].language).toBe("VF"); // VF-first ordering
     expect(results[0].url).toContain("solo-leveling");
     expect(results[1].language).toBe("VOSTFR");
+    expect(axiosGetMock).not.toHaveBeenCalled(); // page as jamais touchée
     expect(axiosPostMock).not.toHaveBeenCalled();
   });
 
@@ -122,23 +140,22 @@ describe("searchAnime source routing (8.69)", () => {
     nakanimeSearch0.mockClear();
     const voiranimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
     voiranimeSearch.mockClear();
-    axiosPostMock.mockResolvedValue({ data: "<html>no results</html>" });
+    axiosGetMock.mockResolvedValue({ status: 200, data: SAMA_CATALOG_HTML });
     const { searchAnime } = await loadNovabox();
 
-    const results = await searchAnime("vinland");
+    const results = await searchAnime("zzz");
 
     expect(results).toEqual([]); // réponse vide = la réponse (pas de bascule va)
-    // C'est bien as (fetch.php) qui a cherché — via le retry à variantes
-    // (9.18kkk : « vinland » → variantes, toutes vides ici).
-    expect(axiosPostMock.mock.calls.length).toBeGreaterThan(0);
-    expect(axiosPostMock.mock.calls.every((c: unknown[]) => String(c[0]).includes("fetch.php"))).toBe(true);
+    // C'est bien as (page /catalogue/) qui a cherché — l'absence de match
+    // reste locale (catalogue indexé, « zzz » n'y figure pas).
+    expect(axiosGetMock.mock.calls.some((c: unknown[]) => String(c[0]).includes("/catalogue/"))).toBe(true);
     expect(voiranimeSearch).not.toHaveBeenCalled(); // va jamais touché
     const nakanimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/nakanimeClient.js", "nakanimeSearch");
     expect(nakanimeSearch).not.toHaveBeenCalled();
   });
 
   it("no fallback: an EMPTY result is the answer (explicit as, no second catalog tried)", async () => {
-    axiosPostMock.mockResolvedValue({ data: "<html>no results</html>" });
+    axiosGetMock.mockResolvedValue({ status: 200, data: SAMA_CATALOG_HTML });
     const nakanimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/nakanimeClient.js", "nakanimeSearch");
     const voiranimeSearch = await loadFn<ReturnType<typeof vi.fn>>("../src/bot/services/voiranimeClient.js", "voiranimeSearch");
     nakanimeSearch.mockClear();
@@ -148,13 +165,21 @@ describe("searchAnime source routing (8.69)", () => {
     const results = await searchAnime("zzz", "as");
 
     expect(results).toEqual([]);
-    expect(axiosPostMock).toHaveBeenCalledTimes(1);
+    expect(axiosGetMock).toHaveBeenCalled();
     expect(nakanimeSearch).not.toHaveBeenCalled();
     expect(voiranimeSearch).not.toHaveBeenCalled();
   });
 
+  it("catalogue illisible (200, 0 fiche) → échec honnête, jamais de [] déguisé (9.36)", async () => {
+    axiosGetMock.mockResolvedValue({ status: 200, data: "<html>cassé</html>" });
+    const { searchAnime } = await loadNovabox();
+    // Structure changée sans fiches : l'utilisateur voit « indisponible »,
+    // pas « aucun résultat » (les deux ne veulent PAS dire la même chose).
+    await expect(searchAnime("vinland", "as")).rejects.toThrow();
+  });
+
   it("rejects when the chosen catalog fails (network/403) — no silent rescue", async () => {
-    axiosPostMock.mockRejectedValue(Object.assign(new Error("cf 403"), { response: { status: 403 } }));
+    axiosGetMock.mockRejectedValue(Object.assign(new Error("cf 403"), { response: { status: 403 } }));
     const { searchAnime } = await loadNovabox();
 
     await expect(searchAnime("vinland", "as")).rejects.toThrow(); // as explicite

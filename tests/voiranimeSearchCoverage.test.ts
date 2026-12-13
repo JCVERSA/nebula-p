@@ -306,23 +306,31 @@ describe("9.18rrr — la VOSTFR vient du catalogue par défaut (voir-anime)", ()
   });
 
   it("resolveVostfrRequest (owner : bascule AUTO) : aucune VOSTFR → l'autre catalogue est cherché et adopté", async () => {
-    axiosPostMock.mockResolvedValue({
-      data: `<a class="asn-search-result" href="https://anime-sama.to/catalogue/tokyo-ghoul/">
-        <div class="asn-search-result-title">Tokyo Ghoul</div>
-        <div class="asn-search-result-subtitle">VOSTFR/VF</div></a>`
+    // 9.36 : le catalogue as se lit sur la page /catalogue/ (GET).
+    axiosGetMock.mockResolvedValue({
+      status: 200,
+      data: `<a href="https://anime-sama.tv/catalogue/tokyo-ghoul/">
+        <img src="https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/contenu/thumb/tokyo-ghoul.webp">
+        <span>Anime</span>
+        <img src="https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/autres/flag_jp.png">
+        <p>Tokyo Ghoul</p></a>`
     });
     const { resolveVostfrRequest } = await import("../src/bot/commands/novabox.js");
     const va = [{ title: "Tokyo Ghoul", url: "u1", slug: "tokyo-ghoul-vf", isVf: true, language: "VF" }] as never[];
     const r: any = await resolveVostfrRequest("tokyo ghoul", va);
     expect(r.kind).toBe("switched");
-    expect(r.results[0].url).toContain("anime-sama.to");
-    expect(axiosPostMock).toHaveBeenCalledTimes(1);
+    expect(r.results[0].url).toContain("anime-sama.tv/catalogue/tokyo-ghoul/");
+    expect(axiosPostMock).not.toHaveBeenCalled(); // fetch.php mort (9.36)
   });
 
   it("resolveVostfrRequest : VOSTFR absente des DEUX catalogues → message honnête (+ note VF)", async () => {
-    axiosPostMock.mockResolvedValue({ data: "<html>no results</html>" });
+    axiosGetMock.mockResolvedValue({
+      status: 200,
+      data: `<a href="https://anime-sama.tv/catalogue/tokyo-ghoul/"><span>Anime</span><p>Tokyo Ghoul</p></a>`
+    });
     const { resolveVostfrRequest } = await import("../src/bot/commands/novabox.js");
     const va = [{ title: "X", url: "u1", slug: "x-vf", isVf: true, language: "VF" }] as never[];
+    // « x » ne matche aucune fiche du catalogue as → résultat VIDE (pas d'erreur).
     const r: any = await resolveVostfrRequest("x", va);
     expect(r.kind).toBe("missing");
     expect(r.message).toContain("Aucune VOSTFR trouvée");
@@ -331,7 +339,7 @@ describe("9.18rrr — la VOSTFR vient du catalogue par défaut (voir-anime)", ()
   });
 
   it("resolveVostfrRequest : l'autre catalogue injoignable → message dédié, pas d'échec brut", async () => {
-    axiosPostMock.mockRejectedValue(new Error("network down"));
+    axiosGetMock.mockRejectedValue(new Error("network down"));
     const { resolveVostfrRequest, vostfrAutoMissingMessage } = await import("../src/bot/commands/novabox.js");
     const va = [] as never[];
     const r: any = await resolveVostfrRequest("x", va);
