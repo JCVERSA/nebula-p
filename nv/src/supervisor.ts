@@ -1,0 +1,521 @@
+import http from "http";
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
+import { spawn, ChildProcess } from "child_process";
+import readline from "readline";
+import { ensureNvDirs, nvDashboardDir, nvDataDir, nvEnvFile, nvHome } from "./paths.js";
+import { NV_ENV_KEYS, maskNvEnvForDashboard, readNvEnv, readNvEnvFile, writeNvEnvFile } from "./env.js";
+
+/**
+ * nv — SUPERVISEUR (process parent, port public NV_PORT).
+ *
+ * Dashboard 2 onglets (Téléchargements / Système) + supervision du bot enfant :
+ *   - auth par jeton (NV_TOKEN) : session cookie, secrets jamais renvoyés ;
+ *   - start/stop/restart réels du bot enfant + relance auto en cas de crash
+ *     (backoff exponentiel 5 s → 60 s) ;
+ *   - éditeur nv/.env (liste blanche, atomique, 0600, redémarrage auto) ;
+ *   - action UPDATE : git fetch/reset + build (esbuild, rapide — zéro
+ *     installation : les dépendances sont celles déjà présentes du déploiement)
+ *     puis relance — bot enfant arrêté pendant l'opération (protocole anti-OOM) ;
+ *   - logs en direct (ring buffer) + métriques + état de la file du bot ;
+ *   - PROXY public des liens médias (/d/<token>) vers le HTTP interne du bot.
+ *
+ * Le kill-switch « bot privé » : le bouton Stop du dashboard coupe TOUT le bot
+ * (l'enfant ignore aussi les non-owner de toute façon).
+ */
+
+const env = readNvEnv();
+const log = (message: string) => console.log(`[nv:sup] ${message}`);
+
+if (!env.panelToken) {
+  console.error(`[nv:sup] NV_TOKEN manquant — règle-le dans ${nvEnvFile()} (jeton du dashboard).`);
+  process.exit(1);
+}
+
+ensureNvDirs();
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Bot enfant : spawn, backoff, arrêts intentionnels
+// ─────────────────────────────────────────────────────────────────────────────
+
+const BOT_BIN = path.join(process.cwd(), "dist", "nv-bot.cjs");
+
+interface ChildState {
+  child: ChildProcess | null;
+  state: "stopped" | "starting" | "running" | "backoff";
+  startedAt: number;
+  restarts: number;
+  intentionalStop: boolean;
+  restartTimer: NodeJS.Timeout | null;
+  backoffMs: number;
+}
+
+const bot: ChildState = {
+  child: null,
+  state: "stopped",
+  startedAt: 0,
+  restarts: 0,
+  intentionalStop: true,
+  restartTimer: null,
+  backoffMs: 0,
+};
+
+const LOG_RING: string[] = [];
+const LOG_LIMIT = 600;
+function pushLog(line: string): void {
+  LOG_RING.push(line);
+  if (LOG_RING.length > LOG_LIMIT) LOG_RING.splice(0, LOG_RING.length - LOG_LIMIT);
+}
+
+function computeBackoff(restarts: number): number {
+  return Math.min(5000 * Math.pow(2, Math.max(1, restarts) - 1), 60_000);
+}
+
+function spawnBot(): boolean {
+  if (!fs.existsSync(BOT_BIN)) {
+    log(`bot introuvable : ${BOT_BIN} — lance le build (nv update).`);
+    bot.state = "stopped";
+    return false;
+  }
+  bot.intentionalStop = false;
+  bot.state = "starting";
+  bot.startedAt = Date.now();
+  const child = spawn(process.execPath, ["--max-old-space-size=128", BOT_BIN], {
+    cwd: process.cwd(),
+    env: { ...process.env, NV_HOME: nvHome() },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  bot.child = child;
+  log(`bot lancé (PID ${child.pid})`);
+  pushLog(`[nv:sup] bot lancé (PID ${child.pid})`);
+  for (const stream of [child.stdout, child.stderr]) {
+    if (!stream) continue;
+    readline
+      .createInterface({ input: stream })
+      .on("line", (line) => {
+        pushLog(`[nv:bot] ${line}`);
+        console.log(`[nv:bot] ${line}`);
+      })
+      .on("error", () => {});
+  }
+  child.on("error", (err) => {
+    log(`échec du lancement : ${err.message}`);
+    bot.state = "stopped";
+    bot.child = null;
+  });
+  child.on("exit", (code, signal) => {
+    bot.child = null;
+    if (bot.intentionalStop) {
+      bot.state = "stopped";
+      log(`bot arrêté (${signal || `code ${code}`})`);
+      pushLog(`[nv:sup] bot arrêté (${signal || `code ${code}`})`);
+      return;
+    }
+    bot.restarts += 1;
+    bot.backoffMs = computeBackoff(bot.restarts);
+    bot.state = "backoff";
+    log(`bot mort (${signal || `code ${code}`}) — relance dans ${Math.round(bot.backoffMs / 1000)} s`);
+    pushLog(`[nv:sup] bot mort — relance dans ${Math.round(bot.backoffMs / 1000)} s`);
+    bot.restartTimer = setTimeout(() => {
+      bot.restartTimer = null;
+      if (!bot.intentionalStop) spawnBot();
+    }, bot.backoffMs);
+    bot.restartTimer.unref?.();
+  });
+  return true;
+}
+
+function stopBot(): Promise<void> {
+  return new Promise((resolve) => {
+    if (bot.restartTimer) {
+      clearTimeout(bot.restartTimer);
+      bot.restartTimer = null;
+    }
+    const child = bot.child;
+    bot.intentionalStop = true;
+    bot.state = "stopped";
+    if (!child || child.exitCode !== null) {
+      resolve();
+      return;
+    }
+    child.once("exit", () => resolve());
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      resolve();
+    }
+    setTimeout(() => {
+      if (child.exitCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }
+    }, 5000).unref();
+  });
+}
+
+async function startBot(): Promise<{ ok: boolean; error?: string }> {
+  if (process.env.NV_NO_BOT === "1") return { ok: true }; // tests : HTTP seul
+  if (bot.child && bot.child.exitCode === null) return { ok: true };
+  return spawnBot() ? { ok: true } : { ok: false, error: `bot introuvable (${BOT_BIN})` };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sessions dashboard (jeton → cookie) + plafond de tentatives de login
+// (8/min par peer — même standard que Nebula, anti force brute).
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SESSION_TTL_MS = 24 * 60 * 60_000;
+const LOGIN_WINDOW_MS = 60_000;
+const LOGIN_MAX = 8;
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function loginThrottled(peer: string): boolean {
+  const now = Date.now();
+  const entry = loginAttempts.get(peer);
+  if (!entry || entry.resetAt < now) {
+    loginAttempts.set(peer, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > LOGIN_MAX;
+}
+const sessions = new Map<string, number>();
+
+function createSession(): string {
+  const id = crypto.randomBytes(24).toString("hex");
+  sessions.set(id, Date.now() + SESSION_TTL_MS);
+  return id;
+}
+
+function sessionFromRequest(req: http.IncomingMessage): string | null {
+  const cookie = String(req.headers.cookie || "");
+  const match = /(?:^|;\s*)nv_session=([0-9a-f]{48})/.exec(cookie);
+  if (!match) return null;
+  const expiry = sessions.get(match[1]);
+  if (!expiry || expiry < Date.now()) {
+    sessions.delete(match[1]);
+    return null;
+  }
+  sessions.set(match[1], Date.now() + SESSION_TTL_MS);
+  return match[1];
+}
+
+function bodyReader(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => {
+      chunks.push(c as Buffer);
+      if (chunks.reduce((sum, c) => sum + c.length, 0) > 100_000) req.destroy();
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
+    req.on("error", () => resolve(""));
+  });
+}
+
+function json(res: http.ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(body);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Proxy vers le HTTP interne du bot (liens médias + état de la file)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function proxyToBot(req: http.IncomingMessage, res: http.ServerResponse): void {
+  if (!bot.child || bot.child.exitCode !== null) {
+    json(res, 503, { error: "Le bot nv est arrêté." });
+    return;
+  }
+  const upstream = http.request(
+    {
+      host: "127.0.0.1",
+      port: env.mediaPort,
+      method: req.method,
+      path: req.url,
+      headers: { accept: req.headers.accept || "", range: req.headers.range || "" },
+    },
+    (up) => {
+      res.writeHead(up.statusCode || 502, up.headers);
+      up.pipe(res);
+    },
+  );
+  upstream.on("error", () => json(res, 503, { error: "Le bot nv est injoignable." }));
+  req.pipe(upstream);
+}
+
+/** Résumé vivant du bot (santé enfant + file). Best effort. */
+async function botLiveStatus(): Promise<{ health: any | null; downloads: any | null }> {
+  if (!bot.child || bot.child.exitCode !== null) return { health: null, downloads: null };
+  const fetchOne = (p: string) =>
+    new Promise<any | null>((resolve) => {
+      const req = http.get({ host: "127.0.0.1", port: env.mediaPort, path: p, timeout: 2000 }, (res) => {
+        let raw = "";
+        res.on("data", (c) => (raw += c));
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(raw));
+          } catch {
+            resolve(null);
+          }
+        });
+      });
+      req.on("error", () => resolve(null));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(null);
+      });
+    });
+  const health = await fetchOne("/api/health");
+  const downloads = await fetchOne("/api/downloads");
+  return { health, downloads };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Action UPDATE (git + build + relance — bot arrêté pendant l'opération)
+// ─────────────────────────────────────────────────────────────────────────────
+
+let updating = false;
+async function runUpdate(): Promise<{ ok: boolean; error?: string }> {
+  if (updating) return { ok: false, error: "Une mise à jour est déjà en cours." };
+  updating = true;
+  pushLog("[nv:sup] UPDATE : arrêt du bot…");
+  await stopBot();
+  pushLog("[nv:sup] UPDATE : git fetch/reset + build (30-60 s)…");
+  const ok = await new Promise<boolean>((resolve) => {
+    const child = spawn(
+      "/bin/sh",
+      ["-c", 'git fetch origin main && git reset --hard FETCH_HEAD && npm run build'],
+      { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] },
+    );
+    for (const stream of [child.stdout, child.stderr]) {
+      if (!stream) continue;
+      readline
+        .createInterface({ input: stream })
+        .on("line", (line) => {
+          pushLog(`[nv:upd] ${line}`);
+          console.log(`[nv:upd] ${line}`);
+        })
+        .on("error", () => {});
+    }
+    child.on("error", () => resolve(false));
+    child.on("exit", (code) => resolve(code === 0));
+  });
+  if (!ok) {
+    pushLog("[nv:sup] UPDATE ÉCHOUÉE — relance du bot sur le code actuel.");
+    updating = false;
+    await startBot();
+    return { ok: false, error: "git/build a échoué — voir les logs." };
+  }
+  pushLog("[nv:sup] UPDATE réussie — relance du bot…");
+  updating = false;
+  await startBot();
+  return { ok: true };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Serveur HTTP public
+// ─────────────────────────────────────────────────────────────────────────────
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || "/", "http://local");
+  const pathname = url.pathname;
+
+  // Liens médias publics (clicables sans session, comme Nebula).
+  if (/^\/(?:d|api\/media\/download)\//.test(pathname)) {
+    proxyToBot(req, res);
+    return;
+  }
+
+  if (pathname === "/api/health") {
+    json(res, 200, {
+      status: "ok",
+      app: "nv",
+      mode: "supervisor",
+      botState: updating ? "updating" : bot.state,
+      pid: process.pid,
+      uptimeSeconds: Math.floor(process.uptime()),
+    });
+    return;
+  }
+
+  // Auth
+  if (pathname === "/api/auth/login" && req.method === "POST") {
+    if (loginThrottled(String(req.socket.remoteAddress || "?"))) {
+      json(res, 429, { error: "Trop de tentatives — réessaie dans une minute." });
+      return;
+    }
+    const body = await bodyReader(req);
+    try {
+      const payload = JSON.parse(body || "{}");
+      if (String(payload?.token || "") !== env.panelToken) {
+        json(res, 401, { error: "Jeton invalide." });
+        return;
+      }
+      const session = createSession();
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "set-cookie": `nv_session=${session}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}`,
+      });
+      res.end(JSON.stringify({ ok: true }));
+    } catch {
+      json(res, 400, { error: "Requête invalide." });
+    }
+    return;
+  }
+
+  // Dashboard (page unique) — PUBLIC : le formulaire de login vit DANS la
+  // page (le jeton n'y transite qu'au POST). Seules les routes /api/* sont
+  // protégées (sinon : page 401 avant même de pouvoir se connecter).
+  if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+    const file = path.join(nvDashboardDir(), "index.html");
+    try {
+      const html = fs.readFileSync(file, "utf-8");
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(html);
+    } catch {
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end("dashboard introuvable");
+    }
+    return;
+  }
+
+  if (!sessionFromRequest(req)) {
+    json(res, 401, { error: "Authentification requise." });
+    return;
+  }
+
+  // État (bot + file + liens)
+  if (pathname === "/api/status" && req.method === "GET") {
+    const live = await botLiveStatus();
+    json(res, 200, {
+      bot: {
+        state: updating ? "updating" : bot.state,
+        pid: bot.child?.pid ?? null,
+        uptimeSeconds: bot.state === "running" || bot.state === "starting" ? Math.floor((Date.now() - bot.startedAt) / 1000) : 0,
+        restarts: bot.restarts,
+        configured: { ownerId: env.ownerId ? "✓" : "✗", telegram: env.telegramToken ? "✓" : "✗", publicUrl: env.publicUrl || null },
+      },
+      health: live.health,
+      downloads: live.downloads,
+    });
+    return;
+  }
+
+  if (pathname === "/api/downloads" && req.method === "GET") {
+    proxyToBot(req, res);
+    return;
+  }
+
+  if (pathname === "/api/bot/start" && req.method === "POST") {
+    const result = await startBot();
+    json(res, result.ok ? 200 : 400, result.ok ? { ok: true, message: "Bot lancé." } : result);
+    return;
+  }
+  if (pathname === "/api/bot/stop" && req.method === "POST") {
+    await stopBot();
+    json(res, 200, { ok: true, message: "Bot arrêté." });
+    return;
+  }
+  if (pathname === "/api/bot/restart" && req.method === "POST") {
+    await stopBot();
+    const result = await startBot();
+    json(res, result.ok ? 200 : 400, result.ok ? { ok: true, message: "Bot redémarré." } : result);
+    return;
+  }
+  if (pathname === "/api/system/update" && req.method === "POST") {
+    const result = await runUpdate();
+    json(res, result.ok ? 200 : 400, result);
+    return;
+  }
+
+  if (pathname === "/api/logs" && req.method === "GET") {
+    json(res, 200, { lines: LOG_RING.slice(-Math.max(1, Math.min(300, Number(url.searchParams.get("tail") || 120)))) });
+    return;
+  }
+
+  if (pathname === "/api/metrics" && req.method === "GET") {
+    const mem = process.memoryUsage();
+    json(res, 200, {
+      supervisor: {
+        rssMB: Math.round(mem.rss / 1048576),
+        heapMB: Math.round(mem.heapUsed / 1048576),
+        pid: process.pid,
+      },
+      host: {
+        totalMB: Math.round((require("os") as any).totalmem() / 1048576),
+        freeMB: Math.round((require("os") as any).freemem() / 1048576),
+        loadavg1: (require("os") as any).loadavg()[0],
+      },
+      botRestarts: bot.restarts,
+    });
+    return;
+  }
+
+  // Éditeur d'env (liste blanche, secrets masqués, écriture seule)
+  if (pathname === "/api/env" && req.method === "GET") {
+    json(res, 200, { env: maskNvEnvForDashboard(readNvEnvFile()) });
+    return;
+  }
+  if (pathname === "/api/env" && req.method === "POST") {
+    const body = await bodyReader(req);
+    try {
+      const payload = JSON.parse(body || "{}");
+      const current = readNvEnvFile();
+      const next: Record<string, string> = { ...current };
+      let applied = 0;
+      let skippedEmptySecret = 0;
+      for (const key of NV_ENV_KEYS) {
+        if (!(key in payload)) continue;
+        const value = String(payload[key] ?? "");
+        // Secret vide = inchangé (on ne peut pas relire un secret masqué).
+        if ((key === "NV_TELEGRAM_TOKEN" || key === "NV_TOKEN") && !value.trim()) {
+          skippedEmptySecret++;
+          continue;
+        }
+        next[key] = value.trim();
+        applied++;
+      }
+      if (applied === 0) {
+        if (skippedEmptySecret > 0) {
+          // No-op honnête : uniquement des secrets laissés vides (= inchangés).
+          json(res, 200, { ok: true, message: "Aucun changement (secret vide = inchangé)." });
+          return;
+        }
+        json(res, 400, { error: "Aucune clé valide fournie." });
+        return;
+      }
+      writeNvEnvFile(next);
+      pushLog(`[nv:sup] env mis à jour (${applied} clé(s)) — redémarrage du bot…`);
+      await stopBot();
+      Object.assign(env, readNvEnv());
+      await startBot();
+      json(res, 200, { ok: true, message: "Environnement enregistré — bot redémarré." });
+    } catch (e: any) {
+      json(res, 400, { error: `Requête invalide : ${e?.message || e}` });
+    }
+    return;
+  }
+
+  json(res, 404, { error: "not found" });
+});
+
+server.listen(env.port, "0.0.0.0", () => {
+  log(`dashboard nv prêt sur http://0.0.0.0:${env.port} (données : ${nvDataDir()})`);
+  // NV_NO_BOT=1 (tests) : serveur HTTP seul, sans enfant.
+  if (process.env.NV_NO_BOT !== "1") void startBot();
+});
+
+let stopping = false;
+const shutdown = async () => {
+  if (stopping) return;
+  stopping = true;
+  log("arrêt — stoppe le bot enfant…");
+  await stopBot();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 8000).unref();
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

@@ -1,0 +1,123 @@
+import fs from "fs";
+import { nvEnvFile } from "./paths.js";
+
+/**
+ * nv — env : fichier nv/.env (0600), parser minimal volontairement
+ * (même grammaire que botEnvOverrides de Nebula : clé=valeur, # commentaires,
+ * guillemets optionnels). Les secrets ne sont JAMAIS renvoyés en clair par
+ * l'API du dashboard (masqués, écriture seule).
+ */
+
+export interface NvEnv {
+  /** Jeton du bot Telegram (@BotFather). Secret. */
+  telegramToken: string;
+  /** Id numérique Telegram de l'unique utilisateur servi (bot privé). */
+  ownerId: string;
+  /** Jeton d'authentification du dashboard nv. Secret. */
+  panelToken: string;
+  /** Port HTTP public du superviseur (dashboard + liens). */
+  port: number;
+  /** Port HTTP interne du bot enfant (liens médias). */
+  mediaPort: number;
+  /** Base publique des liens (ex. https://nv.example.com) — vide = liens désactivés. */
+  publicUrl: string;
+  /** Qualité par défaut proposée en premier. */
+  defaultQuality: string;
+  /** Kill-switch sources (propagé aux services NOVABOX portés). */
+  samaDisabled: boolean;
+  voiranimeDisabled: boolean;
+  /** Proxy sortant optionnel (Anime 403 datacenter). */
+  animeProxy: string;
+}
+
+/** Clés acceptées par l'éditeur d'env du dashboard (liste blanche stricte). */
+export const NV_ENV_KEYS = [
+  "NV_TELEGRAM_TOKEN",
+  "NV_OWNER_ID",
+  "NV_TOKEN",
+  "NV_PORT",
+  "NV_MEDIA_PORT",
+  "NV_PUBLIC_URL",
+  "NV_DEFAULT_QUALITY",
+  "NV_SAMA_DISABLED",
+  "NV_VOIRANIME_DISABLED",
+  "NEBULA_ANIME_PROXY",
+] as const;
+
+export type NvEnvKey = (typeof NV_ENV_KEYS)[number];
+
+const SECRET_KEYS: ReadonlySet<string> = new Set(["NV_TELEGRAM_TOKEN", "NV_TOKEN"]);
+
+export function parseNvEnvRaw(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
+    if (!match) continue;
+    let value = match[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+    out[match[1]] = value;
+  }
+  return out;
+}
+
+export function readNvEnvFile(): Record<string, string> {
+  try {
+    return parseNvEnvRaw(fs.readFileSync(nvEnvFile(), "utf-8"));
+  } catch {
+    return {};
+  }
+}
+
+export function readNvEnv(): NvEnv {
+  const raw = readNvEnvFile();
+  return {
+    telegramToken: raw.NV_TELEGRAM_TOKEN || "",
+    ownerId: raw.NV_OWNER_ID || "",
+    panelToken: raw.NV_TOKEN || "",
+    port: Number(raw.NV_PORT || 3002) || 3002,
+    mediaPort: Number(raw.NV_MEDIA_PORT || 3003) || 3003,
+    publicUrl: (raw.NV_PUBLIC_URL || "").replace(/\/+$/, ""),
+    defaultQuality: raw.NV_DEFAULT_QUALITY || "480P",
+    samaDisabled: raw.NV_SAMA_DISABLED === "1",
+    voiranimeDisabled: raw.NV_VOIRANIME_DISABLED === "1",
+    animeProxy: raw.NEBULA_ANIME_PROXY || "",
+  };
+}
+
+/** Écrit nv/.env depuis une table complète (atomique, 0600). */
+export function writeNvEnvFile(values: Record<string, string>): void {
+  const lines: string[] = ["# nv — configuration locale (jamais commitée)"];
+  for (const key of NV_ENV_KEYS) {
+    if (!(key in values)) continue;
+    const value = values[key];
+    lines.push(`${key}=${value}`);
+  }
+  const fsmod = fs;
+  const file = nvEnvFile();
+  const tmp = `${file}.tmp-${process.pid}`;
+  fsmod.writeFileSync(tmp, `${lines.join("\n")}\n`, { encoding: "utf-8", mode: 0o600 });
+  fsmod.renameSync(tmp, file);
+  try {
+    fsmod.chmodSync(file, 0o600);
+  } catch {}
+}
+
+/** Vue dashboard : secrets masqués (écriture seule, jamais renvoyés). */
+export function maskNvEnvForDashboard(env: Record<string, string>): Record<string, { value: string; secret: boolean }> {
+  const out: Record<string, { value: string; secret: boolean }> = {};
+  for (const key of NV_ENV_KEYS) {
+    const value = env[key] ?? "";
+    out[key] = {
+      value: SECRET_KEYS.has(key) ? (value ? "••••••••" : "") : value,
+      secret: SECRET_KEYS.has(key),
+    };
+  }
+  return out;
+}

@@ -28,3 +28,7 @@ bots/*/data/
 
 # Binaire yt-dlp autonome géré par le bot (9.19b) — jamais dans le dépôt
 .yt-dlp-cache/
+
+# nv (bot Telegram séparé) — configuration et données locales, jamais commités
+nv/.env
+nv/data/

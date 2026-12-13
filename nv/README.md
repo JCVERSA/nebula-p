@@ -1,0 +1,70 @@
+# nv — bot Telegram privé de téléchargement d'anime
+
+Projet **séparé** (dossier dédié dans ce repo) : un bot Telegram qui ne fait
+QU'UNE chose — télécharger des animes — avec une interface **100 % boutons**
+(listes, grille d'épisodes, pagination, progression éditée en place).
+
+Il réutilise la **pipeline NOVABOX éprouvée de Nebula** (recherche anime-sama,
+sonde de langue VF, wiring, téléchargement HLS « Cat-Catch » parallèle,
+repli miroirs) en important uniquement les **services feuilles** — jamais le
+moteur WhatsApp. **Zéro dépendance supplémentaire** : axios/cheerio/ffmpeg
+sont déjà ceux du déploiement → aucun `npm install` sur le conteneur.
+
+## Structure
+
+```
+nv/
+├── src/
+│   ├── supervisor.ts   # process parent : dashboard (port NV_PORT) + bot enfant
+│   ├── bot.ts          # bot enfant : Telegram (polling, boutons) + HTTP interne (liens)
+│   ├── tg.ts           # adaptateur Bot API natif (fetch, zéro framework)
+│   ├── pipeline.ts     # colle au-dessus des services NOVABOX (portages exacts)
+│   ├── cb.ts           # codec callback_data + grille d'épisodes (≤ 64 octets)
+│   ├── links.ts        # liens temporaires TTL glissant 30 min (+ purge)
+│   ├── queue.ts        # file STRICTEMENT sérialisée (1 téléchargement à la fois)
+│   ├── env.ts / paths.ts / access.ts
+├── dashboard/index.html # dashboard vanilla 2 onglets (Téléchargements / Système)
+└── nv.sh               # CLI : start/stop/restart/status/logs/update
+```
+
+## Configuration — `nv/.env` (0600, jamais commité)
+
+```
+NV_TELEGRAM_TOKEN=123456:ABC...   # @BotFather → /newbot
+NV_OWNER_ID=123456789             # ton id : @userinfobot (bot PRIVÉ — seul toi es servi)
+NV_TOKEN=<jeton dashboard>        # login du dashboard (invente un secret)
+NV_PUBLIC_URL=https://<host>      # base publique des liens (vide = envoi direct < 50 Mo seul)
+NV_PORT=3002                      # port public du dashboard
+NV_MEDIA_PORT=3003                # port interne bot (127.0.0.1)
+```
+
+## Déploiement (conteneur où tourne déjà Nebula)
+
+```bash
+cd /root/p
+git fetch origin main && git reset --hard FETCH_HEAD
+npm run build                      # esbuild : dist/nv.cjs + dist/nv-bot.cjs (secondes)
+nv/nv.sh start                     # superviseur + bot
+nv/nv.sh status
+```
+
+Dashboard : `http://<host>:3002` → jeton `NV_TOKEN`.
+Onglet **Système** : env, start/stop/restart, **update** (git + build, ~30 s,
+bot arrêté pendant l'opération), logs, métriques.
+Onglet **Téléchargements** : file en direct + liens actifs.
+
+## Utilisation (Telegram)
+
+Écris simplement le nom d'un anime — pas de commande. Puis :
+boutons anime → langue (VF/VOSTFR) → saison → grille d'épisodes → qualité →
+lien (30 min) ou envoi direct si < 50 Mo. `/ping` pour tester.
+
+## Sûreté
+
+- **Privé par conception** : tout utilisateur ≠ `NV_OWNER_ID` est ignoré en
+  silence ;
+- secrets jamais renvoyés par l'API (masqués, écriture seule) ;
+- liens : jetons 48 hex, TTL glissant, purge disque ;
+- file sérialisée : un seul téléchargement à la fois (RAM partagée avec
+  Nebula) ;
+- crash du bot → relance auto (backoff 5 s → 60 s), le dashboard reste debout.

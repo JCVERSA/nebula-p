@@ -1,0 +1,148 @@
+/**
+ * nv — adaptateur Telegram Bot API, NATIF (fetch Node 20, zéro dépendance) :
+ * long polling getUpdates, sendMessage/editMessageText (claviers inline),
+ * answerCallbackQuery, sendDocument (multipart). Aucun framework — c'est la
+ * partie « légère » demandée : ~150 lignes, aucune installation.
+ */
+
+const API_BASE = "https://api.telegram.org";
+
+export interface TgButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+}
+
+export interface TgMessage {
+  message_id: number;
+  chat: { id: number };
+  text?: string;
+}
+
+export interface TgCallbackQuery {
+  id: string;
+  data?: string;
+  message?: TgMessage;
+  from?: { id: number; first_name?: string; username?: string };
+}
+
+export interface TgUpdate {
+  update_id: number;
+  message?: TgMessage & { from?: { id: number; first_name?: string; username?: string } };
+  callback_query?: TgCallbackQuery;
+}
+
+export class TelegramError extends Error {
+  constructor(
+    message: string,
+    public readonly method: string,
+    public readonly httpStatus: number,
+  ) {
+    super(message);
+  }
+}
+
+export function inlineKeyboard(rows: TgButton[][]): { inline_keyboard: TgButton[][] } {
+  return { inline_keyboard: rows.filter((r) => r.length > 0) };
+}
+
+export class TelegramApi {
+  private offset = 0;
+
+  constructor(private readonly token: string) {}
+
+  private async call<T = any>(method: string, params: Record<string, unknown>, timeoutMs = 30_000): Promise<T> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${API_BASE}/bot${this.token}/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+        signal: controller.signal,
+      });
+      const data: any = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        throw new TelegramError(String(data?.description || `HTTP ${res.status}`), method, res.status);
+      }
+      return data.result as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async getMe(): Promise<{ id: number; username?: string; first_name?: string }> {
+    return this.call("getMe", {});
+  }
+
+  /** Long polling — rend null sur timeout/réseau (l'appelant retente). */
+  async pollUpdates(timeoutSec = 25): Promise<TgUpdate[]> {
+    try {
+      const result = await this.call<TgUpdate[]>(
+        "getUpdates",
+        { offset: this.offset, timeout: timeoutSec, allowed_updates: ["message", "callback_query"] },
+        (timeoutSec + 10) * 1000,
+      );
+      for (const update of result) this.offset = Math.max(this.offset, update.update_id + 1);
+      return result;
+    } catch {
+      return [];
+    }
+  }
+
+  stopPolling(): void {
+    // Le prochain cycle verra l'arrêt (SIGTERM du superviseur termine le process).
+  }
+
+  async sendMessage(chatId: number, text: string, keyboard?: { inline_keyboard: TgButton[][] }): Promise<TgMessage> {
+    return this.call("sendMessage", {
+      chat_id: chatId,
+      text,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      ...(keyboard ? { reply_markup: keyboard } : {}),
+    });
+  }
+
+  async editMessageText(chatId: number, messageId: number, text: string, keyboard?: { inline_keyboard: TgButton[][] }): Promise<boolean> {
+    try {
+      await this.call("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        ...(keyboard ? { reply_markup: keyboard } : {}),
+      });
+      return true;
+    } catch (e: any) {
+      const description = String(e?.message || "");
+      // « message is not modified » — édition trop rapprochée : ignorer.
+      if (description.includes("message is not modified")) return true;
+      return false;
+    }
+  }
+
+  async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {
+    try {
+      await this.call("answerCallbackQuery", { callback_query_id: callbackQueryId, ...(text ? { text } : {}) }, 10_000);
+    } catch {}
+  }
+
+  /** Envoi direct d'un fichier (limite Bot API : 50 Mo). */
+  async sendDocument(chatId: number, filePath: string, filename: string): Promise<boolean> {
+    const fs = await import("fs");
+    const buffer = fs.readFileSync(filePath);
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    const blob = new Blob([new Uint8Array(buffer)], { type: "video/mp4" });
+    form.append("document", blob, filename);
+    try {
+      const res = await fetch(`${API_BASE}/bot${this.token}/sendDocument`, { method: "POST", body: form });
+      const data: any = await res.json().catch(() => null);
+      return Boolean(res.ok && data?.ok);
+    } catch {
+      return false;
+    }
+  }
+}

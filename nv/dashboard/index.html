@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>nv — bot anime Telegram</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0b0c; color: #f4f4f5; margin: 0; padding: 24px; }
+    .wrap { max-width: 880px; margin: 0 auto; }
+    h1 { font-size: 20px; margin: 0 0 4px; display: flex; align-items: center; gap: 10px; }
+    h1 .logo { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(135deg, #22d3ee, #a78bfa); display: inline-flex; align-items: center; justify-content: center; font-weight: 800; color: #0b0b0c; font-size: 16px; }
+    .sub { color: #a1a1aa; font-size: 13px; margin-bottom: 18px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .tab { padding: 8px 16px; border-radius: 10px; border: 1px solid #26262a; background: #141416; color: #a1a1aa; font-weight: 600; font-size: 13px; cursor: pointer; }
+    .tab.active { border-color: #22d3ee55; background: #22d3ee14; color: #67e8f9; }
+    .card { background: #141416; border: 1px solid #26262a; border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+    .card h2 { font-size: 14px; margin: 0 0 10px; color: #e4e4e7; text-transform: uppercase; letter-spacing: .05em; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .chip { border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; border: 1px solid #26262a; background: #1b1b1e; color: #a1a1aa; }
+    .chip.ok { border-color: #34d39944; background: #34d39914; color: #6ee7b7; }
+    .chip.warn { border-color: #fbbf2444; background: #fbbf2414; color: #fcd34d; }
+    .chip.bad { border-color: #f8717144; background: #f8717114; color: #fca5a5; }
+    button { padding: 9px 16px; border-radius: 10px; border: 1px solid #26262a; background: #1b1b1e; color: #e4e4e7; font-weight: 600; font-size: 13px; cursor: pointer; }
+    button:hover { background: #232326; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.primary { border-color: #22d3ee55; background: #22d3ee1a; color: #67e8f9; }
+    button.danger { border-color: #f8717144; background: #f8717114; color: #fca5a5; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .stat { background: #1b1b1e; border: 1px solid #26262a; border-radius: 10px; padding: 10px 12px; }
+    .stat .v { font-size: 20px; font-weight: 700; }
+    .stat .l { font-size: 11px; color: #71717a; text-transform: uppercase; letter-spacing: .05em; }
+    label { display: block; font-size: 12px; color: #a1a1aa; margin: 10px 0 4px; font-weight: 600; }
+    input { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid #26262a; background: #0e0e10; color: #f4f4f5; font-size: 13px; font-family: ui-monospace, monospace; }
+    input:focus { outline: none; border-color: #22d3ee66; }
+    .hint { font-size: 11px; color: #71717a; margin-top: 4px; }
+    #logs { background: #0e0e10; border: 1px solid #26262a; border-radius: 10px; padding: 12px; font-family: ui-monospace, monospace; font-size: 12px; height: 320px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; color: #cbd5e1; }
+    .dl { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; border-bottom: 1px solid #1f1f23; font-size: 13px; }
+    .dl:last-child { border-bottom: none; }
+    .dl .name { font-family: ui-monospace, monospace; font-size: 12px; color: #e4e4e7; word-break: break-all; }
+    .bar { height: 6px; border-radius: 4px; background: #26262a; overflow: hidden; margin-top: 6px; }
+    .bar > div { height: 100%; background: linear-gradient(90deg, #22d3ee, #a78bfa); transition: width .4s; }
+    #login { max-width: 380px; margin: 12vh auto; }
+    .error { color: #fca5a5; font-size: 13px; margin-top: 10px; }
+    .muted { color: #71717a; font-size: 12px; }
+    a { color: #67e8f9; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1><span class="logo">nv</span> nv — bot anime Telegram <span id="botChip" class="chip">…</span></h1>
+    <p class="sub">Projet séparé · bot privé · pipeline NOVABOX (Nebula)</p>
+
+    <div id="login" class="card" style="display:none">
+      <h2>Jeton du dashboard</h2>
+      <input id="token" type="password" placeholder="NV_TOKEN (nv/.env)" autocomplete="off">
+      <div class="row" style="margin-top:12px"><button class="primary" id="loginBtn">Se connecter</button></div>
+      <div class="error" id="loginErr"></div>
+    </div>
+
+    <div id="main" style="display:none">
+      <div class="tabs">
+        <div class="tab active" data-tab="dl">⬇️ Téléchargements</div>
+        <div class="tab" data-tab="sys">⚙️ Système</div>
+      </div>
+
+      <div id="tab-dl">
+        <div class="card">
+          <h2>File d'attente (1 à la fois)</h2>
+          <div id="queue"><p class="muted">Chargement…</p></div>
+        </div>
+        <div class="card">
+          <h2>Liens actifs (TTL 30 min glissant)</h2>
+          <div id="links"><p class="muted">—</p></div>
+        </div>
+      </div>
+
+      <div id="tab-sys" style="display:none">
+        <div class="card">
+          <h2>Contrôle du bot</h2>
+          <div class="row">
+            <button id="btnStart" class="primary">▶ Démarrer</button>
+            <button id="btnStop" class="danger">■ Arrêter</button>
+            <button id="btnRestart">⟳ Redémarrer</button>
+            <button id="btnUpdate" class="primary">⤓ Update (git + build)</button>
+          </div>
+          <p class="hint">Update : git fetch/reset + build esbuild (~30 s, bot arrêté pendant l'opération, zéro installation).</p>
+        </div>
+
+        <div class="card">
+          <h2>Environnement (nv/.env)</h2>
+          <form id="envForm"></form>
+          <div class="row" style="margin-top:12px">
+            <button type="submit" form="envForm" class="primary">💾 Enregistrer (+ redémarrage auto)</button>
+          </div>
+          <p class="error" id="envMsg"></p>
+        </div>
+
+        <div class="card">
+          <h2>Métriques</h2>
+          <div class="grid" id="metrics"><p class="muted">Chargement…</p></div>
+        </div>
+
+        <div class="card">
+          <h2>Logs en direct</h2>
+          <div id="logs">—</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const $ = (s) => document.querySelector(s);
+  const api = async (path, opts = {}) => {
+    const res = await fetch(path, { credentials: "same-origin", ...opts });
+    if (res.status === 401) { showLogin(); throw new Error("401"); }
+    return res;
+  };
+
+  let timer = null;
+
+  function showLogin() {
+    $("#login").style.display = "block";
+    $("#main").style.display = "none";
+    if (timer) clearInterval(timer), timer = null;
+  }
+  function showMain() {
+    $("#login").style.display = "none";
+    $("#main").style.display = "block";
+  }
+
+  async function login() {
+    const err = $("#loginErr");
+    err.textContent = "";
+    const res = await fetch("/api/auth/login", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: $("#token").value.trim() }),
+    });
+    if (!res.ok) { err.textContent = "Jeton invalide."; return; }
+    showMain(); boot();
+  }
+  $("#loginBtn").onclick = login;
+  $("#token").addEventListener("keydown", (e) => e.key === "Enter" && login());
+
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.onclick = () => {
+      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      const which = tab.dataset.tab;
+      $("#tab-dl").style.display = which === "dl" ? "block" : "none";
+      $("#tab-sys").style.display = which === "sys" ? "block" : "none";
+    };
+  });
+
+  const LABELS = {
+    NV_TELEGRAM_TOKEN: "Jeton Telegram (@BotFather)", NV_OWNER_ID: "Ton id Telegram (@userinfobot)",
+    NV_TOKEN: "Jeton du dashboard", NV_PORT: "Port public", NV_MEDIA_PORT: "Port interne bot",
+    NV_PUBLIC_URL: "URL publique des liens", NV_DEFAULT_QUALITY: "Qualité par défaut",
+    NV_SAMA_DISABLED: "anime-sama désactivé (1/0)", NV_VOIRANIME_DISABLED: "voiranime désactivé (1/0)",
+    NEBULA_ANIME_PROXY: "Proxy anime (optionnel)",
+  };
+
+  async function loadEnv() {
+    const res = await api("/api/env");
+    if (!res.ok) return;
+    const { env } = await res.json();
+    const form = $("#envForm");
+    form.innerHTML = "";
+    for (const [key, meta] of Object.entries(env)) {
+      const label = document.createElement("label");
+      label.textContent = `${LABELS[key] || key}${meta.secret ? " (secret — vide = inchangé)" : ""}`;
+      form.appendChild(label);
+      const input = document.createElement("input");
+      input.name = key; input.value = meta.value; input.dataset.secret = meta.secret ? "1" : "0";
+      if (meta.secret) input.type = "password";
+      form.appendChild(input);
+    }
+  }
+
+  $("#envForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#envMsg");
+    msg.textContent = "";
+    const payload = {};
+    for (const input of e.target.querySelectorAll("input")) {
+      payload[input.name] = input.value;
+    }
+    const res = await api("/api/env", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    msg.textContent = res.ok ? (data.message || "Enregistré.") : (data.error || `HTTP ${res.status}`);
+    if (res.ok) loadEnv();
+  });
+
+  async function action(path, btn) {
+    btn.disabled = true;
+    try {
+      const res = await api(path, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) alert(data.error || `HTTP ${res.status}`);
+    } finally {
+      btn.disabled = false;
+      refresh();
+    }
+  }
+  $("#btnStart").onclick = (e) => action("/api/bot/start", e.target);
+  $("#btnStop").onclick = (e) => action("/api/bot/stop", e.target);
+  $("#btnRestart").onclick = (e) => action("/api/bot/restart", e.target);
+  $("#btnUpdate").onclick = (e) => {
+    if (!confirm("Mettre à jour (git fetch/reset + build ~30 s, bot arrêté pendant) ?")) return;
+    action("/api/system/update", e.target);
+  };
+
+  function fmtUptime(s) {
+    if (!s || s <= 0) return "—";
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return h > 0 ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+  }
+
+  async function refresh() {
+    try {
+      const res = await api("/api/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      const chip = $("#botChip");
+      const state = data.bot.state;
+      chip.textContent = state === "running" ? "● en ligne" : state === "stopped" ? "■ arrêté" : state === "updating" ? "⤓ update…" : "⟳ " + state;
+      chip.className = "chip " + (state === "running" ? "ok" : state === "stopped" ? "bad" : "warn");
+
+      const q = $("#queue");
+      const d = data.downloads;
+      if (!d) { q.innerHTML = '<p class="muted">Bot arrêté.</p>'; }
+      else {
+        let html = "";
+        if (d.current) {
+          const c = d.current;
+          html += `<div class="dl"><div style="flex:1"><div class="name">${c.label}</div><div class="bar"><div style="width:${c.percent}%"></div></div></div><div class="chip warn">${c.percent}%</div></div>`;
+        }
+        for (const item of d.queued || []) {
+          html += `<div class="dl"><div class="name">${item.label}</div><div class="chip">en file</div></div>`;
+        }
+        for (const item of (d.recent || []).slice(-6).reverse()) {
+          const cls = item.state === "done" ? "ok" : "bad";
+          const txt = item.state === "done" ? "✓ terminé" : "✗ échec";
+          html += `<div class="dl"><div class="name">${item.label}</div><div class="chip ${cls}">${txt}</div></div>`;
+        }
+        q.innerHTML = html || '<p class="muted">Rien pour l\'instant — demande un anime sur Telegram.</p>';
+      }
+
+      const l = $("#links");
+      if (d && d.links && d.links.length) {
+        l.innerHTML = d.links.map((x) => `<div class="dl"><div class="name">${x.filename}</div><div class="chip ok">${x.downloadCount} dl · exp. ${new Date(x.expiresAt).toLocaleTimeString()}</div></div>`).join("");
+      } else {
+        l.innerHTML = '<p class="muted">—</p>';
+      }
+    } catch {}
+  }
+
+  async function refreshSys() {
+    try {
+      const [rm, rl] = await Promise.all([api("/api/metrics"), api("/api/logs?tail=200")]);
+      if (rm.ok) {
+        const m = await rm.json();
+        $("#metrics").innerHTML = `
+          <div class="stat"><div class="v">${m.supervisor.rssMB} Mo</div><div class="l">RAM superviseur</div></div>
+          <div class="stat"><div class="v">${m.supervisor.heapMB} Mo</div><div class="l">Heap</div></div>
+          <div class="stat"><div class="v">${m.host.freeMB} Mo</div><div class="l">RAM libre (hôte)</div></div>
+          <div class="stat"><div class="v">${m.botRestarts}</div><div class="l">Redémarrages bot</div></div>`;
+      }
+      if (rl.ok) {
+        const { lines } = await rl.json();
+        const box = $("#logs");
+        box.textContent = lines.join("\n") || "—";
+        box.scrollTop = box.scrollHeight;
+      }
+    } catch {}
+  }
+
+  function boot() {
+    refresh(); loadEnv();
+    if (timer) clearInterval(timer);
+    timer = setInterval(() => { refresh(); refreshSys(); }, 4000);
+  }
+
+  // Session déjà valide ? → directement le dashboard.
+  fetch("/api/status", { credentials: "same-origin" }).then((r) => {
+    if (r.ok) { showMain(); boot(); } else showLogin();
+  }).catch(showLogin);
+</script>
+</body>
+</html>

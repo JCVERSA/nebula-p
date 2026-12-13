@@ -63,4 +63,15 @@ echo "[build] Outil replay (esbuild) : dist/agent-replay.cjs…"
 ./node_modules/.bin/esbuild scripts/agent-replay.ts --bundle --platform=node --format=cjs \
   --packages=external --sourcemap --outfile=dist/agent-replay.cjs
 
+# nv (projet séparé, dossier dédié) — bot Telegram privé d'anime.
+# MÊMES dépendances que le déploiement (axios/cheerio) : --packages=external,
+# zéro installation supplémentaire sur le conteneur.
+echo "[build] nv superviseur (esbuild) : dist/nv.cjs…"
+./node_modules/.bin/esbuild nv/src/supervisor.ts --bundle --platform=node --format=cjs \
+  --packages=external --sourcemap --outfile=dist/nv.cjs
+
+echo "[build] nv bot (esbuild) : dist/nv-bot.cjs…"
+./node_modules/.bin/esbuild nv/src/bot.ts --bundle --platform=node --format=cjs \
+  --packages=external --sourcemap --outfile=dist/nv-bot.cjs
+
 echo "[build] ✔ terminé."
