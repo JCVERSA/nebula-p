@@ -11,7 +11,8 @@ import {
   samaOrigin,
   samaTrustedHosts,
   __resetSamaOriginForTests,
-  __setSamaOriginForTests
+  __setSamaOriginForTests,
+  isOfficialSamaHost
 } from "../src/bot/services/samaOrigin.js";
 
 /**
@@ -21,8 +22,13 @@ import {
  * et Cloudflare bloque les IP datacenter (« you have been blocked »).
  * Technique des scrapers à jour (better-ani-scraped) : la page lanceur
  * anime-sama.pw porte un bouton vers le domaine COURANT. Le bot résout via
- * elle (cache 24 h, single-flight, repli .to) et plus AUCUNE URL anime-sama
+ * elle (cache 24 h, single-flight, repli .tv) et plus AUCUNE URL anime-sama
  * n'est codée en dur hors ce module.
+ *
+ * 9.34 (terrain 13/12, owner) : domaine PRINCIPAL = anime-sama.tv (nouveau
+ * repli — l'ancien .to sert une coquille 200 vide) ; lanceur REFONDU :
+ * bouton « Accéder à Anime-Sama » sans .btn-primary + tableau des domaines
+ * → on accepte le bouton OU le premier lien OFFICIEL (tv/si/fr/to/org/eu).
  */
 
 const mGet = vi.mocked(axios.get);
@@ -64,8 +70,8 @@ describe("9.19h — normalizeSamaOrigin / parseLauncherOrigin (purs)", () => {
 });
 
 describe("9.19h — samaOrigin : override owner > cache > repli", () => {
-  it("repli historique quand rien n'est résolu", () => {
-    expect(samaOrigin()).toBe("https://anime-sama.to");
+  it("repli = domaine PRINCIPAL anime-sama.tv (owner + tableau du lanceur, 13/12)", () => {
+    expect(samaOrigin()).toBe("https://anime-sama.tv");
   });
 
   it("NEBULA_SAMA_ORIGIN fige l'origine (court-circuit total)", () => {
@@ -79,7 +85,7 @@ describe("9.19h — samaOrigin : override owner > cache > repli", () => {
     expect(samaOrigin()).toBe("https://anime-sama.fr");
     const hosts = samaTrustedHosts();
     expect(hosts).toContain("anime-sama.fr");
-    expect(hosts).toContain("anime-sama.to"); // le repli reste confiance (vieux liens)
+    expect(hosts).toContain("anime-sama.tv"); // le repli (principal) reste confiance
   });
 });
 
@@ -100,10 +106,10 @@ describe("9.19h — ensureSamaOrigin : résolution via le lanceur, jamais d'éch
 
   it("lanceur muet (403/timeout/vide) → repli sans JETER (jamais d'échec visible)", async () => {
     mGet.mockRejectedValue(new Error("getaddrinfo ENOTFOUND anime-sama.pw") as any);
-    expect(await ensureSamaOrigin()).toBe("https://anime-sama.to");
+    expect(await ensureSamaOrigin()).toBe("https://anime-sama.tv");
     mGet.mockResolvedValue({ status: 403, data: "Sorry, you have been blocked" } as any);
     __resetSamaOriginForTests();
-    expect(await ensureSamaOrigin()).toBe("https://anime-sama.to");
+    expect(await ensureSamaOrigin()).toBe("https://anime-sama.tv");
   });
 
   it("single-flight + cache : N appels → 2 requêtes réseau maximum", async () => {
@@ -113,6 +119,36 @@ describe("9.19h — ensureSamaOrigin : résolution via le lanceur, jamais d'éch
     expect(new Set(results).size).toBe(1);
     await ensureSamaOrigin(); // cache
     expect(mGet).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("9.34 — lanceur REFONDU + domaines officiels (owner : .tv pour tout)", () => {
+  it("bouton sans .btn-primary : premier lien OFFICIEL extrait (→ .si, redirection vers .tv)", () => {
+    const refondu =
+      "<h1>Anime-Sama - Adresse officielle</h1>" +
+      '<a href="https://anime-sama.si/">Accéder à Anime-Sama</a>' +
+      '<table><tr><td><a href="https://anime-sama.tv/">tv</a></td>' +
+      '<td><a href="https://anime-sama.fr/">fr</a></td></tr></table>';
+    expect(parseLauncherOrigin(refondu, "https://anime-sama.pw")).toBe("https://anime-sama.si");
+  });
+
+  it("sites FRAUDULEUX listés par le lanceur : jamais extraits", () => {
+    const frauduleux =
+      '<a href="https://anime-sama.com/">fake</a><a href="https://animesama.li/">fake2</a>' +
+      '<a href="https://anime-sama1.com/">fake3</a><a href="https://korbo.fr/">pub</a>';
+    expect(parseLauncherOrigin(frauduleux, "https://anime-sama.pw")).toBeNull();
+  });
+
+  it("isOfficialSamaHost : officiels oui, fraude non", () => {
+    for (const h of ["anime-sama.tv", "anime-sama.si", "www.anime-sama.to"]) expect(isOfficialSamaHost(h)).toBe(true);
+    for (const h of ["anime-sama.com", "anime-sama.net", "animesama.li", "anime-sama1.com", "anime-sama.org.uk"]) {
+      expect(isOfficialSamaHost(h)).toBe(false);
+    }
+  });
+
+  it("allowlist statique : .tv et .si sont de confiance", () => {
+    expect(read("src/bot/urlSafety.ts")).toContain('"anime-sama.tv"');
+    expect(read("src/bot/urlSafety.ts")).toContain('"anime-sama.si"');
   });
 });
 
@@ -128,7 +164,7 @@ describe("9.19h — câblage : plus aucune URL anime-sama codée en dur", () => 
     for (const f of files) {
       expect(read(f)).not.toContain('"https://anime-sama');
     }
-    expect(read("src/bot/services/samaOrigin.ts")).toContain("https://anime-sama.to"); // le repli vit ICI
+    expect(read("src/bot/services/samaOrigin.ts")).toContain("https://anime-sama.tv"); // le repli (principal) vit ICI
   });
 
   it("la recherche utilise le domaine résolu ; referers et allowlist sont dynamiques", () => {

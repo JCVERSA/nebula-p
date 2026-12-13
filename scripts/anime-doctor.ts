@@ -123,7 +123,7 @@ function cloudflareHint(): string {
     `proxy: set ${ANIME_PROXY_ENV}=http://user:pass@host:port in .env (supported by the bot AND this doctor ` +
     "via --proxy), e.g. a residential/mobile proxy or one in a non-blocked region; (2) host the bot " +
     "(or just a tiny HTTP forward proxy) on a network that is not blocked - verify with: " +
-    "curl -sI -A 'Mozilla/5.0' https://anime-sama.to | head -3"
+    "curl -sI -A 'Mozilla/5.0' https://anime-sama.tv | head -3"
   );
 }
 

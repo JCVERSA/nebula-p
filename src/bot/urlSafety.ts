@@ -114,7 +114,10 @@ const safeHostCache = new Map<string, { ok: boolean; at: number }>();
  * en aval (fail-closed).
  */
 const TRUSTED_STREAM_HOSTS = [
-  // Écosystème animés (anime-sama / nakanime)
+  // Écosystème animés (anime-sama / nakanime) — 9.34 : domaine principal
+  // .tv + redirection .si (ancien repli .to conservé pour les vieux liens).
+  "anime-sama.tv",
+  "anime-sama.si",
   "anime-sama.to",
   "smoothpre.com",
   "sibnet.ru",

@@ -141,6 +141,20 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
   lanceur) : les sites frauduleux qui usurpent l'identité
   (anime-sama.com, .net, animesama.*, …) sont rejetés.
 
+### 9.34 — anime-sama.tv pour TOUT (owner 13/12)
+
+- Domaine **principal = `anime-sama.tv`** (confirmé owner + tableau du
+  lanceur) → c'est le **repli** du résolveur partagé (recherche, fiches,
+  saisons, épisodes, referers, allowlist) — l'ancien `.to` sert une
+  coquille 200 vide ;
+- lanceur **refondu** : bouton « Accéder à Anime-Sama » (sans
+  `.btn-primary`) → extraction = bouton **ou** premier lien vers un
+  domaine **officiel** (tv/si/fr/to/org/eu) ; les sites **frauduleux**
+  listés par le lanceur (anime-sama.com, .net, animesama.*, …) sont
+  rejetés ;
+- allowlist statique urlSafety : `.tv` + `.si` ajoutés ;
+- Trends garde son auto-résolution (9.33c) en ceinture de sécurité.
+
 ### 9.32 — Favoris, historique, profil, Download Manager 2.0
 
 - **⭐ Favoris** : bouton sur chaque fiche (indépendant des suivis), liste

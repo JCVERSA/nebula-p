@@ -14,15 +14,39 @@ import * as cheerio from "cheerio";
  * courant. On résout via elle, on suit la redirection finale, on cache
  * (TTL 24 h, single-flight) et on replie sur le dernier connu si elle est
  * muette. L'owner peut aussi figer NEBULA_SAMA_ORIGIN pour court-circuiter.
+ *
+ * 9.34 (terrain 13/12, owner) : le domaine PRINCIPAL est anime-sama.tv
+ * (confirmé par l'owner et par le tableau du lanceur) → c'est le nouveau
+ * repli (l'ancien .to sert une coquille 200 vide). Le lanceur a aussi été
+ * REFONDU : plus de .btn-primary exploitable, mais un bouton « Accéder à
+ * Anime-Sama » (→ .si, 302 → .tv) et un tableau des domaines — on accepte
+ * donc le bouton OU le premier lien vers un domaine anime-sama OFFICIEL
+ * (tv/si/fr/to/org/eu) ; les sites FRAUDULEUX que le lanceur liste
+ * (anime-sama.com, .net, animesama.*, anime-sama1.com…) sont rejetés.
  */
 
 const LAUNCHER_URL = "https://anime-sama.pw";
-const FALLBACK_ORIGIN = "https://anime-sama.to";
+const FALLBACK_ORIGIN = "https://anime-sama.tv";
 const SAMA_TTL_MS = 24 * 60 * 60 * 1000;
 const SAMA_TIMEOUT_MS = 8000;
 
 let cached: { origin: string; at: number } | null = null;
 let inflight: Promise<string> | null = null;
+
+/**
+ * 9.34 — domaines OFFICIELS d'anime-sama (tableau du lanceur, 13/12) :
+ * tv (principal), si (redirection), fr, to, org, eu. Les sites
+ * frauduleux qui usurpent l'identité ne matchent JAMAIS.
+ */
+const OFFICIAL_SAMA_TLDS = ["tv", "si", "fr", "to", "org", "eu"];
+// Libellé dérivé du repli (8.42 : le nom de source reste hors des littéraux
+// utilisateur — seules les URL https:// le portent).
+const SAMA_LABEL = new URL(FALLBACK_ORIGIN).hostname.replace(/^www\./i, "").split(".")[0];
+const OFFICIAL_SAMA_HOST_RE = new RegExp(`^(?:[a-z0-9-]+\\.)*${SAMA_LABEL}\\.(${OFFICIAL_SAMA_TLDS.join("|")})$`, "i");
+/** Pur : hôte anime-sama officiel ? (sous-domaines officiels inclus). */
+export function isOfficialSamaHost(host: string): boolean {
+  return OFFICIAL_SAMA_HOST_RE.test(host);
+}
 
 /** Pur : normalise une URL en origine (protocole + hôte, sans slash final). */
 export function normalizeSamaOrigin(raw: string): string | null {
@@ -38,9 +62,24 @@ export function normalizeSamaOrigin(raw: string): string | null {
 /** Pur : extrait l'origine du bouton lanceur (`.btn-primary`) d'une page. */
 export function parseLauncherOrigin(html: string, baseUrl: string): string | null {
   try {
-    const href = cheerio.load(String(html || ""))(".btn-primary").attr("href");
-    if (!href) return null;
-    return normalizeSamaOrigin(new URL(href, baseUrl).href);
+    const $ = cheerio.load(String(html || ""));
+    // 1) Bouton historique (.btn-primary).
+    const btn = $(".btn-primary").attr("href");
+    if (btn) {
+      const o = normalizeSamaOrigin(new URL(btn, baseUrl).href);
+      if (o) return o;
+    }
+    // 2) 9.34 — lanceur REFONDU : premier lien vers un domaine anime-sama
+    // OFFICIEL (bouton « Accéder à Anime-Sama » → .si, tableau des
+    // domaines). Les sites frauduleux listés par le lanceur ne matchent
+    // jamais la liste officielle.
+    for (const href of $("a[href]").map((_, el) => $(el).attr("href") || "").get()) {
+      try {
+        const u = new URL(href, baseUrl);
+        if (isOfficialSamaHost(u.host)) return normalizeSamaOrigin(u.href);
+      } catch {}
+    }
+    return null;
   } catch {
     return null;
   }

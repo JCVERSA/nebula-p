@@ -25,7 +25,7 @@
 
 import axios from "axios";
 import { animeProxyOptions } from "../../src/bot/services/scrapingProxy.js";
-import { ensureSamaOrigin, normalizeSamaOrigin } from "../../src/bot/services/samaOrigin.js";
+import { ensureSamaOrigin, isOfficialSamaHost, normalizeSamaOrigin } from "../../src/bot/services/samaOrigin.js";
 
 export interface TrendEntry {
   title: string;
@@ -56,12 +56,9 @@ export function lastTrendsError(): string | null {
  * aussi des sites FRAUDULEUX qui usurpent l'identité (anime-sama.com,
  * anime-sama.net, animesama.*, anime-sama1.com…) → REJETÉS ici.
  */
-const OFFICIAL_SAMA_TLDS = ["tv", "si", "fr", "to", "org", "eu"];
-const OFFICIAL_SAMA_HOST_RE = new RegExp(`^(?:[a-z0-9-]+\\.)*anime-sama\\.(${OFFICIAL_SAMA_TLDS.join("|")})$`, "i");
-/** Pur : hôte anime-sama officiel ? (sous-domaines officiels inclus). */
-export function isOfficialSamaHost(host: string): boolean {
-  return OFFICIAL_SAMA_HOST_RE.test(host);
-}
+// Liste officielle partagée avec le résolveur (samaOrigin.ts, 9.34) —
+// réexportée pour les tests nv.
+export { isOfficialSamaHost };
 
 /**
  * 9.33c — pur : origine suivante indiquée par une page « coquille »
