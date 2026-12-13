@@ -25,6 +25,7 @@ import {
   applyLanguagePolicy,
   fillVoiranimePlayers,
   isVoiranimeEntryUrl,
+  lastVoiranimeEpisodesFailure,
   parseEpisodes,
   parseLeadingSourceFlag,
   searchAnime,
@@ -605,6 +606,13 @@ async function selectSeason(chatId: number, chat: NvChatSession, index: number):
       novabox.voiranimeAnimeUrl = season.url;
       novabox.voiranimeEpisodes = vaEps;
       lists = { 1: new Array(vaEps.length).fill("") };
+      // 9.46 (terrain : écran « chargement » collé SANS aucune trace) : la
+      // branche DLE logge comme les autres — succès ET échec (cause exacte).
+      console.log(`[nv] épisodes DLE : ${vaEps.length} (langue ${season.language ?? novabox.selectedLanguage ?? "?"})`);
+      if (vaEps.length === 0) {
+        const cause = lastVoiranimeEpisodesFailure();
+        if (cause) console.warn(`[nv] épisodes DLE indisponibles : ${cause}`);
+      }
     } else {
       novabox.voiranimeEpisodes = undefined; // hygiène : plus une saison DLE
       novabox.voiranimeAnimeUrl = undefined;
@@ -615,7 +623,12 @@ async function selectSeason(chatId: number, chat: NvChatSession, index: number):
     novabox.episodes = lists;
     const total = Math.max(0, ...Object.values(lists ?? {}).map((arr) => arr?.length ?? 0));
     if (total === 0) {
-      const text = `${NV_MARK} ❌ <b>${esc(truncate(novabox.animeTitle, 40))}</b>\n📖 ${esc(season.name)} — aucun épisode disponible.`;
+      // 9.46 : honnêteté — un échec de l'API (429, réseau) n'est PAS
+      // « aucun épisode » : la cause exacte s'affiche, réessai possible.
+      const vaCause = season.isVoiranime ? lastVoiranimeEpisodesFailure() : null;
+      const text = vaCause
+        ? `${NV_MARK} ⏳ <b>${esc(truncate(novabox.animeTitle, 40))}</b>\n📖 ${esc(season.name)} — épisodes momentanément indisponibles.\n<i>${esc(vaCause)}</i>\nRéessaie dans un instant.`
+        : `${NV_MARK} ❌ <b>${esc(truncate(novabox.animeTitle, 40))}</b>\n📖 ${esc(season.name)} — aucun épisode disponible.`;
       const rows = [[{ text: "⬅️ Saisons", callback_data: encodeCb({ scope: "back", to: "sez" }) }]];
       if (waitId) await editScreen(chatId, chat, waitId, text, rows);
       else await sendScreen(chatId, chat, text, rows);

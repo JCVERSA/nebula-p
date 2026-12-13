@@ -211,6 +211,34 @@ describe("9.18ooo — organizeVfScreen : écran mixte, rien de trouvé n'est mas
   });
 });
 
+describe("9.46 — limite de débit DLE (429) : coupe-circuit + cause honnête", () => {
+  it("429 sur la RECHERCHE → l'erreur remonte (jamais un faux « 0 résultat ») ; fenêtre : zéro nouvelle requête réseau", async () => {
+    const err429 = Object.assign(new Error("Request failed with status code 429"), { response: { status: 429 } });
+    axiosPostMock.mockRejectedValueOnce(err429);
+    const { voiranimeSearch } = await loadClient();
+
+    // 1er appel : le site répond 429 — l'échec est HONNÊTE (rejet), pas [].
+    await expect(voiranimeSearch("naruto")).rejects.toThrow(/429/);
+    expect(axiosPostMock).toHaveBeenCalledTimes(1);
+
+    // 2e appel dans la fenêtre de 60 s : fast-fail (coupe-circuit), le site
+    // n'est PAS martelé — le compteur réseau ne bouge plus.
+    await expect(voiranimeSearch("boruto")).rejects.toThrow(/limite de débit/);
+    expect(axiosPostMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("429 sur l'API EPISODES → [] + cause exacte gardée (écran honnête), plus d'échec muet", async () => {
+    const err429 = Object.assign(new Error("Request failed with status code 429"), { response: { status: 429 } });
+    axiosGetMock.mockRejectedValueOnce(err429);
+    const { voiranimeEpisodes, lastVoiranimeEpisodesFailure } = await loadClient();
+
+    const eps = await voiranimeEpisodes("https://voiranime.homes/1499029-fiche.html");
+
+    expect(eps).toEqual([]);
+    expect(lastVoiranimeEpisodesFailure()).toBe("HTTP 429");
+  });
+});
+
 describe("9.18nnn — la note vit aussi dans l'écran standard (source)", () => {
   it("les DEUX écrans (rapide et standard) rendent vfScreen?.note", () => {
     const src = fs.readFileSync(path.resolve(process.cwd(), "src/bot/commands/novabox.ts"), "utf-8");

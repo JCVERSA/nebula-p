@@ -40,7 +40,7 @@ export {
   type LanguagePolicyResult,
 } from "../../src/bot/services/animeSources.js";
 
-export { voiranimeEpisodes, voiranimeSeasonLanguages } from "../../src/bot/services/voiranimeClient.js";
+export { voiranimeEpisodes, voiranimeSeasonLanguages, lastVoiranimeEpisodesFailure } from "../../src/bot/services/voiranimeClient.js";
 
 /**
  * 9.45 : détecte une fiche/entrée du catalogue va (voiranime) par son URL.

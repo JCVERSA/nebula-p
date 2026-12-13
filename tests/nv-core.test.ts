@@ -920,6 +920,27 @@ describe("nv — 9.45 : parcours va (voiranime) COMPLET dans l'UI Telegram", () 
   });
 });
 
+describe("nv — 9.46 : plus jamais d'écran collé sans trace (terrain 13/12 23:42)", () => {
+  it("branche DLE : succès ET échec loggés ; un échec API n'est pas « aucun épisode »", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    expect(botSrc).toContain("[nv] épisodes DLE :");
+    expect(botSrc).toContain("[nv] épisodes DLE indisponibles :");
+    // La cause exacte (429/réseau) s'affiche — pas un faux « 0 épisode ».
+    expect(botSrc).toContain("épisodes momentanément indisponibles");
+    expect(botSrc).toContain("lastVoiranimeEpisodesFailure()");
+  });
+
+  it("coupe-circuit 429 DLE partagé + porte d'édition traçable", async () => {
+    const clientSrc = fs.readFileSync(path.join(repoRootDir, "src", "bot", "services", "voiranimeClient.ts"), "utf-8");
+    expect(clientSrc).toContain("vaPace");
+    expect(clientSrc).toContain("VA_429_BACKOFF_MS");
+    const tgSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "tg.ts"), "utf-8");
+    // Une édition ignorée par la porte anti-flood est désormais VISIBLE.
+    expect(tgSrc).toContain("logDroppedEdit");
+    expect(tgSrc).toContain("édition ignorée (gel/espacement anti-flood)");
+  });
+});
+
 describe("nv — 9.42 : drapeau de catalogue dans l'UI Telegram (owner : « si anime-sama ne marche plus ? »)", () => {
   it("parseLeadingSourceFlag (pur) : « va naruto » → va ; sans drapeau → défaut, titre intact", async () => {
     const { parseLeadingSourceFlag } = await import("../src/bot/commands/novabox.js");

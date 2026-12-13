@@ -127,6 +127,9 @@ export class TelegramApi {
    *     flood (le contenu réapparaît à l'édition suivante).
    */
   private editsFrozenUntil = 0;
+  /** 9.46 : trace (throttle 5 s) des éditions ignorées — sinon un écran
+   *  gelé par la porte anti-flood est indétectable dans les logs. */
+  private lastDroppedEditLogAt = 0;
   private lastEditAt = 0;
   private static readonly EDIT_MIN_SPACING_MS = 300;
 
@@ -136,6 +139,14 @@ export class TelegramApi {
     if (now - this.lastEditAt < TelegramApi.EDIT_MIN_SPACING_MS) return false;
     this.lastEditAt = now;
     return true;
+  }
+
+  private logDroppedEdit(): void {
+    const now = Date.now();
+    if (now - this.lastDroppedEditLogAt > 5000) {
+      this.lastDroppedEditLogAt = now;
+      console.warn("[nv] édition ignorée (gel/espacement anti-flood) — l'écran se rafraîchira au prochain affichage");
+    }
   }
 
   private freezeEdits(description: string): void {
@@ -245,7 +256,10 @@ export class TelegramApi {
   }
 
   async editMessageText(chatId: number, messageId: number, text: string, keyboard?: { inline_keyboard: TgButton[][] }): Promise<boolean> {
-    if (!this.editGate()) return true; // gel/espacement : édition non essentielle, ignorée
+    if (!this.editGate()) {
+      this.logDroppedEdit(); // 9.46 : visible, jamais muet
+      return true; // gel/espacement : édition non essentielle, ignorée
+    }
     try {
       await this.call("editMessageText", {
         chat_id: chatId,

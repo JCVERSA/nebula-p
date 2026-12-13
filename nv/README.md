@@ -244,6 +244,27 @@ d'envoi et Retry-After 429 conservés.
   édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
   « flood (editMessageText) ») ; les liens et réponses gardent le débit.
 
+### 9.46 — fin des écrans collés sans trace (429 DLE + silence)
+
+Terrain 13/12 23:42 (owner) : écran « chargement des épisodes… » collé
+en boucle, **aucune ligne de log** après le câblage des saisons. Trois
+causes combinées, toutes corrigées :
+- **l'API DLE (voiranime) nous limitait en 429** (3× « recherche
+  voiranime indisponible : 429 » en amont — le mode inline tape une
+  recherche par frappe, chacune + sondes de langue) : **pacing 350 ms**
+  entre requêtes DLE + **coupe-circuit 60 s** après un 429 (échec
+  honnête immédiat, le site n'est plus martelé) ;
+- `fetchEpisodesMap` avalait TOUTES les erreurs en silence (429 y
+  compris) → cause désormais **loggée ET gardée** ;
+- l'écran disait « aucun épisode disponible » pour un simple refus
+  temporaire → il affiche maintenant la **cause exacte** (« limite de
+  débit — réessaie dans Xs »).
+Traçabilité : une édition ignorée par la porte anti-flood (écran
+rafraîchi au prochain affichage) est désormais **visible dans les
+logs** (throttle 5 s) — un écran gelé ne peut plus être indétectable.
+Et la branche DLE logge ses succès comme les autres (`épisodes DLE :
+N`).
+
 ### 9.45 — parcours va (voiranime) COMPLET dans l'UI Telegram
 
 Portage du moteur DLE va dans nv (avant : la recherche 9.42 trouvait,

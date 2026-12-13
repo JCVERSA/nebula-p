@@ -97,6 +97,7 @@ export function parseVoiranimeNewsId(ficheUrl: string): number | null {
 async function fetchEpisodesMap(newsId: number): Promise<{ vf: VoiranimeEpisodeMap; vostfr: VoiranimeEpisodeMap } | null> {
   const hit = episodesCache.get(newsId);
   if (hit && Date.now() - hit.at < EPISODES_CACHE_TTL_MS) return hit.map;
+  await vaPace("episodes");
   try {
     const res = await safeAxiosGet(`${VOIRANIME_ORIGIN}/engine/ajax/manga_episodes_api.php?id=${newsId}`, {
       headers: { "User-Agent": UA, Referer: `${VOIRANIME_ORIGIN}/`, Accept: "application/json, text/plain, */*" },
@@ -113,8 +114,15 @@ async function fetchEpisodesMap(newsId: number): Promise<{ vf: VoiranimeEpisodeM
       const oldest = [...episodesCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
       if (oldest) episodesCache.delete(oldest[0]);
     }
+    lastEpisodesFailure = null;
     return parsed;
-  } catch {
+  } catch (e: any) {
+    // 9.46 : plus JAMAIS d'échec silencieux (terrain : écran collé sans
+    // aucune trace). 429 → coupe-circuit ; la cause exacte est loggée ET
+    // gardée pour l'écran honnête du bot nv.
+    if (isVa429(e)) noteVa429();
+    lastEpisodesFailure = String(e?.response?.status ? `HTTP ${e.response.status}` : e?.code || e?.message || e);
+    console.warn(`[NOVABOX] voiranime API episodes : ${lastEpisodesFailure} (newsid ${newsId})`);
     return null;
   }
 }
@@ -177,7 +185,62 @@ export function parseVoiranimeSearch(html: string): VoiranimeSearchResult[] {
   return out;
 }
 
+/**
+ * 9.46 (terrain 13/12 23:42 : écran « chargement des épisodes… » collé, zéro
+ * log, et 3× « recherche voiranime indisponible : 429 » en amont) : le site
+ * DLE limite agressivement — la recherche va fait 1 POST + une sonde de
+ * langue PAR résultat, et le mode inline tape une recherche PAR frappe.
+ * Protection partagée par TOUTES les requêtes DLE :
+ *  - pacing : jamais deux requêtes à moins de 350 ms ;
+ *  - coupe-circuit : après un 429, échec honnête IMMÉDIAT (jamais de
+ *    martèlement — le bloc s'en trouve prolongé sinon) pendant 60 s.
+ */
+const VA_REQUEST_MIN_SPACING_MS = 350;
+const VA_429_BACKOFF_MS = 60_000;
+let lastVaRequestAt = 0;
+let va429Until = 0;
+let lastEpisodesFailure: string | null = null;
+
+interface VaRateLimitError extends Error {
+  vaRateLimited?: boolean;
+}
+
+async function vaPace(label: string): Promise<void> {
+  if (Date.now() < va429Until) {
+    const err = new Error(
+      `limite de débit du catalogue — nouvel essai dans ${Math.ceil((va429Until - Date.now()) / 1000)} s`
+    ) as VaRateLimitError;
+    err.vaRateLimited = true;
+    throw err;
+  }
+  void label;
+  const wait = Math.max(0, VA_REQUEST_MIN_SPACING_MS - (Date.now() - lastVaRequestAt));
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastVaRequestAt = Date.now();
+}
+
+function noteVa429(): void {
+  va429Until = Math.max(va429Until, Date.now() + VA_429_BACKOFF_MS);
+}
+
+function isVa429(e: unknown): boolean {
+  return Boolean((e as { response?: { status?: number } })?.response?.status === 429);
+}
+
+/** 9.46 : cause exacte du dernier échec de l API episodes (écran honnête nv). */
+export function lastVoiranimeEpisodesFailure(): string | null {
+  return lastEpisodesFailure;
+}
+
+/** 9.46 : harnais — reset du pacing/coupe-circuit/échec entre les tests. */
+export function __resetVoiranimeRateLimitForTests(): void {
+  lastVaRequestAt = 0;
+  va429Until = 0;
+  lastEpisodesFailure = null;
+}
+
 async function postSearch(query: string): Promise<string> {
+  await vaPace("search");
   const body = new URLSearchParams();
   body.append("query", query);
   body.append("page", "1");
@@ -240,6 +303,13 @@ export async function voiranimeSearch(query: string): Promise<VoiranimeSearchRes
     return await searchWithLanguages(query);
   } catch (e) {
     console.log(`[NOVABOX] recherche voiranime indisponible : ${e instanceof Error ? e.message : e}`);
+    // 9.46 : une limite de débit n'est PAS « aucun résultat » — l'erreur
+    // remonte honnêtement (l'appelant affiche la cause) au lieu d'un
+    // faux « 0 titre » pendant que le site nous bloque.
+    if ((e as VaRateLimitError)?.vaRateLimited || isVa429(e)) {
+      if (isVa429(e)) noteVa429();
+      throw e;
+    }
     return [];
   }
 }
