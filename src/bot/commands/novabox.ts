@@ -329,6 +329,27 @@ async function isPublicFetchTarget(rawUrl: string, label: string): Promise<boole
  * « as » codé dur contredisait effectiveDefaultSource() (va depuis 8.96) et
  * piégeait tout nouvel appelant (scripts/anime-repro compris).
  */
+/**
+ * 9.42 (owner 13/12 : « si anime-sama ne marche plus, on peut utiliser
+ * voiranime.homes ? ») : le 2e catalogue (va) est déjà câblé — domaine
+ * fourni par l'owner en décembre — mais l'UI Telegram n'avait AUCUN moyen
+ * de le choisir : échec du catalogue par défaut = recherche morte sans
+ * alternative affichée (terrain 13/12 20:42 : bloc IP 403). Ce parseur PUR
+ * extrait un drapeau de catalogue en tête de requête (« va naruto » →
+ * va + « naruto »). Mono-source strict CONSERVÉ (8.69) : c'est
+ * l'utilisateur qui bascule, jamais un repli automatique. Le drapeau seul
+ * (« va ») reste un titre littéral ; « as » en tête ne peut pas détourner
+ * une vraie recherche (c'est déjà la source par défaut, même catalogue).
+ */
+export function parseLeadingSourceFlag(raw: string): { source: AnimeSourceId; rest: string } {
+  const q = String(raw || "").trim();
+  const m = /^(as|va|jt)[ \t]+(.+)$/i.exec(q);
+  if (m && m[2].trim().length >= 2) {
+    return { source: m[1].toLowerCase() as AnimeSourceId, rest: m[2].trim() };
+  }
+  return { source: effectiveDefaultSource(), rest: q };
+}
+
 export async function searchAnime(query: string, source: AnimeSourceId = effectiveDefaultSource()) {
   let results: SourceSearchResult[];
   try {
@@ -350,6 +371,43 @@ export async function searchAnime(query: string, source: AnimeSourceId = effecti
   return results;
 }
 
+/**
+ * 9.40 (audit 13/12 soir : « page saison : 502 » / « timeout of 8000ms » en
+ * cascade alors que recherche/sitemap marchent) : le site flanche sur ses
+ * pages catalogue en pointe du soir (502 Bad Gateway = LEUR serveur).
+ * La page saison est LA requête la plus critique de la fiche et la SEULE
+ * sans protection — recherche (9.19i), sonde langue et téléchargements ont
+ * toutes un retry. Même pattern ici : UN seul nouvel essai 1,5 s plus tard
+ * sur erreur TRANSITOIRE uniquement (réseau/timeout, 429/502/503/504) ;
+ * un 404 reste définitif. Timeout 12 s : ces pages sont lourdes.
+ * Rend le HTML ; re-jette si le nouvel essai échoue aussi (l'appelant
+ * gérait déjà honnêtement l'exception).
+ */
+async function getSamaPageWithRetry(url: string, timeoutMs = 12_000): Promise<string> {
+  const attempt = async (): Promise<string> => {
+    const res = await axios.get(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+      },
+      timeout: timeoutMs,
+      ...animeProxyOptions()
+    });
+    return String(res.data ?? "");
+  };
+  try {
+    return await attempt();
+  } catch (e: any) {
+    const status = e?.response?.status;
+    const transient = !status || status === 429 || status === 502 || status === 503 || status === 504;
+    if (!transient) throw e; // 404 & co : définitif, pas de retry
+    console.warn(
+      `[NOVABOX] page catalogue ${status ?? (e?.code || e?.message)} (transitoire) — nouvel essai dans 1,5 s : ${url}`
+    );
+    await new Promise((r) => setTimeout(r, 1500));
+    return await attempt();
+  }
+}
+
 // Parse main anime page for seasons (panneauAnime calls; nakanime mirror
 // uses its own season index). Exported for scripts/anime-repro.ts.
 export async function parseSeasons(animeUrl: string) {
@@ -357,15 +415,8 @@ export async function parseSeasons(animeUrl: string) {
     return nakanimeSeasons(animeUrl);
   }
   if (!(await isPublicFetchTarget(animeUrl, "season page"))) return [];
-  const res = await axios.get(animeUrl, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    },
-    timeout: 8000,
-    ...animeProxyOptions()
-  });
-
-  const html = res.data;
+  // 9.40 : retry transitoire (site instable en pointe du soir).
+  const html = await getSamaPageWithRetry(animeUrl);
   const seasons: Array<{ name: string; subPath: string; url: string }> = [];
 
   // Match panneauAnime("Saison 1", "saison1/vostfr");
@@ -554,19 +605,19 @@ export async function parseEpisodes(jsUrl: string) {
   const samaSeasonUrl = jsUrl.replace(/episodes\.js.*$/, "");
   try {
     if (await isPublicFetchTarget(samaSeasonUrl, "season page")) {
-      const page = await axios.get(samaSeasonUrl, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
-        timeout: 8000,
-        ...animeProxyOptions()
-      });
-      const refs = parseSamaSeasonRefs(String(page.data ?? ""));
+      // 9.40 : retry transitoire (502/timeout — site instable en pointe).
+      const html = await getSamaPageWithRetry(samaSeasonUrl);
+      const refs = parseSamaSeasonRefs(html);
       if (refs) return await resolveSamaLienRefs(samaSeasonUrl, refs);
       // Page muette (ni jeton ni refs) -> repli historique episodes.js.
     }
   } catch (e) {
+    // 9.40 : page INDISPONIBLE (réseau/HTTP, même après le nouvel essai) —
+    // on ne tente PLUS episodes.js : endpoint mort (documenté 9.20, 404 à
+    // l'époque, 403 depuis) qui n'ajoutait qu'une requête, un délai et du
+    // bruit de log après chaque échec. Réponse honnête : aucune liste.
     console.log(`[NOVABOX] page saison (episodes 9.20) indisponible : ${e instanceof Error ? e.message : e}`);
+    return {};
   }
 
   if (!(await isPublicFetchTarget(jsUrl, "episode list"))) return {};

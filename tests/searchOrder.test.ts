@@ -231,7 +231,8 @@ describe("9.41 — index catalogue PERSISTÉ (terrain 13/12 20:42 : IP VPS bloqu
     axiosGetMock.mockRejectedValue(Object.assign(new Error("Request failed with status code 403"), { response: { status: 403 } }));
     const { searchAnime: searchAnime2 } = await loadNovabox();
 
-    const r2 = await searchAnime("naruto", "as");
+    // Module NEUF (pas le cache mémoire du 1er) : la seule voie est le disque.
+    const r2 = await searchAnime2("naruto", "as");
 
     expect(r2).toHaveLength(1); // servi depuis le disque malgré le bloc total
     expect(r2[0].url).toBe("https://anime-sama.tv/catalogue/naruto/");

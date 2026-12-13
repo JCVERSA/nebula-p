@@ -24,6 +24,7 @@ import {
 import {
   applyLanguagePolicy,
   parseEpisodes,
+  parseLeadingSourceFlag,
   searchAnime,
   wireSessionSeasons,
   type AnimeSession,
@@ -275,7 +276,11 @@ async function startSearch(chatId: number, query: string): Promise<void> {
   chat.selected.clear();
   chat.randomPulse = false;
   recordSearch(query); // 9.32 : historique personnel (borné à 15)
-  const q = truncate(query, 60);
+  // 9.42 : drapeau de catalogue en tête (« va naruto ») — l'utilisateur
+  // choisit LUI-MÊME l'autre catalogue quand le défaut est bloqué (le
+  // mono-source 8.69 reste la règle : aucun repli automatique).
+  const { source, rest } = parseLeadingSourceFlag(query);
+  const q = truncate(rest, 60);
   const probeText = `${NV_MARK} 🔎 Recherche <b>« ${esc(q)} »</b>…`;
   // 9.25 : la recherche n'empile PLUS de messages — l'ancien écran devient
   // la sonde, puis est édité en résultats (fiche photo y compris).
@@ -295,13 +300,17 @@ async function startSearch(chatId: number, query: string): Promise<void> {
   }
   const probeId = chat.screen.messageId;
   try {
-    const results = await searchAnime(query);
+    const results = await searchAnime(rest, source);
     if (results.length === 0) {
+      // 9.42 : la piste de l'autre catalogue est affichée (8.69 — le hint
+      // existe en WhatsApp, l'UI nv en était privée).
+      const altHint =
+        source === "as" ? "\n💡 Autre catalogue : retape avec « va » devant le titre." : "";
       await editScreen(
         chatId,
         chat,
         probeId,
-        `${NV_MARK} 🔎 <b>« ${esc(q)} »</b> — 0 titre\n\nVérifie l'orthographe ou essaie le <i>titre romaji</i>.`,
+        `${NV_MARK} 🔎 <b>« ${esc(q)} »</b> — 0 titre\n\nVérifie l'orthographe ou essaie le <i>titre romaji</i>.${altHint}`,
         [],
       );
       return;
@@ -345,7 +354,13 @@ async function startSearch(chatId: number, query: string): Promise<void> {
       chatId,
       chat,
       probeId,
-      `${NV_MARK} ❌ Recherche impossible\n<i>${esc(truncate(String(e?.message || e), 120))}</i>\nRéessaie — le catalogue est parfois capricieux.`,
+      `${NV_MARK} ❌ Recherche impossible\n<i>${esc(truncate(String(e?.message || e), 120))}</i>\nRéessaie — le catalogue est parfois capricieux.${
+        source === "as"
+          ? "\n💡 Autre catalogue : retape avec « va » devant le titre."
+          : source === "va"
+            ? "\n💡 Essaie aussi sans le « va » (catalogue par défaut)."
+            : ""
+      }`,
       [[{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }]],
     );
   }
@@ -1463,9 +1478,13 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
         // 9.37 (P2) : un TIMEOUT n'est pas « aucun résultat » — la réponse
         // part quand même (comportement conservé) mais n'est JAMAIS cachée
         // (sinon les 5 minutes suivantes serviraient un faux vide).
+        // 9.42 : le drapeau marche aussi en inline (« va naruto ») — le
+        // cache reste indexé sur la requête BRUTE (drapeau compris), donc
+        // distinct par catalogue.
+        const { source: inlineSource, rest: inlineRest } = parseLeadingSourceFlag(q);
         let resolved = false;
         const results = await withDeadline(
-          searchAnime(q).then((r) => {
+          searchAnime(inlineRest, inlineSource).then((r) => {
             resolved = true;
             return r;
           }),

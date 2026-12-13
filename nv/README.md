@@ -244,6 +244,25 @@ d'envoi et Retry-After 429 conservés.
   édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
   « flood (editMessageText) ») ; les liens et réponses gardent le débit.
 
+### 9.42 — choisir l'autre catalogue depuis Telegram (« va naruto »)
+
+Owner 13/12 : « si anime-sama ne marche plus, on peut utiliser
+voiranime.homes ? » — le 2e catalogue (va = domaine fourni par
+l'owner en décembre) était déjà câblé mais **l'UI Telegram n'avait
+aucun moyen de le choisir** : échec du catalogue par défaut =
+recherche morte sans alternative affichée.
+- tape **« va » devant le titre** (recherche classique ET inline) :
+  « va naruto » → cherché sur l'autre catalogue ; « jt » idem ;
+- l'écran d'échec du catalogue par défaut **propose l'alternative**
+  (neutre, jamais de nom de source — 8.42) ;
+- mono-source strict conservé (8.69) : c'est l'utilisateur qui
+  bascule, aucun repli automatique.
+
+Incident restauré au passage : le hiccup workspace avait revertu
+`novabox.ts` avant le commit 9.40 — les tests 9.40 étaient partis
+sans leur code (CI origin rouge depuis, watchés sur le mauvais run).
+Code 9.40 (retry 502) ré-appliqué à l'identique, suite 2363/2363.
+
 ### 9.41 — la recherche survit aux blocs IP (index persisté + backoff)
 
 Terrain 13/12 20:42 (après audit demandé) : l'IP du VPS s'est fait

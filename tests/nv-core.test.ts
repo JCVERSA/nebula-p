@@ -557,7 +557,8 @@ describe("nv — 9.27 : câblage du VRAI mode Inline", () => {
     expect(botSrc).toContain("slugToTitle");
     // Recherche = LE moteur existant (zéro duplication), deadline bornée —
     // 9.37 : marqueur « resolved » (un timeout n'est jamais caché comme vide).
-    expect(botSrc).toContain("searchAnime(q).then((r) => {");
+    // 9.42 : l'appel inline porte aussi le drapeau de catalogue.
+    expect(botSrc).toContain("searchAnime(inlineRest, inlineSource).then((r) => {");
     expect(botSrc).toContain("resolved = true;");
     expect(botSrc).toContain("7500");
     expect(botSrc).toContain("next_offset");
@@ -856,6 +857,35 @@ describe("nv — 9.39 : catalogue complet (sitemap) + gel immédiat des édition
     // catch de l'appelant rend true) — jamais le retry générique.
     expect(tgSrc).toContain('method === "editMessageText" || method === "editMessageCaption"');
     expect(tgSrc).toContain("throw e; // le catch de l'appelant rend");
+  });
+});
+
+describe("nv — 9.42 : drapeau de catalogue dans l'UI Telegram (owner : « si anime-sama ne marche plus ? »)", () => {
+  it("parseLeadingSourceFlag (pur) : « va naruto » → va ; sans drapeau → défaut, titre intact", async () => {
+    const { parseLeadingSourceFlag } = await import("../src/bot/commands/novabox.js");
+    const { effectiveDefaultSource } = await import("../src/bot/services/animeSources.js");
+    const def = effectiveDefaultSource();
+
+    expect(parseLeadingSourceFlag("va naruto")).toEqual({ source: "va", rest: "naruto" });
+    expect(parseLeadingSourceFlag("JT Blue lock")).toEqual({ source: "jt", rest: "Blue lock" });
+    // Sans drapeau : titre INTACT, source par défaut (owner 06/12 : as).
+    expect(parseLeadingSourceFlag("Naruto")).toEqual({ source: def, rest: "Naruto" });
+    expect(parseLeadingSourceFlag("as the gods will")).toEqual({ source: "as", rest: "the gods will" });
+    // Drapeau seul / trop court : titre littéral, pas de source inventée.
+    expect(parseLeadingSourceFlag("va")).toEqual({ source: def, rest: "va" });
+    expect(parseLeadingSourceFlag("va n")).toEqual({ source: def, rest: "va n" });
+  });
+
+  it("câblage nv : recherche classique ET inline passent le drapeau ; l'échec affiche l'alternative", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // La recherche tapée et la recherche inline utilisent le parseur.
+    expect(botSrc).toContain("parseLeadingSourceFlag(query)");
+    expect(botSrc).toContain("parseLeadingSourceFlag(q)");
+    // La source EXPLICITE est passée au moteur (pas juste le titre nettoyé).
+    expect(botSrc).toContain("await searchAnime(rest, source)");
+    // Échec du catalogue par défaut → l'autre catalogue est proposé
+    // (neutre 8.42 : jamais le nom d'une source, juste le drapeau).
+    expect(botSrc).toContain("Autre catalogue : retape avec « va » devant le titre.");
   });
 });
 });

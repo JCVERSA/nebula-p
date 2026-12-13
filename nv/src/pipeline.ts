@@ -10,6 +10,7 @@
 import * as novabox from "../../src/bot/commands/novabox.js";
 
 export {
+  parseLeadingSourceFlag,
   searchAnime,
   parseSeasons,
   parseEpisodes,
