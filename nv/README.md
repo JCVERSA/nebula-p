@@ -127,4 +127,9 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
 - liens : jetons 48 hex, TTL glissant, purge disque ;
 - file sérialisée : un seul téléchargement à la fois (RAM partagée avec
   Nebula) ;
-- crash du bot → relance auto (backoff 5 s → 60 s), le dashboard reste debout.
+- crash du bot → relance auto (backoff 5 s → 60 s), le dashboard reste debout ;
+- **parité novabox « ça ne crash jamais »** : erreurs non capturées loggées
+  sans tuer le bot, getMe en boucle (jamais d'exit sur une micro-coupure),
+  garde RAM avant chaque épisode (audit 8.50), aucun upload Telegram de gros
+  fichier (limite contrôlée avant lecture, lien direct sinon), téléchargement
+  en tiroirs langue-puis-autre exactement comme le bot WhatsApp.

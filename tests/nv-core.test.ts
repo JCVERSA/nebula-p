@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import fs from "fs";
+const repoRootDir = process.cwd();
 import path from "path";
 
 /**
@@ -191,6 +192,46 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     const root = repoRoot();
     expect(root.endsWith("nv")).toBe(false);
     expect(fs.existsSync(path.join(root, "package.json"))).toBe(true);
+  });
+
+  it("P2b — splitMirrorsByLanguage : portage exact novobox (tiroirs par langue)", async () => {
+    const { splitMirrorsByLanguage } = await import("../nv/src/pipeline.js");
+    const episodes = { 1: ["https://h1/ep"], 2: ["https://h2/ep"] };
+    // Sans étiquettes (sama) : tout en primary — comportement WhatsApp.
+    expect(splitMirrorsByLanguage(episodes, undefined, 0, "VF")).toEqual({
+      primary: ["https://h1/ep", "https://h2/ep"],
+      secondary: [],
+    });
+    // Avec étiquettes : VF d'abord si on veut la VF, sinon en secondary.
+    const labels = { 2: { host: "h2", language: "VF" } };
+    expect(splitMirrorsByLanguage(episodes, labels, 0, "VF")).toEqual({
+      primary: ["https://h2/ep"],
+      secondary: ["https://h1/ep"],
+    });
+    expect(splitMirrorsByLanguage(episodes, labels, 0, "VOSTFR")).toEqual({
+      primary: ["https://h1/ep"],
+      secondary: ["https://h2/ep"],
+    });
+  });
+
+  it("P2b — parité « ça ne crash jamais » (retour owner 13/12)", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // getMe passager : boucle de reconnexion, JAMAIS exit (l'exit tuait le bot
+    // sur une micro-coupure réseau — le crash signalé).
+    expect(botSrc).toContain("connectForever");
+    expect(botSrc).not.toContain("getMe a échoué");
+    // Erreurs non capturées : loggées, le bot continue.
+    expect(botSrc).toContain("uncaughtException");
+    expect(botSrc).toContain("unhandledRejection");
+    // Plus de gros upload Telegram : limite contrôlée AVANT la lecture du
+    // fichier (novobox n'upload jamais — lien direct).
+    expect(botSrc).toContain("45 * 1048576");
+    // Garde RAM avant chaque épisode (audit novobox 8.50 : OOM-killer).
+    expect(botSrc).toContain("os.freemem()");
+    // Langue : jamais de sonde silencieuse au chargement (gel 10×8 s) —
+    // écran langue immédiat, sonde au clic comme le bot WhatsApp.
+    expect(botSrc).not.toContain("sonde des sous-chemins frères…");
+    expect(botSrc).toContain("showLangScreen");
   });
 
   it("nom de fichier : nettoyé et formaté", async () => {

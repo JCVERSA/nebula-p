@@ -142,6 +142,39 @@ export function mirrorsForEpisode(lists: Record<number, string[]>, episode: numb
   return mirrors;
 }
 
+/**
+ * Tiroirs de miroirs par langue — PORTAGE EXACT de novobox.ts (audit 8.3,
+ * testé côté Nebula par tests/quickLanguageAndQuality.test.ts) : listes de la
+ * langue demandée d'abord (primary), les autres ensuite (secondary). Sama
+ * n'étiquette pas ses listes → tout est primary (comportement identique au
+ * bot WhatsApp sur ce catalogue).
+ */
+export interface MirrorListLabel {
+  host: string;
+  language: string;
+}
+
+export function splitMirrorsByLanguage(
+  episodes: Record<number, string[]> | undefined,
+  labels: Record<number, MirrorListLabel> | undefined,
+  epIndex: number,
+  language: string,
+): { primary: string[]; secondary: string[] } {
+  const primary: string[] = [];
+  const secondary: string[] = [];
+  const wantVf = (language || "").toUpperCase() === "VF";
+  const hasLabels = !!labels && Object.keys(labels).length > 0;
+  for (const listId of Object.keys(episodes || {}).map(Number).sort((a, b) => a - b)) {
+    const url = episodes?.[listId]?.[epIndex];
+    if (!url) continue;
+    const listIsVf = hasLabels ? /\bvf\b/i.test(labels?.[listId]?.language || "") : false;
+    const bucket = listIsVf === wantVf || !hasLabels ? primary : secondary;
+    if (!bucket.includes(url)) bucket.push(url);
+  }
+  if (primary.length === 0) return { primary: secondary, secondary: [] };
+  return { primary, secondary };
+}
+
 export function sanitizeFilename(name: string): string {
   return String(name || "anime")
     .replace(/[\\/:*?"<>|]+/g, "_")
@@ -162,19 +195,41 @@ export interface NvDownloadResult {
   sizeBytes: number;
 }
 
-/** Téléchargement avec repli miroirs (downloadWithAllMirrorsFallback — éprouvé). */
+/**
+ * Téléchargement — EXACTEMENT le batch novobox (9.18hhhh) : deux tiroirs
+ * (langue demandée puis autre langue), chacun via downloadWithAllMirrorsFallback
+ * (miroirs, qualité, chemin, 240 000 ms, progression), succès = fichier
+ * existant > 1000 octets. Zéro orchestration maison.
+ */
 export async function downloadEpisode(
-  mirrors: string[],
+  lists: Record<number, string[]>,
+  episode: number,
+  lang: string,
   filename: string,
   quality: string,
   onProgress: (percent: number, bytesDone?: number) => void,
 ): Promise<NvDownloadResult> {
   fs.mkdirSync(nvDownloadsDir(), { recursive: true });
   const filePath = path.join(nvDownloadsDir(), sanitizeFilename(filename));
-  const result = await downloadWithAllMirrorsFallback(mirrors, quality, filePath, 240_000, onProgress);
+  const { primary, secondary } = splitMirrorsByLanguage(lists, undefined, episode - 1, lang);
+  let hostName = "";
+  for (const tier of [primary, secondary]) {
+    if (tier.length === 0) continue;
+    try {
+      const result = await downloadWithAllMirrorsFallback(tier, quality, filePath, 240_000, onProgress);
+      let sizeBytes = 0;
+      try {
+        sizeBytes = fs.statSync(filePath).size;
+      } catch {}
+      if (result.success && fs.existsSync(filePath) && sizeBytes > 1000) {
+        return { ok: true, filePath, hostName: result.hostName, sizeBytes };
+      }
+      hostName = result.hostName;
+    } catch {}
+  }
   let sizeBytes = 0;
   try {
     sizeBytes = fs.statSync(filePath).size;
   } catch {}
-  return { ok: result.success && sizeBytes > 1000, filePath, hostName: result.hostName, sizeBytes };
+  return { ok: false, filePath, hostName, sizeBytes };
 }

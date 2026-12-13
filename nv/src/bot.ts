@@ -1,5 +1,6 @@
 import http from "http";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { TelegramApi, TgButton, TgUpdate, inlineKeyboard } from "./tg.js";
 import { isOwnerFrom } from "./access.js";
@@ -195,32 +196,46 @@ async function selectAnime(chatId: number, index: number): Promise<void> {
   }
   session.seasons = seasons;
 
-  // VF PAR DÉFAUT (owner 13/12) : si la langue par défaut n'est pas listée
-  // dans le panneau, sonde les sous-chemins frères (premier hit suffit).
+  // Parité novabox : la langue par défaut est prise telle quelle si le panneau
+  // la liste (zéro requête supplémentaire). Sinon, écran de langue IMMÉDIAT —
+  // la sonde des sous-chemins frères ne se fait qu'AU CLIC (comme le bot
+  // WhatsApp : jamais de sonde silencieuse qui gèle l'écran 10×8 s).
   const def = env.defaultLang;
-  const other = def === "VF" ? "VOSTFR" : "VF";
   const langs = new Set(
     seasons.map((s) => s.language).filter((l): l is "VF" | "VOSTFR" => l === "VF" || l === "VOSTFR"),
   );
-  if (!langs.has(def)) {
-    await api.sendMessage(chatId, `🔎 ${def} absent du panneau — sonde des sous-chemins frères…`);
-    seasons = await enrichSamaSeasons(seasons, def, { firstHit: true });
-    session.seasons = seasons;
-  }
-  const defSeasons = seasons.filter((s) => s.language === def);
-  if (defSeasons.length > 0) {
+  if (langs.has(def)) {
     session.lang = def;
     await showSeasons(chatId);
     return;
   }
-  // Défaut indisponible : l'autre langue, message honnête + bascule possible.
-  const otherSeasons = seasons.filter((s) => s.language === other);
-  if (otherSeasons.length === 0) {
+  if (langs.size === 0) {
     await api.sendMessage(chatId, "❌ Aucune saison exploitable pour ce titre (ni VF ni VOSTFR).");
     return;
   }
-  session.lang = other;
-  await showSeasons(chatId, `⚠️ ${def} indisponible pour ce titre — voici ${other}.`);
+  await showLangScreen(chatId);
+}
+
+/** Écran langue (novabox) : bouton sonde explicite — jamais de gel silencieux. */
+async function showLangScreen(chatId: number, messageId?: number): Promise<void> {
+  const session = sessionsOf(chatId);
+  if (!session.anime || !session.seasons) return;
+  const has = (l: "VF" | "VOSTFR") => session.seasons!.some((s) => s.language === l);
+  const def = env.defaultLang;
+  const rows: TgButton[][] = [
+    [
+      has("VF")
+        ? { text: "🇫🇷 VF", callback_data: encodeCb({ scope: "lang", lang: "VF" }) }
+        : { text: "🇫🇷 VF (sonde)", callback_data: encodeCb({ scope: "lang", lang: "VF" }) },
+      has("VOSTFR")
+        ? { text: "🇯🇵 VOSTFR", callback_data: encodeCb({ scope: "lang", lang: "VOSTFR" }) }
+        : { text: "🇯🇵 VOSTFR (sonde)", callback_data: encodeCb({ scope: "lang", lang: "VOSTFR" }) },
+    ],
+  ];
+  const title = session.anime.title ? truncate(session.anime.title, 50) : "Anime";
+  const text = `🎬 <b>${title}</b> — quelle version ? (défaut : ${def === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR"})`;
+  if (messageId) await editScreen(chatId, messageId, text, rows);
+  else await sendScreen(chatId, text, rows);
 }
 
 /** Écran saisons (filtré sur session.lang) + bascule de langue. */
@@ -454,9 +469,8 @@ async function startBatch(chatId: number, quality: string): Promise<void> {
 
   for (const ep of sel) {
     const filename = buildEpisodeFilename(session.anime.title, lang, quality, `S${seasonTag.padStart(2, "0")}`, ep);
-    const mirrors = mirrorsForEpisode(session.lists, ep);
     const line = ctx.lines.get(ep)!;
-    if (mirrors.length === 0) {
+    if (!mirrorsForEpisode(session.lists, ep).length) {
       line.state = "fail";
       line.text = `❌ E${String(ep).padStart(2, "0")} · aucun player`;
       ctx.remaining -= 1;
@@ -468,8 +482,15 @@ async function startBatch(chatId: number, quality: string): Promise<void> {
       label: filename,
       run: async (report) => {
         line.state = "run";
+        // Parité novabox (audit 8.50/8.51) : ne pas lancer un pipeline quand
+        // la RAM du conteneur est tendue — l'OOM-killer tuait les batchs
+        // entiers. On PAUSE et on réessaie au lieu de mourir.
+        for (let guard = 0; guard < 6 && os.freemem() < 200 * 1048576; guard++) {
+          log(`RAM tendue (${Math.round(os.freemem() / 1048576)} Mo libres) — pause 10 s (garde novabox 8.50)`);
+          await new Promise((r) => setTimeout(r, 10_000));
+        }
         let lastProgress = 0;
-        const result = await downloadEpisode(mirrors, filename, quality, (percent, bytesDone) => {
+        const result = await downloadEpisode(session.lists ?? {}, ep, lang, filename, quality, (percent, bytesDone) => {
           report(percent, bytesDone ? `${(bytesDone / 1048576).toFixed(1)} Mo` : undefined);
           const now = Date.now();
           if (now - lastProgress > 1500 && percent < 100) {
@@ -486,18 +507,22 @@ async function startBatch(chatId: number, quality: string): Promise<void> {
           line.state = "fail";
           line.text = `❌ ${tag} · échec (miroirs)`;
         } else {
-          const sent = await api.sendDocument(chatId, result.filePath, filename);
+          // Parité novabox : on n'uploade JAMAIS un gros fichier — la limite
+          // Bot API (50 Mo) est contrôlée AVANT la lecture (sinon : minutes
+          // perdues + pic RAM). <= 45 Mo → envoi direct, sinon lien.
+          const directOk = result.sizeBytes > 0 && result.sizeBytes <= 45 * 1048576;
+          const sent = directOk ? await api.sendDocument(chatId, result.filePath, filename) : false;
           if (sent) {
             line.state = "sent";
             line.text = `✅ ${tag} · ${sizeMB} Mo · envoyé ↑`;
           } else if (env.publicUrl) {
             const record = links.register(result.filePath, filename);
             line.state = "link";
-            line.text = `✅ ${tag} · ${sizeMB} Mo · lien 30 min`;
+            line.text = directOk ? `✅ ${tag} · ${sizeMB} Mo · lien 30 min` : `✅ ${tag} · ${sizeMB} Mo · lien (30 min)`;
             ctx.links.push({ episode: ep, label: `${tag} — ${sizeMB} Mo`, url: `${env.publicUrl}/d/${record.token}` });
           } else {
             line.state = "heavy";
-            line.text = `⚠️ ${tag} · ${sizeMB} Mo · &gt;50 Mo sans NV_PUBLIC_URL`;
+            line.text = `⚠️ ${tag} · ${sizeMB} Mo · lien impossible sans NV_PUBLIC_URL`;
           }
         }
         ctx.remaining -= 1;
@@ -748,7 +773,7 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
           else await showMenu(chatId, messageId);
         } else if (cb.to === "lang") {
           session.lang = undefined;
-          await showSeasons(chatId);
+          await showLangScreen(chatId, messageId);
         } else if (cb.to === "sez") {
           await showSeasons(chatId);
         } else if (cb.to === "grid") {
@@ -911,6 +936,15 @@ server.listen(env.mediaPort, "127.0.0.1", () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 let stopping = false;
+// « ça ne crash jamais » (owner 13/12, parité bot WhatsApp) : toute erreur
+// non capturée est LOGGÉE et le bot continue. Le superviseur reste le filet
+// de sécurité ultime (exit → relance), mais on ne meurt plus d'un accident.
+process.on("uncaughtException", (err) => {
+  log(`erreur non capturée (ignorée, le bot continue) : ${err?.message || err}`);
+});
+process.on("unhandledRejection", (reason) => {
+  log(`rejet non géré (ignoré, le bot continue) : ${String(reason)}`);
+});
 process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
@@ -919,14 +953,28 @@ process.on("SIGTERM", () => {
   setTimeout(() => process.exit(0), 3000).unref();
 });
 
-async function main(): Promise<void> {
-  const me = await api.getMe().catch(() => null);
-  if (!me) {
-    console.error("[nv] getMe a échoué — vérifie NV_TELEGRAM_TOKEN (le bot redémarre).");
-    process.exit(1);
+/**
+ * getMe en boucle : une micro-coupure réseau ne doit JAMAIS tuer le bot
+ * (terrain 13/12 : exit(1) sur un getMe passager → plantage visible).
+ * Comportement du bot WhatsApp : on retente, indéfiniment, en décalant.
+ */
+async function connectForever(): Promise<void> {
+  let delay = 3000;
+  while (!stopping) {
+    const me = await api.getMe().catch(() => null);
+    if (me) {
+      log(`bot Telegram connecté : @${me.username ?? "?"} (owner ${env.ownerId})`);
+      return;
+    }
+    log(`getMe indisponible (jeton/réseau ?) — nouvel essai dans ${Math.round(delay / 1000)} s`);
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(delay * 2, 60_000);
   }
-  log(`bot Telegram connecté : @${me.username ?? "?"} (owner ${env.ownerId})`);
-  log(`mode lien : ${env.publicUrl ? env.publicUrl : "envoi direct seul (< 50 Mo)"}`);
+}
+
+async function main(): Promise<void> {
+  await connectForever();
+  log(`mode lien : ${env.publicUrl ? env.publicUrl : "envoi direct seul (liens pour les gros fichiers)"}`);
   // P2 : commandes visibles au « / » + menu ☰ (owner 13/12).
   await api.setMyCommands(BOT_COMMANDS);
   log(`commandes enregistrées (${BOT_COMMANDS.length})`);
