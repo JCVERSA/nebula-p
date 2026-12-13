@@ -476,6 +476,57 @@ export function searchSamaCatalog(entries: SamaCatalogEntry[], query: string): S
   return scored.slice(0, 20).map((x) => x.r);
 }
 
+/**
+ * 9.39 — titre lisible dérivé du slug (même règle que le vivier trends du
+ * bot nv ; le sitemap ne porte QUE les slugs — le vrai titre stylisé est
+ * affiché par la fiche elle-même à l'ouverture).
+ */
+export function titleFromSlug(slug: string): string {
+  return slug
+    .split("-")
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+/**
+ * 9.39 — PUR : TOUT le catalogue depuis le sitemap.xml du site (UNE
+ * requête, zéro pagination). Terrain 13/12 : la page /catalogue/ est
+ * PAGINÉE (≈ 46 fiches/page) — « Tokyo Revengers », « Naruto », « Soul
+ * Eater » étaient introuvables (lettres N/S/T). Le sitemap liste toutes
+ * les URLs : on ne garde que les RACINES de fiches officielles (les URLs
+ * de saison/langue — saisonN, film, oav, vf, vostfr, va, vj… — sont
+ * exclues par le filtre de chemin).
+ */
+export function parseSamaSitemap(xml: string, origin: string): SamaCatalogEntry[] {
+  const entries: SamaCatalogEntry[] = [];
+  const seen = new Set<string>();
+  const base = String(origin || "").replace(/\/+$/, "");
+  const locRe = /<loc>\s*([^<\s]+)\s*<\/loc>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = locRe.exec(String(xml || ""))) !== null) {
+    let u: URL;
+    try {
+      u = new URL(m[1], `${base}/`);
+    } catch {
+      continue;
+    }
+    if (!isOfficialSamaHost(u.host)) continue;
+    const sm = /^\/catalogue\/([a-z0-9.-]+)\/?$/i.exec(u.pathname);
+    if (!sm) continue;
+    const slug = sm[1].toLowerCase().replace(/\.+$/, "");
+    if (slug.length < 2 || seen.has(slug)) continue;
+    seen.add(slug);
+    entries.push({
+      title: titleFromSlug(slug),
+      url: `${u.origin}/catalogue/${slug}/`,
+      subtitle: "",
+    });
+    if (entries.length >= 10_000) break;
+  }
+  return entries;
+}
+
 const SAMA_CATALOG_TTL_MS = 6 * 60 * 60_000;
 let samaCatalogCache: { at: number; entries: SamaCatalogEntry[] } | null = null;
 let samaCatalogInflight: Promise<SamaCatalogEntry[]> | null = null;
@@ -491,6 +542,35 @@ async function getSamaCatalog(samaBase: string): Promise<SamaCatalogEntry[]> {
   }
   if (samaCatalogInflight) return samaCatalogInflight;
   samaCatalogInflight = (async () => {
+    // 9.39 : SITEMAP d'abord — TOUT le catalogue en UNE requête (la page
+    // /catalogue/ est paginée : ~46 fiches par page seulement).
+    try {
+      const res = await withNetworkRetry(
+        () =>
+          axios.get(`${samaBase}/sitemap.xml`, {
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            },
+            timeout: 15_000,
+            validateStatus: () => true,
+            ...animeProxyOptions()
+          }),
+        { label: "lecture sitemap" }
+      );
+      if (res.status === 200) {
+        const entries = parseSamaSitemap(String(res.data ?? ""), samaBase);
+        if (entries.length > 0) {
+          samaCatalogCache = { at: Date.now(), entries };
+          console.log(`[NOVABOX] anime-sama catalogue (sitemap) : ${entries.length} fiches indexées`);
+          return entries;
+        }
+        console.warn(`[NOVABOX] anime-sama sitemap : 200 mais ${entries.length} fiche(s) — structure changée ?`);
+      }
+    } catch (e: any) {
+      console.warn(`[nv] sitemap indisponible : ${e?.code || e?.message || e} — repli page catalogue`);
+    }
+    // Repli : page /catalogue/ (partielle — 1re page) si le sitemap échoue.
     try {
       const res = await withNetworkRetry(
         () =>
@@ -532,6 +612,23 @@ async function getSamaCatalog(samaBase: string): Promise<SamaCatalogEntry[]> {
     }
   })();
   return samaCatalogInflight;
+}
+
+/**
+ * 9.39 — préchauffage : indexe le catalogue (sitemap) depuis le principal
+ * puis le domaine résolu. Appelé au boot du bot nv (tâche de fond) : la
+ * première recherche de l'utilisateur est déjà complète. Ne jette jamais.
+ */
+export async function warmSamaCatalog(): Promise<number> {
+  const primary = samaPrimaryOrigin();
+  const resolved = normalizeSamaOrigin(await ensureSamaOrigin());
+  for (const base of [primary, ...(resolved && resolved !== primary ? [resolved] : [])]) {
+    try {
+      const entries = await getSamaCatalog(base);
+      if (entries.length > 0) return entries.length;
+    } catch {}
+  }
+  return 0;
 }
 
 async function searchAnimeSama(query: string): Promise<SourceSearchResult[]> {

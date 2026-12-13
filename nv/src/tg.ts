@@ -189,6 +189,17 @@ export class TelegramApi {
       // nouvel essai (jamais de boucle).
       const flood = e instanceof TelegramError && (e.httpStatus === 429 || /too many requests/i.test(e.message));
       if (flood) {
+        // 9.39 : une ÉDITION floodée ne retente PAS — gel immédiat de
+        // TOUTES les éditions pendant le retry_after (la progression n'est
+        // pas essentielle ; le débit reste aux liens et aux réponses).
+        // Terrain : ~80 « Telegram flood (editMessageText) » en cascade —
+        // chaque édition payait un retry de 10-11 s pour rien.
+        if (method === "editMessageText" || method === "editMessageCaption") {
+          const w = parseRetryAfterMs(e.message);
+          this.editsFrozenUntil = Math.max(this.editsFrozenUntil, Date.now() + w);
+          console.warn(`[nv] Telegram flood — éditions gelées ${Math.round(w / 1000)} s (débit laissé aux réponses et liens)`);
+          throw e; // le catch de l'appelant rend « rien à faire » (true)
+        }
         const wait = parseRetryAfterMs(e.message);
         console.warn(`[nv] Telegram flood — nouvel essai dans ${Math.round(wait / 1000)} s (${method})`);
         await new Promise((r) => setTimeout(r, wait));

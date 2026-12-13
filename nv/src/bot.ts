@@ -42,6 +42,7 @@ import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamEx
 import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot } from "./ui.js";
 import { loadSettings, saveSettings, type NvSettings } from "./store.js";
 import { fetchTrending, lastTrendsError, pickRandom, slugToTitle, type TrendEntry } from "./trends.js";
+import { warmSamaCatalog } from "../../src/bot/services/animeSources.js";
 import { buildInlineResults, inlinePage, type InlineAnime } from "./inline.js";
 import { samaOrigin } from "../../src/bot/services/samaOrigin.js";
 import {
@@ -2280,6 +2281,13 @@ async function main(): Promise<void> {
   log(`mode lien : ${env.publicUrl ? env.publicUrl : "envoi direct seul (< 45 Mo)"}`);
   await api.setMyCommands(BOT_COMMANDS);
   log(`commandes enregistrées (${BOT_COMMANDS.length})`);
+  // 9.39 : préchauffage du catalogue (sitemap : TOUT le site en UNE
+  // requête) en tâche de fond — la 1re recherche de l'owner est déjà
+  // complète (terrain : la page catalogue est paginée, ~46 fiches/page).
+  runGuarded("préchauffage catalogue", async () => {
+    const n = await warmSamaCatalog();
+    if (n > 0) log(`catalogue prêt : ${n} fiches (sitemap)`);
+  });
   // 9.26 (phase 4) : surveillance des suivis — premier passage à 3 min (pose
   // des baselines), puis toutes les 30 min (pacing interne, plafonné).
   setTimeout(() => void watchlistTick(), WATCH_FIRST_TICK_MS).unref();

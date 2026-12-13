@@ -228,6 +228,22 @@ d'envoi et Retry-After 429 conservés.
   déclenche JAMAIS un sendMessage de secours — le débit reste aux liens et
   aux réponses.
 
+### 9.39 — catalogue COMPLET via sitemap + gel immédiat des éditions floodées
+
+- Terrain (owner) : « catalogue : 46 fiches indexées » puis 0 résultat pour
+  « tokyo revengers » / « Naruto » / « soul eater » — la page /catalogue/
+  est **paginée** (≈ 46 fiches/page, A→Z) : les lettres N/S/T n'étaient
+  tout simplement pas indexées ;
+- **source complète = le `sitemap.xml` du site** : TOUT le catalogue en
+  UNE requête (racines de fiches uniquement — saisons/langues/fraude
+  exclus, slugs à points inclus), cache 6 h, repli page catalogue si le
+  sitemap échoue ;
+- **préchauffage au boot** du bot nv : l'index complet est prêt avant la
+  première recherche ;
+- éditions floodées : **gel immédiat** dans l'adaptateur (le 429 d'une
+  édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
+  « flood (editMessageText) ») ; les liens et réponses gardent le débit.
+
 ### 9.32 — Favoris, historique, profil, Download Manager 2.0
 
 - **⭐ Favoris** : bouton sur chaque fiche (indépendant des suivis), liste

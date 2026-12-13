@@ -837,4 +837,25 @@ describe("nv — 9.38 : recherche sur le PRINCIPAL d'abord + éditions sous budg
     expect(originSrc).toContain('verdict === "reject"');
   });
 });
+
+describe("nv — 9.39 : catalogue complet (sitemap) + gel immédiat des éditions floodées", () => {
+  it("préchauffage au boot : l'index complet est prêt avant la 1re recherche", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    expect(botSrc).toContain("warmSamaCatalog");
+    expect(botSrc).toContain("préchauffage catalogue");
+    const src = fs.readFileSync(path.join(repoRootDir, "src", "bot", "services", "animeSources.ts"), "utf-8");
+    // Sitemap = source COMPLÈTE en une requête ; page paginée = repli.
+    expect(src).toContain("parseSamaSitemap");
+    expect(src).toContain("/sitemap.xml");
+    expect(src).toContain("lecture sitemap");
+  });
+
+  it("édition floodée : gel IMMÉDIAT (plus de retry de 10-11 s par édition)", async () => {
+    const tgSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "tg.ts"), "utf-8");
+    // Le 429 d'une édition est intercepté DANS call() : gel + throw (le
+    // catch de l'appelant rend true) — jamais le retry générique.
+    expect(tgSrc).toContain('method === "editMessageText" || method === "editMessageCaption"');
+    expect(tgSrc).toContain("throw e; // le catch de l'appelant rend");
+  });
+});
 });

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { parseSamaCatalog, searchSamaCatalog, type SamaCatalogEntry } from "../src/bot/services/animeSources.js";
+import {
+  parseSamaCatalog,
+  parseSamaSitemap,
+  searchSamaCatalog,
+  titleFromSlug,
+  type SamaCatalogEntry,
+} from "../src/bot/services/animeSources.js";
 
 /**
  * 9.36 — recherche anime-sama par la page /catalogue/ RÉELLE.
@@ -102,4 +108,49 @@ describe("9.36 — searchSamaCatalog (pur) : filtrage local + pertinence", () =>
     }));
     expect(searchSamaCatalog(many, "xyz")).toHaveLength(20);
   });
+
+describe("9.39 — sitemap : TOUT le catalogue en UNE requête (terrain : pagination)", () => {
+  const SITEMAP = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://anime-sama.tv/</loc><lastmod>2026-12-11</lastmod></url>
+  <url><loc>https://anime-sama.tv/catalogue/</loc></url>
+  <url><loc>https://anime-sama.tv/catalogue/tokyo-revengers/</loc></url>
+  <url><loc>https://anime-sama.tv/catalogue/naruto/</loc></url>
+  <url><loc>https://anime-sama.tv/catalogue/soul-eater/</loc></url>
+  <!-- URLs de saison/langue : exclues (seules les RACINES sont des fiches) -->
+  <url><loc>https://anime-sama.tv/catalogue/tokyo-revengers/saison4/vf/</loc></url>
+  <url><loc>https://anime-sama.tv/catalogue/tougen-anki/saison1/vostfr/</loc></url>
+  <url><loc>https://anime-sama.tv/catalogue/the-tunnel-to-summer-the-exit-of-goodbye/film/vf/</loc></url>
+  <!-- slug avec point (constaté : 2.43-seiin-koukou-danshi-volley-bu) -->
+  <url><loc>https://anime-sama.tv/catalogue/2.43-seiin-koukou-danshi-volley-bu/</loc></url>
+  <!-- doublon + domaine frauduleux -->
+  <url><loc>https://anime-sama.tv/catalogue/naruto/</loc></url>
+  <url><loc>https://anime-sama.com/catalogue/fake/</loc></url>
+</urlset>`;
+
+  it("racines officielles uniquement : saisons/films/langues exclus, doublons et fraude rejetés", () => {
+    const entries = parseSamaSitemap(SITEMAP, "https://anime-sama.tv");
+    expect(entries.map((e) => e.url)).toEqual([
+      "https://anime-sama.tv/catalogue/tokyo-revengers/",
+      "https://anime-sama.tv/catalogue/naruto/",
+      "https://anime-sama.tv/catalogue/soul-eater/",
+      "https://anime-sama.tv/catalogue/2.43-seiin-koukou-danshi-volley-bu/",
+    ]);
+    expect(titleFromSlug("tokyo-revengers")).toBe("Tokyo Revengers");
+    expect(titleFromSlug("2.43-seiin-koukou-danshi-volley-bu")).toBe("2.43 Seiin Koukou Danshi Volley Bu");
+  });
+
+  it("LE cas terrain : « tokyo revengers », « naruto », « soul eater » TROUVÉS (lettres N/S/T)", () => {
+    const entries = parseSamaSitemap(SITEMAP, "https://anime-sama.tv");
+    expect(searchSamaCatalog(entries, "tokyo revengers")).toHaveLength(1);
+    expect(searchSamaCatalog(entries, "naruto")).toHaveLength(1);
+    expect(searchSamaCatalog(entries, "soul eater")).toHaveLength(1);
+    expect(searchSamaCatalog(entries, "zzz")).toHaveLength(0);
+  });
+
+  it("sitemap vide/cassé → [] (le repli page catalogue prend le relais)", () => {
+    expect(parseSamaSitemap("", "https://anime-sama.tv")).toEqual([]);
+    expect(parseSamaSitemap("<html>pas un sitemap</html>", "https://anime-sama.tv")).toEqual([]);
+  });
+});
 });
