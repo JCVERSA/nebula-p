@@ -34,7 +34,7 @@ export type NvCallback =
   | { scope: "trends" } // 🔥 trends, première page
   | { scope: "trendspage"; page: number } // 🔥 trends, page N
   | { scope: "random" } // 🎲 autre pioche
-  | { scope: "library" } // 📚 bibliothèque (lots)
+  | { scope: "library" } // 📚 bibliothèque (espace personnel)
   | { scope: "settings" } // ⚙️ paramètres
   | { scope: "setlang"; lang: "VF" | "VOSTFR" } // langue par défaut
   | { scope: "notify" } // notifications on/off
@@ -42,7 +42,25 @@ export type NvCallback =
   | { scope: "unwatch" } // 🔕 ne plus suivre
   | { scope: "watchopen"; index: number } // ouvrir un suivi
   | { scope: "watchdel"; index: number } // retirer un suivi
-  | { scope: "watchnotify"; index: number }; // 🔔/🔕 un suivi
+  | { scope: "watchnotify"; index: number } // 🔔/🔕 un suivi
+  // 9.32 (phases 3-7) : favoris, historique, profil, relance d'échecs.
+  | { scope: "fav" } // ⭐ ajouter aux favoris
+  | { scope: "unfav" } // retirer des favoris
+  | { scope: "favmenu" } // ouvrir la liste des favoris
+  | { scope: "favpage"; page: number }
+  | { scope: "favopen"; index: number }
+  | { scope: "favdel"; index: number }
+  | { scope: "favset"; key: "lang" | "format" | "sort"; value: string }
+  | { scope: "favsearch" } // chercher DANS les favoris
+  | { scope: "hist"; tab: "search" | "view" | "dl" }
+  | { scope: "histopen"; index: number }
+  | { scope: "histsearch"; index: number }
+  | { scope: "histdel"; index: number }
+  | { scope: "histclear" } // confirmation
+  | { scope: "histclear!" } // GO
+  | { scope: "profile" } // 👤 Mon profil
+  | { scope: "watchmenu" } // ouvrir Mes suivis (navigation inline)
+  | { scope: "dlretry" }; // relancer les épisodes échoués du dernier lot
 
 export function encodeCb(cb: NvCallback): string {
   switch (cb.scope) {
@@ -106,6 +124,40 @@ export function encodeCb(cb: NvCallback): string {
       return `wx|${cb.index}`;
     case "watchnotify":
       return `wn|${cb.index}`;
+    case "fav":
+      return "f+";
+    case "unfav":
+      return "f-";
+    case "favmenu":
+      return "F";
+    case "favpage":
+      return `Fp|${cb.page}`;
+    case "favopen":
+      return `Fo|${cb.index}`;
+    case "favdel":
+      return `Fx|${cb.index}`;
+    case "favset":
+      return `Fs|${cb.key}=${cb.value}`;
+    case "favsearch":
+      return "FR";
+    case "hist":
+      return `H|${cb.tab === "search" ? "s" : cb.tab === "view" ? "v" : "d"}`;
+    case "histopen":
+      return `Ho|${cb.index}`;
+    case "histsearch":
+      return `Hq|${cb.index}`;
+    case "histdel":
+      return `Hx|${cb.index}`;
+    case "histclear":
+      return "HC";
+    case "histclear!":
+      return "HX";
+    case "profile":
+      return "u";
+    case "watchmenu":
+      return "W";
+    case "dlretry":
+      return "R2";
   }
 }
 
@@ -174,6 +226,46 @@ export function decodeCb(data: string): NvCallback | null {
       return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "watchdel", index: Number(parts[1]) } : null;
     case "wn":
       return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "watchnotify", index: Number(parts[1]) } : null;
+    case "f+":
+      return { scope: "fav" };
+    case "f-":
+      return { scope: "unfav" };
+    case "F":
+      return { scope: "favmenu" };
+    case "Fp":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "favpage", page: Number(parts[1]) } : null;
+    case "Fo":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "favopen", index: Number(parts[1]) } : null;
+    case "Fx":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "favdel", index: Number(parts[1]) } : null;
+    case "Fs": {
+      if (parts.length !== 2) return null;
+      const m = /^(lang|format|sort)=(.+)$/.exec(parts[1]);
+      if (!m) return null;
+      return { scope: "favset", key: m[1] as "lang" | "format" | "sort", value: m[2] };
+    }
+    case "FR":
+      return { scope: "favsearch" };
+    case "H":
+      return parts[1] === "s" || parts[1] === "v" || parts[1] === "d"
+        ? { scope: "hist", tab: parts[1] === "s" ? "search" : parts[1] === "v" ? "view" : "dl" }
+        : { scope: "hist", tab: "view" };
+    case "Ho":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histopen", index: Number(parts[1]) } : null;
+    case "Hq":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histsearch", index: Number(parts[1]) } : null;
+    case "Hx":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histdel", index: Number(parts[1]) } : null;
+    case "HC":
+      return { scope: "histclear" };
+    case "HX":
+      return { scope: "histclear!" };
+    case "u":
+      return { scope: "profile" };
+    case "W":
+      return { scope: "watchmenu" };
+    case "R2":
+      return { scope: "dlretry" };
     default:
       return null;
   }

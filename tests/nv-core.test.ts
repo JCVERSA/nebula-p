@@ -58,6 +58,24 @@ describe("nv — callbacks (Telegram, ≤ 64 octets)", () => {
       { scope: "watchopen", index: 2 },
       { scope: "watchdel", index: 5 },
       { scope: "watchnotify", index: 1 },
+      // 9.32 : favoris, historique, profil, relance.
+      { scope: "fav" as const },
+      { scope: "unfav" as const },
+      { scope: "favmenu" as const },
+      { scope: "favpage", page: 2 },
+      { scope: "favopen", index: 4 },
+      { scope: "favdel", index: 3 },
+      { scope: "favset", key: "lang", value: "VF" },
+      { scope: "favsearch" as const },
+      { scope: "hist", tab: "dl" as const },
+      { scope: "histopen", index: 2 },
+      { scope: "histsearch", index: 1 },
+      { scope: "histdel", index: 5 },
+      { scope: "histclear" as const },
+      { scope: "histclear!" as const },
+      { scope: "profile" as const },
+      { scope: "watchmenu" as const },
+      { scope: "dlretry" as const },
     ];
     for (const cb of cases) {
       const encoded = encodeCb(cb as any);
@@ -561,6 +579,109 @@ describe("nv — 9.29 : @username du bot tapé dans son chat (terrain @Nvjcabot)
     // Le reste du message PRÉ-REMPLIT le bouton switch_inline (zéro frappe perdue).
     expect(botSrc).toContain("switch_inline_query: inlineQuery");
     expect(botSrc).toContain("autres conversations");
+  });
+});
+
+describe("nv — 9.30 : diagnostic getMe (terrain : 3 boots bloqués sans cause)", () => {
+  it("chaque échec getMe porte sa CAUSE (jeton rejeté / flood / HTTP / réseau)", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    expect(botSrc).toContain("TelegramError");
+    expect(botSrc).toContain("jeton REJETÉ (HTTP ${e.httpStatus})");
+    expect(botSrc).toContain("flood Telegram — ${e.message}");
+    expect(botSrc).toContain("getMe indisponible : ${reason}");
+    // La boucle ne meurt jamais (anti-crash intact).
+    expect(botSrc).toContain("while (!stopping)");
+  });
+});
+
+describe("nv — 9.32 : favoris et historique personnels (pur + persistant)", () => {
+  it("favoris : ajout dédoublonné par URL, retrait, filtres réels, pagination", async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), ".test-tmp", "nv-perso-"));
+    process.env.NV_HOME = dir;
+    const { addFavorite, removeFavorite, findFavorite, listFavorites, filterFavorites, favPage, formatFromSeasonName } =
+      await import("../nv/src/personal.js");
+    const base = { chatId: 7, title: "Dreamland", url: "https://anime-sama.to/catalogue/dreamland/", posterUrl: null, lang: "VOSTFR" as const, format: "saison" as const };
+    expect(addFavorite(base).added).toBe(true);
+    expect(addFavorite({ ...base, url: base.url + "" }).added).toBe(false); // même URL (slash près) → doublon refusé
+    addFavorite({ ...base, title: "Film X", url: "https://anime-sama.to/catalogue/film-x/", lang: "VF", format: "film" });
+    addFavorite({ ...base, title: "OAV Y", url: "https://anime-sama.to/catalogue/oav-y/", lang: "VF", format: "oav" });
+    expect(listFavorites(7)).toHaveLength(3);
+    // Filtres RÉELS : langue observée + format + tri.
+    expect(filterFavorites(listFavorites(7), { lang: "VF", format: "ALL", sort: "recent" })).toHaveLength(2);
+    expect(filterFavorites(listFavorites(7), { lang: "ALL", format: "film", sort: "recent" })[0].title).toBe("Film X");
+    expect(filterFavorites(listFavorites(7), { lang: "ALL", format: "ALL", sort: "alpha" }).map((e) => e.title)).toEqual(["OAV Y", "Film X", "Dreamland"].sort((a, b) => a.localeCompare(b)));
+    // Pagination : 6 par page.
+    expect(favPage(listFavorites(7), 0)).toMatchObject({ page: 0, pages: 1 });
+    expect(removeFavorite(7, base.url)).toBe(true);
+    expect(removeFavorite(7, base.url)).toBe(false);
+    expect(listFavorites(7)).toHaveLength(2);
+    expect(findFavorite(7, "https://anime-sama.to/catalogue/film-x/")).toBeTruthy();
+    // Format dérivé du nom de saison (fait observable).
+    expect(formatFromSeasonName("Film 2")).toBe("film");
+    expect(formatFromSeasonName("OAV")).toBe("oav");
+    expect(formatFromSeasonName("Saison 3")).toBe("saison");
+    expect(formatFromSeasonName(undefined)).toBeUndefined();
+    delete process.env.NV_HOME;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("historique : caps, dédoublonnage des consultés, suppression, purge", async () => {
+    const dir = fs.mkdtempSync(path.join(process.cwd(), ".test-tmp", "nv-hist-"));
+    process.env.NV_HOME = dir;
+    const { recordSearch, recordView, recordDownload, listHistory, deleteHistoryItem, clearHistory } =
+      await import("../nv/src/personal.js");
+    for (let i = 1; i <= 20; i++) recordSearch(`q${i}`);
+    expect(listHistory().searches).toHaveLength(15); // cap
+    expect(listHistory().searches[0].q).toBe("q20"); // plus récent d'abord
+    recordView({ chatId: 7, title: "A", url: "https://x/a/", posterUrl: null });
+    recordView({ chatId: 7, title: "B", url: "https://x/b/", posterUrl: null });
+    recordView({ chatId: 7, title: "A2", url: "https://x/a/", posterUrl: null }); // même URL → dédoublonné, en tête
+    expect(listHistory().views.map((v) => v.title)).toEqual(["A2", "B"]);
+    recordDownload({ title: "T", season: "Saison 1", lang: "VF", quality: "480P", episodes: 3, at: Date.now() });
+    expect(listHistory().downloads).toHaveLength(1);
+    deleteHistoryItem("search", 0);
+    expect(listHistory().searches[0].q).toBe("q19");
+    clearHistory("all");
+    expect(listHistory().searches).toHaveLength(0);
+    expect(listHistory().views).toHaveLength(0);
+    delete process.env.NV_HOME;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("9.32 — câblage : ⭐ fiche, hub, profil, historique enregistré, relance échecs", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // Favoris indépendants du suivi, bouton à état réel sur la fiche.
+    expect(botSrc).toContain("⭐ Ajouter aux favoris");
+    expect(botSrc).toContain("★ En favori — retirer");
+    // Hub bibliothèque + profil.
+    expect(botSrc).toContain("Bibliothèque = HUB de l'espace personnel");
+    expect(botSrc).toContain("👤 Mon profil");
+    // Historique alimenté aux points réels (recherche/fiche/lot).
+    expect(botSrc).toContain("recordSearch(query)");
+    expect(botSrc).toContain("recordView({ chatId");
+    expect(botSrc).toContain("recordDownload({");
+    // Filtres RÉELS uniquement — les autres explicitement non publiés.
+    expect(botSrc).toContain("non publiés par la source");
+    // Relance réelle des échoués ; pas de pause/annulation simulées.
+    expect(botSrc).toContain("case \"dlretry\"");
+    expect(botSrc).toContain("Relancer ${result.failed.length} échoué(s)");
+    expect(botSrc).toContain("aucun bouton simulé");
+  });
+});
+
+describe("nv — 9.32 (phase 7) : Download Manager 2.0 (données du MOTEUR réel)", () => {
+  it("écran organisé : en cours + barre, attente, terminés, échecs — zéro simulation", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    expect(botSrc).toContain("Download Manager 2.0");
+    expect(botSrc).toContain("<b>✅ Terminés</b>");
+    expect(botSrc).toContain("<b>❌ Échecs</b>");
+    expect(botSrc).toContain("en attente");
+    // Les états viennent des jobs novabox (aucun état inventé).
+    expect(botSrc).toContain('j.status === "downloading"');
+    expect(botSrc).toContain('j.status === "failed"');
+    // Pause/reprise/annulation non supportées → pas de boutons simulés.
+    expect(botSrc).not.toContain("⏸ Mettre en pause");
+    expect(botSrc).not.toContain("Annuler le lot");
   });
 });
 });

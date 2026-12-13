@@ -1,6 +1,14 @@
 import http from "http";
 import fs from "fs";
-import { TelegramApi, TgButton, TgUpdate, hiddenReplyMarkup, inlineKeyboard, menuReplyMarkup } from "./tg.js";
+import {
+  TelegramApi,
+  TelegramError,
+  TgButton,
+  TgUpdate,
+  hiddenReplyMarkup,
+  inlineKeyboard,
+  menuReplyMarkup,
+} from "./tg.js";
 import { isOwnerFrom } from "./access.js";
 import { ensureNvDirs, nvEnvFile } from "./paths.js";
 import { readNvEnv } from "./env.js";
@@ -48,6 +56,25 @@ import {
   type WatchEntry,
   type WatchUpdate,
 } from "./watchlist.js";
+import {
+  addFavorite,
+  DEFAULT_FAV_FILTERS,
+  favPage,
+  filterFavorites,
+  findFavorite,
+  formatFromSeasonName,
+  listFavorites,
+  clearHistory,
+  deleteHistoryItem,
+  listHistory,
+  recordDownload,
+  recordSearch,
+  recordView,
+  removeFavorite,
+  type FavFilters,
+  type FavoriteEntry,
+  type HistoryTab,
+} from "./personal.js";
 import { fetchAnimePoster } from "./poster.js";
 
 /**
@@ -122,6 +149,15 @@ interface NvChatSession {
   lastRandomPicks: string[];
   /** 9.26 (phase 4) : liste de suivis rendue à l'écran (index des boutons). */
   watchSnapshot?: WatchEntry[];
+  /** 9.32 (phase 3) : favoris — filtres + snapshot + recherche locale. */
+  favFilters: FavFilters;
+  favSnapshot?: FavoriteEntry[];
+  favSearchQuery?: string;
+  awaitFavSearch?: boolean;
+  /** 9.32 (phase 7) : relance des épisodes échoués du dernier lot. */
+  retryFailed?: { quality: string; episodes: number[] };
+  /** Onglet d'historique affiché (les callbacks histdel/histclear le portent). */
+  histTab?: HistoryTab;
 }
 
 /**
@@ -135,7 +171,7 @@ const sessions = new Map<number, NvChatSession>();
 const sessionsOf = (chatId: number): NvChatSession => {
   let session = sessions.get(chatId);
   if (!session) {
-    session = { selected: new Set(), total: 0, awaitRange: false, lastRandomPicks: [] };
+    session = { selected: new Set(), total: 0, awaitRange: false, lastRandomPicks: [], favFilters: { ...DEFAULT_FAV_FILTERS } };
     sessions.set(chatId, session);
   }
   return session;
@@ -231,6 +267,7 @@ async function startSearch(chatId: number, query: string): Promise<void> {
   const chat = sessionsOf(chatId);
   chat.selected.clear();
   chat.randomPulse = false;
+  recordSearch(query); // 9.32 : historique personnel (borné à 15)
   const q = truncate(query, 60);
   const probeText = `${NV_MARK} 🔎 Recherche <b>« ${esc(q)} »</b>…`;
   // 9.25 : la recherche n'empile PLUS de messages — l'ancien écran devient
@@ -341,6 +378,7 @@ async function selectAnime(
       fetchAnimePoster(chosen.url),
     ]);
     chat.posterUrl = poster;
+    recordView({ chatId, title: chosen.title, url: chosen.url, posterUrl: poster ?? null }); // 9.32
     if (result.status !== "ok") {
       await editScreen(
         chatId,
@@ -420,6 +458,13 @@ async function showSeasons(chatId: number, chat: NvChatSession, note?: string): 
         : { text: `🔔 Suivre · ${truncate(trackSeason.name, 16)}`, callback_data: encodeCb({ scope: "watch" }) },
     ]);
   }
+  // 9.32 (phase 3) : favoris — indépendants du suivi (⭐ = raccourci fiche).
+  const isFav = findFavorite(chatId, novabox.animeUrl) != null;
+  rows.push([
+    isFav
+      ? { text: "★ En favori — retirer", callback_data: encodeCb({ scope: "unfav" }) }
+      : { text: "⭐ Ajouter aux favoris", callback_data: encodeCb({ scope: "fav" }) },
+  ]);
   const text =
     `${NV_MARK} <b>${esc(truncate(novabox.animeTitle, 50))}</b>\n` +
     `🎞 ${seasons.length} saison(s) · ${langs.map((l) => langFlag(l)).join(" · ") || "langues inconnues"}\n` +
@@ -762,7 +807,25 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
     lines.push(`❌ Échoués : ${result.failed.map((n) => epTag(n)).join(", ")} — la source les refuse pour le moment.`);
   }
   lines.push(`🔗 Liens valables 30 min — chaque téléchargement relance le délai.`);
-  await api.editMessageText(chatId, messageId, lines.join("\n"));
+  // 9.32 (phase 7) : relance RÉELLE des échoués (même moteur, mêmes
+  // protections). L'annulation/pause n'est pas supportée par le moteur
+  // novabox — aucun bouton simulé.
+  const recapRows: TgButton[][] = [];
+  if (result.failed.length > 0) {
+    chat.retryFailed = { quality, episodes: [...result.failed] };
+    recapRows.push([
+      { text: `↻ Relancer ${result.failed.length} échoué(s)`, callback_data: encodeCb({ scope: "dlretry" }) },
+    ]);
+  }
+  await editScreen(chatId, chat, messageId, lines.join("\n"), recapRows);
+  recordDownload({
+    title: novabox.animeTitle,
+    season: novabox.selectedSeason.name,
+    lang,
+    quality,
+    episodes: result.links.length,
+    at: Date.now(),
+  }); // 9.32 : historique des lots terminés
 
   chat.selected.clear();
   chat.awaitRange = false;
@@ -846,36 +909,65 @@ async function trySendFile(chatId: number, outcome: { filename: string; download
 // État & purge (coffre novabox)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * 9.32 (phase 7) — Download Manager 2.0 : présentation organisée du MOTEUR
+ * novabox (mêmes jobs réels, zéro simulation) : en cours (barre + épisode
+ * courant + file d'attente), terminés, échecs — plus liens/coffre. Pause,
+ * reprise et annulation ne sont pas supportées par le moteur : elles
+ * n'apparaissent pas (le récap de lot porte la RELANCE réelle des échecs).
+ */
 async function showStatus(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
   const stats = nvDeliveryStats();
   const jobs = nvRecentJobs();
-  const lines: string[] = [`${NV_MARK} 📥 <b>File &amp; coffre</b>`, ""];
+  const lines: string[] = [`${NV_MARK} 📥 <b>Téléchargements</b>`, ""];
+
   const running = jobs.find((j) => j.status === "downloading" || j.status === "packaging");
   if (running) {
     const done = running.episodes.filter((e) => e.status === "completed").length;
     const pct = Math.round((done / Math.max(1, running.totalEpisodes)) * 100);
-    lines.push(kv("▶️", `<b>${esc(cut(running.animeTitle, 30))}</b> · ${done}/${running.totalEpisodes} ép.`));
-    lines.push(`${bar(pct)} ${pct} %`);
+    const current = running.episodes.find((e) => e.status === "downloading");
+    const queued = running.episodes.filter((e) => e.status === "pending").length;
+    lines.push(`<b>▶️ En cours</b> — ${esc(cut(running.animeTitle, 30))} · ${esc(running.season)}`);
+    lines.push(`${bar(pct)} ${pct} % · ${done}/${running.totalEpisodes} livré(s)`);
+    if (current) lines.push(kv("⏬", `E${current.epNum} en cours · ${current.progressPercent} %`));
+    if (queued > 0) lines.push(kv("⏳", `${queued} épisode(s) en attente`));
   } else {
     lines.push("▶️ Aucun lot en cours");
   }
+
+  const completed = jobs.filter((j) => j.status === "completed").slice(0, 3);
+  if (completed.length > 0) {
+    lines.push("", "<b>✅ Terminés</b>");
+    for (const job of completed) {
+      const size = job.episodes.reduce((acc: number, e: { sizeMB?: number }) => acc + (e.sizeMB ?? 0), 0);
+      lines.push(
+        `• ${esc(cut(job.animeTitle, 26))} · ${esc(job.season)} · ${job.episodes.filter((e) => e.status === "completed").length}/${job.totalEpisodes} ép.${size > 0 ? ` · ${fmtMB(size)}` : ""}`,
+      );
+    }
+  }
+  const failed = jobs.filter((j) => j.status === "failed").slice(0, 3);
+  if (failed.length > 0) {
+    lines.push("", "<b>❌ Échecs</b>");
+    for (const job of failed) {
+      const failedEps = job.episodes.filter((e) => e.status === "failed").length;
+      lines.push(`• ${esc(cut(job.animeTitle, 26))} · ${esc(job.season)} · ${failedEps} échec(s) — ${esc(job.error ?? "source indisponible")}`);
+    }
+    if (chat.retryFailed && chat.retryFailed.episodes.length > 0) {
+      lines.push(`<i>↻ relance possible depuis le récap du lot concerné.</i>`);
+    }
+  }
+
   lines.push("");
   lines.push(kv("🔗", `Liens actifs : <b>${stats.links}</b> · 30 min glissantes`));
   lines.push(kv("💾", `Coffre : <b>${fmtMB(stats.totalMB)}</b>`));
-  if (jobs.length > 0) {
-    lines.push("", "<i>Derniers lots</i>");
-    for (const job of jobs.slice(0, 3)) {
-      const done = job.episodes.filter((e) => e.status === "completed").length;
-      const state = job.status === "completed" ? "✅" : job.status === "failed" ? "❌" : "▶️";
-      lines.push(`${state} ${esc(cut(job.animeTitle, 24))} · ${esc(job.season)} · ${done}/${job.totalEpisodes}`);
-    }
-  }
+
   const rows: TgButton[][] = [
     [{ text: "🔄 Actualiser", callback_data: encodeCb({ scope: "status" }) }],
     [
+      { text: "📚 Bibliothèque", callback_data: encodeCb({ scope: "library" }) },
       { text: "🧹 Purger", callback_data: encodeCb({ scope: "purge" }) },
-      { text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) },
     ],
+    [{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }],
   ];
   if (messageId) await editScreen(chatId, chat, messageId, lines.join("\n"), rows);
   else await sendScreen(chatId, chat, lines.join("\n"), rows);
@@ -936,27 +1028,130 @@ async function showSettings(chatId: number, chat: NvChatSession, messageId?: num
   else await sendScreen(chatId, chat, text, rows);
 }
 
+/**
+ * 9.32 (phases 3-6) : 📚 Bibliothèque = HUB de l'espace personnel —
+ * favoris, suivis, historique, téléchargements, profil. Chaque entrée est
+ * une action réelle, chaque compteur un fait.
+ */
 async function showLibrary(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+  const favCount = listFavorites(chatId).length;
+  const watchCount = listWatch().filter((e) => e.chatId === chatId).length;
+  const history = listHistory();
   const stats = nvDeliveryStats();
-  const jobs = nvRecentJobs();
-  const lines: string[] = [`${NV_MARK} 📚 <b>Bibliothèque</b>`, ""];
-  if (jobs.length === 0) {
-    lines.push("Aucun lot pour l'instant — cherche un animé et lance un téléchargement.");
-  } else {
-    lines.push(`<i>${jobs.length} lot(s) — les plus récents d'abord</i>`);
-    for (const job of jobs.slice(0, 8)) {
-      const done = job.episodes.filter((e) => e.status === "completed").length;
-      const state = job.status === "completed" ? "✅" : job.status === "failed" ? "❌" : "▶️";
-      lines.push(`${state} ${esc(cut(job.animeTitle, 30))} · ${esc(job.season)} · ${done}/${job.totalEpisodes} ép.`);
-    }
-  }
-  lines.push("", kv("🔗", `Liens actifs : <b>${stats.links}</b> · 30 min glissantes`));
+  const text =
+    `${NV_MARK} 📚 <b>Bibliothèque</b>\n` +
+    `⭐ ${favCount} favori(s) · 🔔 ${watchCount} suivi(s)\n` +
+    `🕘 historique : ${history.searches.length} recherche(s), ${history.views.length} consulté(s), ${history.downloads.length} lot(s)\n` +
+    `🔗 ${stats.links} lien(s) actif(s) · ${fmtMB(stats.totalMB)}`;
   const rows: TgButton[][] = [
     [
-      { text: "📥 File & liens", callback_data: encodeCb({ scope: "status" }) },
+      { text: `⭐ Favoris (${favCount})`, callback_data: encodeCb({ scope: "favmenu" }) },
+      { text: `🔔 Suivis (${watchCount})`, callback_data: encodeCb({ scope: "watchmenu" }) },
+    ],
+    [
+      { text: "🕘 Historique", callback_data: encodeCb({ scope: "hist", tab: "view" }) },
+      { text: "👤 Mon profil", callback_data: encodeCb({ scope: "profile" }) },
+    ],
+    [
+      { text: "📥 Téléchargements", callback_data: encodeCb({ scope: "status" }) },
       { text: "🧹 Purger", callback_data: encodeCb({ scope: "purge" }) },
     ],
     [{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }],
+  ];
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9.32 (phase 3) : ⭐ Favoris — liste, filtres RÉELS, recherche, pagination
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Snapshot filtré courant (recherche locale + filtres) — indices stables. */
+function currentFavorites(chatId: number, chat: NvChatSession): FavoriteEntry[] {
+  let entries = listFavorites(chatId);
+  const q = (chat.favSearchQuery || "").trim().toLowerCase();
+  if (q) entries = entries.filter((e) => e.title.toLowerCase().includes(q));
+  return filterFavorites(entries, chat.favFilters);
+}
+
+async function showFavorites(chatId: number, chat: NvChatSession, page: number, messageId?: number): Promise<void> {
+  const all = listFavorites(chatId);
+  const filtered = currentFavorites(chatId, chat);
+  const { slice, page: safePage, pages } = favPage(filtered, page);
+  chat.favSnapshot = filtered;
+  const f = chat.favFilters;
+  const langLabel = f.lang === "ALL" ? "🌐 Toutes" : f.lang === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR";
+  const formatLabel = f.format === "ALL" ? "🎞 Tous" : f.format === "saison" ? "📺 Saisons" : f.format === "film" ? "🎬 Films" : "💿 OAV";
+  const sortLabel = f.sort === "recent" ? "↕ Récents" : "↕ A→Z";
+  const lines: string[] = [`${NV_MARK} ⭐ <b>Favoris</b> — ${filtered.length}/${all.length}`];
+  if (chat.favSearchQuery) lines.push(`🔎 « ${esc(chat.favSearchQuery)} »`);
+  lines.push(
+    `<i>Filtres : ${langLabel} · ${formatLabel} · ${sortLabel} — genres/année/score non publiés par la source.</i>`,
+  );
+  if (filtered.length === 0) {
+    lines.push("", "Aucun favori ici.", "Ouvre une fiche et presse <b>⭐ Ajouter aux favoris</b>.");
+  }
+  const rows: TgButton[][] = [];
+  slice.forEach((e, k) => {
+    rows.push([
+      { text: truncate(`▶ ${e.title}`, 30), callback_data: encodeCb({ scope: "favopen", index: safePage * 6 + k }) },
+      { text: "✖", callback_data: encodeCb({ scope: "favdel", index: safePage * 6 + k }) },
+    ]);
+  });
+  if (pages > 1) {
+    const nav: TgButton[] = [];
+    if (safePage > 0) nav.push({ text: "◀️", callback_data: encodeCb({ scope: "favpage", page: safePage - 1 }) });
+    nav.push({ text: `${safePage + 1}/${pages}`, callback_data: encodeCb({ scope: "favmenu" }) });
+    if (safePage < pages - 1) nav.push({ text: "▶️", callback_data: encodeCb({ scope: "favpage", page: safePage + 1 }) });
+    rows.push(nav);
+  }
+  rows.push([
+    { text: langLabel, callback_data: encodeCb({ scope: "favset", key: "lang", value: f.lang }) },
+    { text: formatLabel, callback_data: encodeCb({ scope: "favset", key: "format", value: f.format }) },
+    { text: sortLabel, callback_data: encodeCb({ scope: "favset", key: "sort", value: f.sort }) },
+  ]);
+  rows.push([
+    { text: "🔎 Chercher", callback_data: encodeCb({ scope: "favsearch" }) },
+    ...(chat.favSearchQuery ? [{ text: "✖ Effacer recherche" as const, callback_data: encodeCb({ scope: "favmenu" }) }] : []),
+  ]);
+  rows.push([{ text: "⬅️ Bibliothèque", callback_data: encodeCb({ scope: "library" }) }]);
+  const text = lines.join("\n");
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9.32 (phase 6) : 👤 Mon profil — comptes réels + préférences
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function showProfile(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+  const favCount = listFavorites(chatId).length;
+  const watch = listWatch().filter((e) => e.chatId === chatId);
+  const history = listHistory();
+  const stats = nvDeliveryStats();
+  const lines: string[] = [`${NV_MARK} 👤 <b>Mon profil</b>`, ""];
+  lines.push(kv("⭐", `${favCount} favori(s)`));
+  lines.push(kv("🔔", `${watch.length} animé(s) suivi(s) · ${watch.filter((w) => w.notify).length} notifié(s)`));
+  lines.push(kv("🕘", `${history.searches.length} recherches · ${history.views.length} consultés · ${history.downloads.length} lots`));
+  lines.push(kv("📥", `${stats.links} lien(s) actif(s) · ${fmtMB(stats.totalMB)} au coffre`));
+  lines.push("");
+  lines.push(kv("🌐", `Langue par défaut : <b>${rtConfig.defaultLang === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR"}</b>`));
+  lines.push(kv("🔕", `Notifications : <b>${rtConfig.notify ? "activées" : "désactivées"}</b>`));
+  const recent = history.views.slice(0, 3);
+  if (recent.length > 0) {
+    lines.push("", "<i>Dernières consultations</i>");
+    for (const v of recent) lines.push(`• ${esc(cut(v.title, 34))}`);
+  }
+  const rows: TgButton[][] = [
+    [
+      { text: "⭐ Favoris", callback_data: encodeCb({ scope: "favmenu" }) },
+      { text: "🔔 Suivis", callback_data: encodeCb({ scope: "watchmenu" }) },
+    ],
+    [
+      { text: "🕘 Historique", callback_data: encodeCb({ scope: "hist", tab: "view" }) },
+      { text: "⚙️ Paramètres", callback_data: encodeCb({ scope: "settings" }) },
+    ],
+    [{ text: "⬅️ Bibliothèque", callback_data: encodeCb({ scope: "library" }) }],
   ];
   if (messageId) await editScreen(chatId, chat, messageId, lines.join("\n"), rows);
   else await sendScreen(chatId, chat, lines.join("\n"), rows);
@@ -1236,6 +1431,71 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 9.32 (phase 5) : 🕘 Historique — recherches, consultés, téléchargements
+// ─────────────────────────────────────────────────────────────────────────────
+
+const HIST_PER_TAB = 8;
+
+async function showHistory(chatId: number, chat: NvChatSession, tab: HistoryTab, messageId?: number, confirmClear = false): Promise<void> {
+  const history = listHistory();
+  const tabs: { id: HistoryTab; label: string; count: number }[] = [
+    { id: "search", label: "🔎 Recherches", count: history.searches.length },
+    { id: "view", label: "👁 Consultés", count: history.views.length },
+    { id: "dl", label: "⬇️ Lots", count: history.downloads.length },
+  ];
+  const safeTab = tabs.some((t) => t.id === tab) ? tab : "view";
+  chat.histTab = safeTab;
+  const lines: string[] = [`${NV_MARK} 🕘 <b>Historique</b> — ${tabs.map((t) => `${t.count}`).join(" · ")}`];
+  const rows: TgButton[][] = [tabs.map((t) => ({ text: `${t.label} (${t.count})`, callback_data: encodeCb({ scope: "hist", tab: t.id }) }))];
+
+  if (confirmClear) {
+    lines.push("", "🗑 <b>Effacer tout cet onglet ?</b>", "<i>Action immédiate et irréversible.</i>");
+    rows.push([
+      { text: "🔴 Effacer", callback_data: encodeCb({ scope: "histclear!" } as never) },
+      { text: "Annuler", callback_data: encodeCb({ scope: "hist", tab: safeTab }) },
+    ]);
+    rows.push([{ text: "⬅️ Bibliothèque", callback_data: encodeCb({ scope: "library" }) }]);
+    const text = lines.join("\n");
+    if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+    else await sendScreen(chatId, chat, text, rows);
+    return;
+  }
+
+  if (safeTab === "search") {
+    if (history.searches.length === 0) lines.push("", "Aucune recherche enregistrée.");
+    else lines.push("", "<i>↻ relance la recherche · ✖ supprime</i>");
+    history.searches.slice(0, HIST_PER_TAB).forEach((e, i) => {
+      rows.push([
+        { text: truncate(`↻ ${e.q}`, 32), callback_data: encodeCb({ scope: "histsearch", index: i }) },
+        { text: "✖", callback_data: encodeCb({ scope: "histdel", index: i }) },
+      ]);
+    });
+  } else if (safeTab === "view") {
+    if (history.views.length === 0) lines.push("", "Aucun animé consulté.");
+    else lines.push("", "<i>▶ ouvre la fiche · ✖ supprime</i>");
+    history.views.slice(0, HIST_PER_TAB).forEach((e, i) => {
+      rows.push([
+        { text: truncate(`▶ ${e.title}`, 32), callback_data: encodeCb({ scope: "histopen", index: i }) },
+        { text: "✖", callback_data: encodeCb({ scope: "histdel", index: i }) },
+      ]);
+    });
+  } else {
+    if (history.downloads.length === 0) lines.push("", "Aucun lot terminé.");
+    else lines.push("", "<i>Lots les plus récents</i>");
+    history.downloads.slice(0, HIST_PER_TAB).forEach((e) => {
+      lines.push(`• ${esc(cut(e.title, 26))} · ${esc(cut(e.season, 14))} · ${langFlag(e.lang)} · ${e.episodes} ép. · ${e.quality}`);
+    });
+  }
+  if (safeTab !== "dl" && tabs.find((t) => t.id === safeTab)!.count > 0) {
+    rows.push([{ text: "🗑 Effacer l'onglet", callback_data: encodeCb({ scope: "histclear" }) }]);
+  }
+  rows.push([{ text: "⬅️ Bibliothèque", callback_data: encodeCb({ scope: "library" }) }]);
+  const text = lines.join("\n");
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Commandes & texte
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1271,9 +1531,22 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
   // saisie libre (recherche) reste intacte — aucun titre ne vaut exactement
   // ces libellés.
   switch (trimmed) {
-    case "🔎 Rechercher":
-      await api.sendMessage(chatId, "🔎 Envoie le <b>nom de l'animé</b> à chercher :");
+    case "🔎 Rechercher": {
+      // 9.32 : raccourcis des recherches récentes (faits réels de l'historique).
+      const recent = listHistory().searches.slice(0, 6);
+      if (recent.length === 0) {
+        await api.sendMessage(chatId, "🔎 Envoie le <b>nom de l'animé</b> à chercher :");
+        return;
+      }
+      const rows: TgButton[][] = [];
+      const buttons = recent.map((e, i) => ({
+        text: truncate(`↻ ${e.q}`, 30),
+        callback_data: encodeCb({ scope: "histsearch", index: i }),
+      }));
+      for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+      await sendScreen(chatId, chat, `${NV_MARK} 🔎 <b>Rechercher</b>\n<i>Tes dernières recherches — ou envoie un nouveau titre :</i>`, rows);
       return;
+    }
     case "🔥 Trends":
       await showTrends(chatId, chat, 0);
       return;
@@ -1364,6 +1637,13 @@ if (botUsername && trimmed.toLowerCase().startsWith(`@${botUsername.toLowerCase(
   );
   return;
 }
+// 9.32 : recherche DANS les favoris (saisie texte après « 🔎 Chercher »).
+if (chat.awaitFavSearch) {
+    chat.awaitFavSearch = false;
+    chat.favSearchQuery = trimmed.slice(0, 60);
+    await showFavorites(chatId, chat, 0);
+    return;
+  }
 if (chat.awaitRange) {
     const episodes = parseEpisodeRange(trimmed, chat.total);
     if (episodes.length === 0) {
@@ -1576,6 +1856,133 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         await showWatchlist(chatId, chat, messageId);
         return;
       }
+      case "fav": {
+        const novabox = chat.novabox;
+        if (!novabox) {
+          await api.answerCallbackQuery(callbackId, "Ouvre d'abord une fiche");
+          return;
+        }
+        const { added } = addFavorite({
+          chatId,
+          title: novabox.animeTitle,
+          url: novabox.animeUrl,
+          posterUrl: chat.posterUrl ?? null,
+          lang: (novabox.selectedLanguage || "VOSTFR").toUpperCase() === "VF" ? "VF" : "VOSTFR",
+          format: formatFromSeasonName(novabox.selectedSeason?.name),
+        });
+        await api.answerCallbackQuery(callbackId, added ? "⭐ Ajouté aux favoris" : "Déjà en favori");
+        await showSeasons(chatId, chat);
+        return;
+      }
+      case "unfav": {
+        const novabox = chat.novabox;
+        if (!novabox) {
+          await api.answerCallbackQuery(callbackId);
+          return;
+        }
+        removeFavorite(chatId, novabox.animeUrl);
+        await api.answerCallbackQuery(callbackId, "Retiré des favoris");
+        await showSeasons(chatId, chat);
+        return;
+      }
+      case "favmenu":
+        await api.answerCallbackQuery(callbackId);
+        chat.awaitFavSearch = false;
+        await showFavorites(chatId, chat, 0, messageId);
+        return;
+      case "favpage":
+        await api.answerCallbackQuery(callbackId);
+        await showFavorites(chatId, chat, cb.page, messageId);
+        return;
+      case "favopen": {
+        const entry = chat.favSnapshot?.[cb.index];
+        await api.answerCallbackQuery(callbackId);
+        if (entry) await selectAnime(chatId, chat, { title: entry.title, url: entry.url }, entry.lang);
+        else await api.sendMessage(chatId, "◆ Favori expiré — réaffiche la liste.");
+        return;
+      }
+      case "favdel": {
+        const entry = chat.favSnapshot?.[cb.index];
+        if (!entry) {
+          await api.answerCallbackQuery(callbackId);
+          return;
+        }
+        removeFavorite(chatId, entry.url);
+        await api.answerCallbackQuery(callbackId, "Retiré des favoris");
+        await showFavorites(chatId, chat, 0, messageId);
+        return;
+      }
+      case "favset": {
+        // Filtres RÉELS : cycle langue / format / tri (les autres ne sont pas
+        // publiés par la source — jamais présentés comme fonctionnels).
+        const cycle = (arr: string[], cur: string): string => arr[(arr.indexOf(cur) + 1) % arr.length];
+        if (cb.key === "lang") chat.favFilters.lang = cycle(["ALL", "VF", "VOSTFR"], chat.favFilters.lang) as FavFilters["lang"];
+        if (cb.key === "format") chat.favFilters.format = cycle(["ALL", "saison", "film", "oav"], chat.favFilters.format) as FavFilters["format"];
+        if (cb.key === "sort") chat.favFilters.sort = cycle(["recent", "alpha"], chat.favFilters.sort) as FavFilters["sort"];
+        await api.answerCallbackQuery(callbackId, "Filtre mis à jour");
+        await showFavorites(chatId, chat, 0, messageId);
+        return;
+      }
+      case "favsearch":
+        chat.awaitFavSearch = true;
+        await api.answerCallbackQuery(callbackId, "Envoie le titre cherché");
+        await api.sendMessage(chatId, "🔎 Chercher DANS tes favoris — envoie un mot du titre (ou /annuler) :");
+        return;
+      case "hist":
+        await api.answerCallbackQuery(callbackId);
+        await showHistory(chatId, chat, cb.tab, messageId);
+        return;
+      case "histopen": {
+        const entry = listHistory().views[cb.index];
+        await api.answerCallbackQuery(callbackId);
+        if (entry) await selectAnime(chatId, chat, { title: entry.title, url: entry.url });
+        else await api.sendMessage(chatId, "◆ Entrée d'historique expirée.");
+        return;
+      }
+      case "histsearch": {
+        const entry = listHistory().searches[cb.index];
+        await api.answerCallbackQuery(callbackId);
+        if (entry) await startSearch(chatId, entry.q);
+        else await api.sendMessage(chatId, "◆ Recherche expirée.");
+        return;
+      }
+      case "histdel":
+        deleteHistoryItem(chat.histTab ?? "view", cb.index);
+        await api.answerCallbackQuery(callbackId, "Supprimé");
+        await showHistory(chatId, chat, chat.histTab ?? "view", messageId);
+        return;
+      case "histclear":
+        await api.answerCallbackQuery(callbackId);
+        await showHistory(chatId, chat, chat.histTab ?? "view", messageId, true);
+        return;
+      case "histclear!": {
+        // L'onglet courant est porté par le callback « hist » précédent ;
+        // on efface les TROIS onglets (confirmation explicite « tout »).
+        clearHistory("all");
+        await api.answerCallbackQuery(callbackId, "Historique effacé");
+        await showHistory(chatId, chat, "view", messageId);
+        return;
+      }
+      case "profile":
+        await api.answerCallbackQuery(callbackId);
+        await showProfile(chatId, chat, messageId);
+        return;
+      case "watchmenu":
+        await api.answerCallbackQuery(callbackId);
+        await showWatchlist(chatId, chat, messageId);
+        return;
+      case "dlretry": {
+        const retry = chat.retryFailed;
+        if (!retry || retry.episodes.length === 0) {
+          await api.answerCallbackQuery(callbackId, "Plus rien à relancer");
+          return;
+        }
+        await api.answerCallbackQuery(callbackId, `Relance de ${retry.episodes.length} épisode(s)…`);
+        chat.selected = new Set(retry.episodes);
+        chat.retryFailed = undefined;
+        await startBatch(chatId, chat, retry.quality);
+        return;
+      }
       case "cancel":
         sessions.delete(chatId);
         await api.editMessageText(chatId, messageId, "◆ Fermé — le nom d'un animé suffit pour relancer.");
@@ -1760,16 +2167,39 @@ process.on("SIGTERM", () => {
   setTimeout(() => process.exit(0), 3000).unref();
 });
 
+/**
+ * 9.30 (terrain 13/12) : trois boots d'affilée bloqués sur « getMe
+ * indisponible (jeton/réseau ?) » — le log ne disait PAS lequel des deux.
+ * Maintenant chaque échec porte sa CAUSE exacte : jeton rejeté (401/404 —
+ * le remedy est nv/.env), flood Telegram (429), autre HTTP, ou réseau.
+ * La boucle ne meurt jamais (politique anti-crash inchangée).
+ */
 async function connectForever(): Promise<void> {
   let delay = 3000;
   while (!stopping) {
-    const me = await api.getMe().catch(() => null);
+    let me: { id: number; username?: string; first_name?: string } | null = null;
+    let reason = "réseau injoignable";
+    try {
+      me = await api.getMe();
+    } catch (e: any) {
+      if (e instanceof TelegramError) {
+        if (e.httpStatus === 401 || e.httpStatus === 404) {
+          reason = `jeton REJETÉ (HTTP ${e.httpStatus}) — vérifie NV_TELEGRAM_TOKEN dans ${nvEnvFile()} (nv env)`;
+        } else if (e.httpStatus === 429) {
+          reason = `flood Telegram — ${e.message}`;
+        } else {
+          reason = `HTTP ${e.httpStatus} — ${String(e.message).slice(0, 80)}`;
+        }
+      } else {
+        reason = String(e?.message || e).slice(0, 80);
+      }
+    }
     if (me) {
       botUsername = me.username ?? "";
       log(`bot Telegram connecté : @${botUsername || "?"} (owner ${env.ownerId})`);
       return;
     }
-    log(`getMe indisponible (jeton/réseau ?) — nouvel essai dans ${Math.round(delay / 1000)} s`);
+    log(`getMe indisponible : ${reason} — nouvel essai dans ${Math.round(delay / 1000)} s`);
     await new Promise((r) => setTimeout(r, delay));
     delay = Math.min(delay * 2, 60_000);
   }

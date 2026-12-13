@@ -1,0 +1,200 @@
+/**
+ * nv — personal.ts : favoris et historique personnels (9.32, phases 3/5/6).
+ *
+ * Deux fichiers persistants dans nv/data/ (git-ignorés, survivent aux
+ * redémarrages), associés à l'utilisateur Telegram (chatId) :
+ *   - favorites.json : ⭐ favoris — INDEPENDANTS de la Watchlist (qui suit
+ *     les nouveaux épisodes) ;
+ *   - history.json : recherches récentes, animés consultés, téléchargements
+ *     terminés — bornés (rien d'infini).
+ *
+ * Fonctions PURES pour la logique (filtrage, pagination) + E/S défensives :
+ * un fichier corrompu → liste vide, jamais de crash du bot.
+ * Aucune donnée inventée : on ne stocke que des FAITS observés (titre, URL,
+ * affiche connue, langue sélectionnée au moment de l'ajout, date).
+ */
+
+import fs from "fs";
+import path from "path";
+import { nvDataDir } from "./paths.js";
+
+export interface FavoriteEntry {
+  chatId: number;
+  key: string;
+  title: string;
+  url: string;
+  posterUrl?: string | null;
+  /** Langue sélectionnée au moment de l'ajout (fait observé, pas une promesse). */
+  lang?: "VF" | "VOSTFR";
+  /** Format dérivé du nom de saison à l'ajout (film/oav) — sinon saison. */
+  format?: "saison" | "film" | "oav";
+  addedAt: number;
+}
+
+export interface HistoryData {
+  searches: { q: string; at: number }[];
+  views: { chatId: number; title: string; url: string; posterUrl?: string | null; at: number }[];
+  downloads: { title: string; season: string; lang: string; quality: string; episodes: number; at: number }[];
+}
+
+export type HistoryTab = "search" | "view" | "dl";
+
+const SEARCHES_CAP = 15;
+const VIEWS_CAP = 20;
+const DOWNLOADS_CAP = 20;
+export const FAVORITES_PER_PAGE = 6;
+
+function favoritesFile(): string {
+  return path.join(nvDataDir(), "favorites.json");
+}
+function historyFile(): string {
+  return path.join(nvDataDir(), "history.json");
+}
+
+function readJson<T>(file: string, fallback: T): T {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(file: string, data: unknown): void {
+  try {
+    fs.mkdirSync(nvDataDir(), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  } catch (e: any) {
+    console.warn(`[nv] persistance personnelle impossible : ${e?.message || e}`);
+  }
+}
+
+// ─── Favoris ────────────────────────────────────────────────────────────────
+
+export function favKey(url: string): string {
+  return String(url || "").replace(/\/+$/, "");
+}
+
+export function listFavorites(chatId: number): FavoriteEntry[] {
+  const all = readJson<FavoriteEntry[]>(favoritesFile(), []);
+  return all.filter((e) => e && e.chatId === chatId);
+}
+
+export function findFavorite(chatId: number, url: string): FavoriteEntry | undefined {
+  const key = favKey(url);
+  return listFavorites(chatId).find((e) => e.key === key);
+}
+
+/** Ajout dédoublonné par URL (retourne false si déjà favori). */
+export function addFavorite(entry: Omit<FavoriteEntry, "key" | "addedAt">): { added: boolean } {
+  const all = readJson<FavoriteEntry[]>(favoritesFile(), []);
+  const key = favKey(entry.url);
+  if (all.some((e) => e.chatId === entry.chatId && e.key === key)) return { added: false };
+  all.push({ ...entry, key, addedAt: Date.now() });
+  writeJson(favoritesFile(), all);
+  return { added: true };
+}
+
+export function removeFavorite(chatId: number, url: string): boolean {
+  const all = readJson<FavoriteEntry[]>(favoritesFile(), []);
+  const key = favKey(url);
+  const next = all.filter((e) => !(e.chatId === chatId && e.key === key));
+  if (next.length === all.length) return false;
+  writeJson(favoritesFile(), next);
+  return true;
+}
+
+// ─── Historique ─────────────────────────────────────────────────────────────
+
+function emptyHistory(): HistoryData {
+  return { searches: [], views: [], downloads: [] };
+}
+
+export function listHistory(): HistoryData {
+  const data = readJson<HistoryData>(historyFile(), emptyHistory());
+  return {
+    searches: Array.isArray(data.searches) ? data.searches : [],
+    views: Array.isArray(data.views) ? data.views : [],
+    downloads: Array.isArray(data.downloads) ? data.downloads : [],
+  };
+}
+
+export function recordSearch(q: string): void {
+  const data = listHistory();
+  data.searches = [{ q: String(q || "").slice(0, 80), at: Date.now() }, ...data.searches.filter((s) => s.q !== q)].slice(0, SEARCHES_CAP);
+  writeJson(historyFile(), data);
+}
+
+export function recordView(view: { chatId: number; title: string; url: string; posterUrl?: string | null }): void {
+  const data = listHistory();
+  data.views = [{ ...view, at: Date.now() }, ...data.views.filter((v) => v.url !== view.url)].slice(0, VIEWS_CAP);
+  writeJson(historyFile(), data);
+}
+
+export function recordDownload(dl: HistoryData["downloads"][number]): void {
+  const data = listHistory();
+  data.downloads = [{ ...dl, at: Date.now() }, ...data.downloads].slice(0, DOWNLOADS_CAP);
+  writeJson(historyFile(), data);
+}
+
+/** Supprime UN élément d'un onglet (index dans la liste courante). */
+export function deleteHistoryItem(tab: HistoryTab, index: number): void {
+  const data = listHistory();
+  if (index < 0) return;
+  if (tab === "search" && index < data.searches.length) data.searches.splice(index, 1);
+  if (tab === "view" && index < data.views.length) data.views.splice(index, 1);
+  if (tab === "dl" && index < data.downloads.length) data.downloads.splice(index, 1);
+  writeJson(historyFile(), data);
+}
+
+export function clearHistory(tab: HistoryTab | "all"): void {
+  if (tab === "all") {
+    writeJson(historyFile(), emptyHistory());
+    return;
+  }
+  const data = listHistory();
+  if (tab === "search") data.searches = [];
+  if (tab === "view") data.views = [];
+  if (tab === "dl") data.downloads = [];
+  writeJson(historyFile(), data);
+}
+
+// ─── Filtres favoris (réels : langue observée, format, tri — rien d'inventé) ─
+
+export interface FavFilters {
+  lang: "ALL" | "VF" | "VOSTFR";
+  format: "ALL" | "saison" | "film" | "oav";
+  sort: "recent" | "alpha";
+}
+
+export const DEFAULT_FAV_FILTERS: FavFilters = { lang: "ALL", format: "ALL", sort: "recent" };
+
+export function formatFromSeasonName(name: string | undefined): "saison" | "film" | "oav" | undefined {
+  const n = String(name || "").toLowerCase();
+  if (!n) return undefined;
+  if (n.startsWith("film")) return "film";
+  if (n.startsWith("oav")) return "oav";
+  if (n.startsWith("saison")) return "saison";
+  return undefined;
+}
+
+/** Filtrage PUR des favoris (les entrées sans donnée restent visibles en « toutes »). */
+export function filterFavorites(entries: FavoriteEntry[], filters: FavFilters): FavoriteEntry[] {
+  const out = entries.filter((e) => {
+    if (filters.lang !== "ALL" && (e.lang ?? "VOSTFR") !== filters.lang) return false;
+    if (filters.format !== "ALL" && (e.format ?? "saison") !== filters.format) return false;
+    return true;
+  });
+  if (filters.sort === "alpha") out.sort((a, b) => a.title.localeCompare(b.title, "fr"));
+  else out.sort((a, b) => b.addedAt - a.addedAt);
+  return out;
+}
+
+/** Pagination PURE des favoris. */
+export function favPage(
+  entries: FavoriteEntry[],
+  page: number,
+): { slice: FavoriteEntry[]; page: number; pages: number } {
+  const pages = Math.max(1, Math.ceil(entries.length / FAVORITES_PER_PAGE));
+  const safe = Math.max(0, Math.min(page, pages - 1));
+  return { slice: entries.slice(safe * FAVORITES_PER_PAGE, safe * FAVORITES_PER_PAGE + FAVORITES_PER_PAGE), page: safe, pages };
+}

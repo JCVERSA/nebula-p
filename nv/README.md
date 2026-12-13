@@ -119,6 +119,22 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
   attachment — pas un player), bouton ▶️ = lecture en ligne, TTL 30 min ;
   fichiers < 50 Mo envoyés directement dans le chat.
 
+### 9.32 — Favoris, historique, profil, Download Manager 2.0
+
+- **⭐ Favoris** : bouton sur chaque fiche (indépendant des suivis), liste
+  persistante `nv/data/favorites.json` — pagination, recherche locale,
+  filtres RÉELS (langue observée, format saison/film/OAV, tri) ;
+  genres/année/score : non publiés par anime-sama → jamais affichés ;
+- **🕘 Historique** : recherches récentes (raccourcis ↻ sur 🔎), animés
+  consultés, lots terminés — suppression unitaire, purge avec confirmation,
+  caps 15/20/20 (`nv/data/history.json`) ;
+- **📚 Bibliothèque** = hub : favoris, suivis, historique, téléchargements,
+  **👤 Mon profil** (compteurs réels + préférences) ;
+- **📥 Téléchargements 2.0** : en cours (barre + épisode courant + attente),
+  terminés (avec tailles), échecs (avec cause) — données du MOTEUR novabox ;
+  **↻ relance réelle des échoués** depuis le récap du lot ; pause/reprise/
+  annulation non supportées par le moteur → aucun bouton simulé.
+
 ### 9.27 — Mode Inline (recherche depuis n'importe quelle conversation)
 
 **Activation (une fois, via BotFather)** : `/setinline` → choisir le bot →
