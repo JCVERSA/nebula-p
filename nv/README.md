@@ -244,6 +244,26 @@ d'envoi et Retry-After 429 conservés.
   édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
   « flood (editMessageText) ») ; les liens et réponses gardent le débit.
 
+### 9.40 — pages catalogue résistantes au 502 du soir (audit complet fait)
+
+Audit (demandé par l'owner après « j'en ai marre ») — conclusions :
+- recherche RÉPARÉE par 9.39 (sitemap 2604 fiches, preuve dans les logs) ;
+- le nouvel étage cassé : la **page saison** juste après sélection
+  (`502 Bad Gateway` = erreur du **serveur anime-sama**, `timeout 8000`) ;
+  le site est instable en **pointe du soir** (constaté aussi depuis une
+  autre infra : sitemap/homepage répondent, pages catalogue non) ;
+- **la requête la plus critique de la fiche était la SEULE sans retry** ;
+- le repli `episodes.js` était un cadavre (404 en 9.20, 403 aujourd'hui).
+
+Correctif (pattern déjà éprouvé 3× : recherche 9.19i, sonde langue,
+téléchargements 9.37) :
+- page saison **ET** page animé : **un seul nouvel essai 1,5 s plus tard**
+  sur erreur transitoire uniquement (timeout/réseau, 429/502/503/504 ;
+  un 404 reste définitif), timeout 8 → **12 s** (pages lourdes) ;
+- repli episodes.js supprimé **après indisponibilité** de la page saison
+  (gardé si la page est 200 muette — sécurité si le site revert) : plus
+  aucune requête vers un endpoint mort.
+
 ### 9.32 — Favoris, historique, profil, Download Manager 2.0
 
 - **⭐ Favoris** : bouton sur chaque fiche (indépendant des suivis), liste

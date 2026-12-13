@@ -187,4 +187,74 @@ describe("9.20 — parseEpisodes (novabox, voie complète du bot)", () => {
     const { parseEpisodes } = await loadNovabox();
     await expect(parseEpisodes(SEASON_URL + "episodes.js")).resolves.toEqual({});
   });
+
+  it("9.40 (terrain 13/12 soir) : 502 TRANSITOIRE -> nouvel essai 1,5 s -> listes résolues", async () => {
+    // Le site renvoie 502 Bad Gateway en pointe du soir : UN nouvel essai
+    // suffit (même pattern que la recherche 9.19i et la sonde langue).
+    let seasonCalls = 0;
+    axiosGetMock.mockImplementation(async (url: string) => {
+      if (url === SEASON_URL) {
+        seasonCalls++;
+        if (seasonCalls === 1) {
+          throw Object.assign(new Error("Request failed with status code 502"), { response: { status: 502 } });
+        }
+        return { status: 200, data: SEASON_HTML };
+      }
+      if (url.includes("api/lien.php")) {
+        const l = (url.match(/[?&]l=(\d+)/) || [])[1];
+        return { status: 200, data: { u: `https://ansembed.net/embed-${l}.html` } };
+      }
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const { parseEpisodes } = await loadNovabox();
+
+    const lists = await parseEpisodes(SEASON_URL + "episodes.js");
+
+    expect(Object.keys(lists).sort()).toEqual(["1", "2"]); // fiche sauvée par le retry
+    expect(seasonCalls).toBe(2);
+  });
+
+  it("9.40 : 502 PERSISTANT -> {} honnête SANS toucher episodes.js (repli mort supprimé)", async () => {
+    // episodes.js est vivant dans ce mock : si le repli tournait encore
+    // après un échec de page saison, on obtiendrait des listes (piège).
+    axiosGetMock.mockImplementation(async (url: string) => {
+      if (url === SEASON_URL) {
+        throw Object.assign(new Error("Request failed with status code 502"), { response: { status: 502 } });
+      }
+      if (url.endsWith("episodes.js")) return { status: 200, data: LEGACY_JS };
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const { parseEpisodes } = await loadNovabox();
+
+    const lists = await parseEpisodes(SEASON_URL + "episodes.js");
+
+    expect(lists).toEqual({});
+    const urls = axiosGetMock.mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(urls.every((u) => !u.endsWith("episodes.js"))).toBe(true); // zéro requête au cadavre
+  });
+
+  it("9.40 : parseSeasons résiste aussi au 502 transitoire (page animé)", async () => {
+    const ANIME_URL = "https://anime-sama.to/catalogue/test-anime/";
+    let calls = 0;
+    axiosGetMock.mockImplementation(async (url: string) => {
+      if (url === ANIME_URL) {
+        calls++;
+        if (calls === 1) {
+          throw Object.assign(new Error("Request failed with status code 502"), { response: { status: 502 } });
+        }
+        return {
+          status: 200,
+          data: '<script>panneauAnime("Saison 1", "saison1/vostfr");</script>'
+        };
+      }
+      throw new Error(`URL inattendue : ${url}`);
+    });
+    const { parseSeasons } = await loadNovabox();
+
+    const seasons = await parseSeasons(ANIME_URL);
+
+    expect(seasons).toHaveLength(1);
+    expect(seasons[0].subPath).toBe("saison1/vostfr");
+    expect(calls).toBe(2);
+  });
 });
