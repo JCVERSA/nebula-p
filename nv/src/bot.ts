@@ -1181,7 +1181,11 @@ async function showTrends(chatId: number, chat: NvChatSession, page: number, mes
   chat.novabox = {
     ...newNovaboxSession("", ""),
     userSearchQuery: "🔥 Trends",
-    searchResults: entries.map((e) => ({ title: e.title, subtitle: "", url: e.url })),
+    searchResults: entries.map((e) => ({
+      title: e.title,
+      subtitle: [e.status, (e.langs ?? []).join("+")].filter(Boolean).join(" · ") || "En diffusion",
+      url: e.url,
+    })),
   };
   chat.randomPulse = false;
   const buttons: TgButton[] = slice.map((e, k) => ({
@@ -1200,7 +1204,7 @@ async function showTrends(chatId: number, chat: NvChatSession, page: number, mes
   const end = Math.min(entries.length, start + TRENDS_PER_PAGE - 1);
   const text =
     `${NV_MARK} 🔥 <b>Tendances</b>\n` +
-    `<i>Animés en diffusion cette semaine — planning anime-sama</i>\n` +
+    `<i>Animés en cours de diffusion — page d'accueil anime-sama</i>\n` +
     `#${start}–${end} sur ${entries.length} · page ${safePage + 1}/${pages}`;
   if (messageId) await editScreen(chatId, chat, messageId, text, rows);
   else await sendScreen(chatId, chat, text, rows);
@@ -1211,7 +1215,7 @@ async function randomPick(chatId: number, chat: NvChatSession): Promise<void> {
   if (pool.length === 0) {
     await api.sendMessage(
       chatId,
-      `${NV_MARK} 🎲 <b>Pioche impossible</b> — le vivier (planning de la semaine) est momentanément injoignable.`,
+      `${NV_MARK} 🎲 <b>Pioche impossible</b> — le vivier (animes en cours de diffusion) est momentanément injoignable.`,
     );
     return;
   }
@@ -1220,7 +1224,8 @@ async function randomPick(chatId: number, chat: NvChatSession): Promise<void> {
   chat.lastRandomPicks.push(entry.url);
   if (chat.lastRandomPicks.length > 6) chat.lastRandomPicks.shift();
   chat.randomPulse = true;
-  log(`random : ${entry.title}`);
+  chat.posterUrl = entry.posterUrl ?? undefined; // connue de la page — zéro requête
+  log(`random : ${entry.title}${entry.status ? ` (${entry.status})` : ""}`);
   await selectAnime(chatId, chat, { title: entry.title, url: entry.url });
 }
 
@@ -1369,7 +1374,12 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
     if (q === "") {
       // Découverte : le vivier RÉEL du planning (jamais de résultats fictifs).
       const trends = await withDeadline(fetchTrending(), 4000, []);
-      items = trends.map((e) => ({ title: e.title, url: e.url, subtitle: "En diffusion cette semaine" }));
+      items = trends.map((e) => ({
+        title: e.title,
+        url: e.url,
+        subtitle: [e.status, (e.langs ?? []).join("+")].filter(Boolean).join(" · ") || "En diffusion",
+        ...(e.posterUrl ? { posterUrl: e.posterUrl } : {}),
+      }));
     } else if (q.length < 2) {
       await api.answerInlineQuery(queryId, []);
       return;

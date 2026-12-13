@@ -1,26 +1,35 @@
 /**
- * nv — trends.ts : 🔥 Trends et 🎲 Random (9.26, phase 3).
+ * nv — trends.ts : 🔥 Trends et 🎲 Random (9.26/9.33, phase 3).
  *
- * Source de données RÉELLE et disponible : le planning d'anime-sama
- * (https://anime-sama.to/planning/) liste les animés en cours de diffusion
- * cette semaine, avec un lien vers leur page catalogue. C'est notre
- * « tendance » honnête : AUCUN classement inventé, AUCUNE statistique
- * fabriquée — l'ordre affiché est celui de la page (par jour de diffusion).
+ * Source de données RÉELLE : la page d'accueil d'anime-sama (« Saison N en
+ * cours ») — les animés EN DIFFUSION, avec affiche, statut et disponibilité
+ * VF/VOSTFR LUE sur la page. AUCUN classement inventé : l'ordre affiché est
+ * celui de la page.
  *
- * Random pioche DANS ce vivier réel (les animés en diffusion) — jamais un
- * titre inventé.
+ * Terrain 13/12 (owner) : « Tendances indisponibles » — l'ancien extracteur
+ * cherchait des liens RACINE /catalogue/<slug>/ sur /planning/ ; or cette
+ * URL redirige sur la homepage, dont les liens sont tous au NIVEAU SAISON
+ * (/catalogue/<slug>/saison2/vostfr/). 9.33 : on lit la homepage et ses
+ * liens de saison, et on en déduit racine + affiche + statut + langues.
  *
- * Cache 30 min (positif seulement : une page vide n'est pas cachée, on
- * retentera au prochain clic). Échec réseau → liste vide → message honnête.
+ * Cache 30 min (positif seulement : une page vide n'est pas cachée). Échec
+ * réseau → liste vide → message honnête + log de la cause exacte.
  */
 
 import axios from "axios";
 import { animeProxyOptions } from "../../src/bot/services/scrapingProxy.js";
-import { samaOrigin } from "../../src/bot/services/samaOrigin.js";
+import { samaOrigin, samaTrustedHosts } from "../../src/bot/services/samaOrigin.js";
 
 export interface TrendEntry {
   title: string;
+  /** RACINE du catalogue (fiche) — dérivée des liens de saison de la page. */
   url: string;
+  /** Affiche LUE sur la page (img/grandes/<slug>-1280.webp). */
+  posterUrl?: string;
+  /** Statut réel lu sur la page (« Saison 2 en cours »). */
+  status?: string;
+  /** Langues réellement proposées par la page pour cet animé. */
+  langs?: string[];
 }
 
 const TRENDS_CACHE_TTL = 30 * 60_000;
@@ -38,74 +47,148 @@ export function slugToTitle(slug: string): string {
     .join(" ");
 }
 
+function stripTags(text: string): string {
+  return String(text || "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+interface SlugInfo {
+  origin: string;
+  langs: Set<string>;
+  maxSeason: number;
+  firstAt: number;
+}
+
 /**
- * Extraction PURE (testable) : tous les liens pointant vers une RACINE de
- * catalogue (…/catalogue/<slug>/ — pas un lien de saison), dédupliqués,
- * ordre de la page conservé. Le titre est le texte de l'ancre (ou dérivé du
- * slug si l'ancre est vide).
+ * Extraction PURE (testable) de la homepage « en cours » :
+ *   - ANCRAGES : tout lien /catalogue/<slug>/(saisonN|film|oav)/(vostfr|vf)/
+ *     (absolu ou relatif — l'origine des LIENS fait foi, elle suit les
+ *     déménagements du site) ;
+ *   - AFFICHES : img src …/img/grandes/<slug>-1280.webp (convention de la
+ *     page : le nom du fichier EST le slug) ;
+ *   - TITRES : le premier <h2> qui suit l'affiche de la carte (repli :
+ *     titre dérivé du slug) ;
+ *   - STATUT : le premier « Saison N en cours » après l'affiche ;
+ *   - une seule entrée par slug, ORDRE de la page conservé, cap 120.
  */
-export function extractPlanningEntries(html: string, base: string): TrendEntry[] {
-  const seen = new Set<string>();
-  const entries: TrendEntry[] = [];
-  const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+export function extractPlanningEntries(html: string, pageUrl: string): TrendEntry[] {
+  // 1. Affiches (slug + URL absolue + position).
+  const posters = new Map<string, { url: string; at: number }>();
+  const posterRe = /<img[^>]+src=["']([^"']*\/img\/grandes\/([a-z0-9-]+)-1280\.webp)["']/gi;
   let m: RegExpExecArray | null;
-  while ((m = anchorRe.exec(html)) !== null) {
-    const href = m[1];
-    const inner = m[2];
-    let url: URL;
+  while ((m = posterRe.exec(html)) !== null) {
     try {
-      url = new URL(href, base);
+      const url = new URL(m[1], pageUrl).toString();
+      if (!posters.has(m[2])) posters.set(m[2], { url, at: m.index });
+    } catch {}
+  }
+
+  // 2. Liens de saison → racines de catalogue.
+  const infos = new Map<string, SlugInfo>();
+  const order: string[] = [];
+  const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  while ((m = anchorRe.exec(html)) !== null) {
+    let u: URL;
+    try {
+      u = new URL(m[1], pageUrl);
     } catch {
       continue;
     }
-    if (!/^https?:$/.test(url.protocol)) continue;
-    // Même site que le planning uniquement (les liens externes sont ignorés).
-    if (url.origin !== new URL(base).origin) continue;
-    // Racine de catalogue uniquement : /catalogue/<slug>[/] — les liens de
-    // saison (…/saison1/vostfr/) pointent vers des pages déjà couvertes.
-    if (!/^\/catalogue\/[a-z0-9-]+\/?$/i.test(url.pathname)) continue;
-    const canonical = `${url.origin}${url.pathname.replace(/\/?$/, "/")}`;
-    if (seen.has(canonical)) continue;
-    const slug = url.pathname.split("/").filter(Boolean).pop() || "";
-    const text = inner
-      .replace(/<[^>]+>/g, "")
-      .replace(/&amp;/g, "&")
-      .replace(/&#0?39;|&apos;/g, "'")
-      .replace(/&quot;/g, '"')
-      .replace(/&nbsp;/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    const title = text.length >= 2 && text.length <= 90 ? text : slugToTitle(slug);
-    if (!title) continue;
-    seen.add(canonical);
-    entries.push({ title, url: canonical });
-    if (entries.length >= 120) break; // borné : une page planning reste ~< 120 titres
+    if (!/^https?:$/.test(u.protocol)) continue;
+    // Hôtes anime-sama uniquement (repli + domaine résolu + tout déménagement
+    // anime-sama.*) — les liens publicitaires/externes sont ignorés.
+    const trusted = new Set(samaTrustedHosts());
+    if (!trusted.has(u.host) && !/(^|\.)anime-sama\.[a-z]{2,}$/i.test(u.host)) continue;
+    // Liens de SAISON uniquement (la homepage ne pointe que ceux-là).
+    const sm = /^\/catalogue\/([a-z0-9-]+)\/(saison\d+|film|oav)\/(vostfr|vf)\/?$/i.exec(u.pathname);
+    if (!sm) continue;
+    const slug = sm[1].toLowerCase();
+    const lang = sm[3].toLowerCase() === "vf" ? "VF" : "VOSTFR";
+    let info = infos.get(slug);
+    if (!info) {
+      info = { origin: u.origin, langs: new Set(), maxSeason: 0, firstAt: m.index };
+      infos.set(slug, info);
+      order.push(slug);
+    }
+    info.langs.add(lang);
+    const seasonNum = /saison(\d+)/i.exec(sm[2]);
+    if (seasonNum) info.maxSeason = Math.max(info.maxSeason, parseInt(seasonNum[1], 10));
+  }
+  // L'ordre de la page = ordre des affiches d'abord, puis liens restants.
+  const finalOrder = [
+    ...Array.from(posters.keys()).filter((slug) => infos.has(slug)),
+    ...order.filter((slug) => !posters.has(slug)),
+  ];
+
+  // 3. Titres <h2> et statuts « Saison N en cours » (positions).
+  const h2s: { at: number; text: string }[] = [];
+  const h2Re = /<h2[^>]*>([\s\S]*?)<\/h2>/gi;
+  while ((m = h2Re.exec(html)) !== null) {
+    const text = stripTags(m[1]);
+    if (text.length >= 2 && text.length <= 90) h2s.push({ at: m.index, text });
+  }
+  const statuses: { at: number; text: string }[] = [];
+  const statusRe = /Saison\s+\d+\s+en\s+cours/gi;
+  while ((m = statusRe.exec(html)) !== null) {
+    statuses.push({ at: m.index, text: stripTags(m[0]) });
+  }
+  const firstAfter = <T extends { at: number }>(list: T[], from: number): T | undefined =>
+    list.find((x) => x.at > from);
+
+  // 4. Entrées.
+  const entries: TrendEntry[] = [];
+  for (const slug of finalOrder) {
+    const info = infos.get(slug);
+    if (!info) continue;
+    const poster = posters.get(slug);
+    const title =
+      (poster ? firstAfter(h2s, poster.at)?.text : undefined) || slugToTitle(slug);
+    const status = poster ? firstAfter(statuses, poster.at)?.text : undefined;
+    entries.push({
+      title,
+      url: `${info.origin}/catalogue/${slug}/`,
+      ...(poster ? { posterUrl: poster.url } : {}),
+      ...(status ? { status } : {}),
+      langs: Array.from(info.langs).sort(),
+    });
+    if (entries.length >= 120) break;
   }
   return entries;
 }
 
-/** Les animés en diffusion cette semaine (cache 30 min) — [] si indisponible. */
+/** Les animés en diffusion (homepage « Saison N en cours ») — [] si indisponible. */
 export async function fetchTrending(force = false): Promise<TrendEntry[]> {
   if (!force && trendsCache && Date.now() - trendsCache.at < TRENDS_CACHE_TTL) {
     return trendsCache.entries;
   }
-  const origin = samaOrigin();
-  const base = `${origin.replace(/\/?$/, "/")}planning/`;
+  const base = `${samaOrigin().replace(/\/+$/, "")}/`;
   try {
     const res = await axios.get(base, {
       headers: { "User-Agent": BROWSER_UA },
       timeout: 9000,
       ...animeProxyOptions(),
     });
-    if (res.status !== 200) return trendsCache?.entries ?? [];
+    if (res.status !== 200) {
+      console.warn(`[nv] trends : homepage HTTP ${res.status}`);
+      return trendsCache?.entries ?? [];
+    }
     const entries = extractPlanningEntries(String(res.data ?? ""), base);
     if (entries.length > 0) {
       trendsCache = { at: Date.now(), entries };
-      console.log(`[nv] trends : ${entries.length} animés en diffusion (planning)`);
+      console.log(`[nv] trends : ${entries.length} animés en diffusion (homepage)`);
+    } else {
+      // 200 mais page méconnaissable — log honnête (jamais d'erreur silencieuse).
+      console.warn(`[nv] trends : homepage 200 mais 0 entrée extraite (${String(res.data ?? "").length} octets) — structure changée ?`);
     }
     return entries;
   } catch (e: any) {
-    console.warn(`[nv] trends indisponibles : ${e?.message || e}`);
+    console.warn(`[nv] trends indisponibles : ${e?.response?.status ?? ""} ${e?.code || e?.message || e}`);
     return trendsCache?.entries ?? [];
   }
 }

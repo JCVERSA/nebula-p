@@ -393,19 +393,36 @@ describe("nv — affiches (poster.ts, pur)", () => {
 });
 
 describe("nv — 9.26 : trends, random et suivis (logique pure)", () => {
-  it("extractPlanningEntries : racines de catalogue, dédoublonnées, ordre conservé", async () => {
+  it("extractPlanningEntries : homepage « en cours » — affiches, statuts, langues, racines (9.33)", async () => {
     const { extractPlanningEntries } = await import("../nv/src/trends.js");
+    // Structure RÉELLE de la homepage (terrain 13/12) : carte = affiche +
+    // « Saison N en cours » + <h2> + liens de SAISON vostfr/vf.
     const html =
-      '<table><tr><td><a href="https://anime-sama.to/catalogue/one-piece/">One Piece</a></td></tr>' +
-      '<tr><td><a href="/catalogue/dreamland/">Dreamland</a></td></tr>' +
-      '<tr><td><a href="https://anime-sama.to/catalogue/one-piece/saison1/vostfr/">S1</a></td></tr>' +
-      '<tr><td><a href="/catalogue/one-piece/">doublon</a></td></tr>' +
-      '<tr><td><a href="https://exterior.site/catalogue/fake/">fake</a></td></tr></table>';
-    const out = extractPlanningEntries(html, "https://anime-sama.to/planning/");
+      '<div><img src="https://anime-sama.tv/img/grandes/firefly-wedding-1280.webp">' +
+      "<p>Saison 1 en cours</p><h2>Firefly Wedding</h2>" +
+      '<a href="https://anime-sama.tv/catalogue/firefly-wedding/saison1/vostfr/">Visionner en VOSTFR</a></div>' +
+      '<div><img src="/img/grandes/overgeared-1280.webp"><p>Saison 1 en cours</p><h2>Overgeared</h2>' +
+      '<a href="/catalogue/overgeared/saison1/vostfr/">VOSTFR</a>' +
+      '<a href="/catalogue/overgeared/saison1/vf/">VF</a></div>' +
+      '<a href="https://exterior.site/catalogue/fake/saison1/vostfr/">fake</a>';
+    const out = extractPlanningEntries(html, "https://anime-sama.to/");
     expect(out).toHaveLength(2);
-    expect(out[0]).toEqual({ title: "One Piece", url: "https://anime-sama.to/catalogue/one-piece/" });
-    expect(out[1]).toEqual({ title: "Dreamland", url: "https://anime-sama.to/catalogue/dreamland/" });
-    expect(extractPlanningEntries("<html>rien</html>", "https://anime-sama.to/planning/")).toEqual([]);
+    // RACINE dérivée des liens de saison + origin des LIENS (suit les déménagements).
+    expect(out[0]).toMatchObject({
+      title: "Firefly Wedding",
+      url: "https://anime-sama.tv/catalogue/firefly-wedding/",
+      posterUrl: "https://anime-sama.tv/img/grandes/firefly-wedding-1280.webp",
+      status: "Saison 1 en cours",
+      langs: ["VOSTFR"],
+    });
+    expect(out[1]).toMatchObject({
+      title: "Overgeared",
+      url: "https://anime-sama.to/catalogue/overgeared/",
+      posterUrl: "https://anime-sama.to/img/grandes/overgeared-1280.webp",
+      status: "Saison 1 en cours",
+      langs: ["VF", "VOSTFR"],
+    });
+    expect(extractPlanningEntries("<html>rien</html>", "https://anime-sama.to/")).toEqual([]);
   });
 
   it("pickRandom : évite les dernières pioches tant que possible", async () => {
@@ -541,8 +558,8 @@ describe("nv — 9.27 : câblage du VRAI mode Inline", () => {
     // Recherche = LE moteur existant (zéro duplication), deadline bornée.
     expect(botSrc).toContain("withDeadline(searchAnime(q), 7500, [])");
     expect(botSrc).toContain("next_offset");
-    // Découverte vide = vivier trends réel.
-    expect(botSrc).toContain('subtitle: "En diffusion cette semaine"');
+    // Découverte vide = vivier trends réel (statut + langues + affiches de la page).
+    expect(botSrc).toContain("[e.status, (e.langs ?? []).join(\"+\")]");
   });
 });
 
