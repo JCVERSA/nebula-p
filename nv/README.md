@@ -155,6 +155,21 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
 - allowlist statique urlSafety : `.tv` + `.si` ajoutés ;
 - Trends garde son auto-résolution (9.33c) en ceinture de sécurité.
 
+### 9.35 — .tv en premier, partout (terrain : sonde .si ECONNABORTED)
+
+- Terrain 13/12 (logs owner) : `trends indisponibles : ECONNABORTED ·
+  anime-sama.si` — la sonde du domaine de REDIRECTION (.si) expirait
+  depuis le VPS et faisait perdre ~8 s AVANT même d'essayer .tv ;
+- **Trends** : le principal `.tv` est fetché **en premier et
+  directement** ; la résolution dynamique (lanceur) ne devient qu'un
+  SECOURS ;
+- **Résolveur partagé** : sonde du bouton en échec → on sert le
+  PRINCIPAL déclaré (`.tv`) au lieu d'un domaine de redirection
+  invérifiable, SANS cache 24 h (retry au prochain appel) — la
+  recherche et les épisodes en profitent aussi ;
+- explication des « 0 résultat » de recherche d'avant-9.34 : elles
+  tapaient le `.to` coquille (fetch.php mort) → 0 résultat pour tout.
+
 ### 9.32 — Favoris, historique, profil, Download Manager 2.0
 
 - **⭐ Favoris** : bouton sur chaque fiche (indépendant des suivis), liste

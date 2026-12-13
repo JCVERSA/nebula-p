@@ -25,7 +25,7 @@
 
 import axios from "axios";
 import { animeProxyOptions } from "../../src/bot/services/scrapingProxy.js";
-import { ensureSamaOrigin, isOfficialSamaHost, normalizeSamaOrigin } from "../../src/bot/services/samaOrigin.js";
+import { ensureSamaOrigin, isOfficialSamaHost, normalizeSamaOrigin, samaPrimaryOrigin } from "../../src/bot/services/samaOrigin.js";
 
 export interface TrendEntry {
   title: string;
@@ -331,15 +331,32 @@ export async function fetchTrending(force = false): Promise<TrendEntry[]> {
   if (!force && trendsCache && Date.now() - trendsCache.at < TRENDS_CACHE_TTL) {
     return trendsCache.entries;
   }
-  // Candidats : résolution partagée PUIS lecture directe du lanceur (bouton
+  // 9.35 (owner : « .tv pour TOUT ») : le domaine PRINCIPAL est essayé
+  // EN PREMIER et DIRECTEMENT — aucune résolution préalable ne doit
+  // ralentir le cas nominal (terrain : la sonde .si ECONNABORTED depuis
+  // le VPS gaspillait ~8 s AVANT même d'essayer .tv).
+  const primary = samaPrimaryOrigin();
+  const primaryGot = await fetchHomeAndExtract(primary);
+  if (primaryGot.entries.length > 0) {
+    trendsCache = { at: Date.now(), entries: primaryGot.entries };
+    return primaryGot.entries;
+  }
+  if (primaryGot.next) {
+    const hop = await fetchHomeAndExtract(primaryGot.next);
+    if (hop.entries.length > 0) {
+      trendsCache = { at: Date.now(), entries: hop.entries };
+      return hop.entries;
+    }
+  }
+  // Secours : résolution partagée PUIS lecture directe du lanceur (bouton
   // + redirections suivies → domaine final). Chaque homepage est extraite ;
   // une coquille 200 est suivie UNE fois vers l'origine qu'elle indique.
   const candidates: string[] = [];
   for (const o of [await ensureSamaOrigin(), ...(await launcherCandidateOrigins())]) {
     const n = normalizeSamaOrigin(o);
-    if (n && !candidates.includes(n)) candidates.push(n);
+    if (n && n !== primary && !candidates.includes(n)) candidates.push(n);
   }
-  for (const origin of candidates.slice(0, 3)) {
+  for (const origin of candidates.slice(0, 2)) {
     const got = await fetchHomeAndExtract(origin);
     if (got.entries.length > 0) {
       trendsCache = { at: Date.now(), entries: got.entries };

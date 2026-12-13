@@ -86,6 +86,11 @@ export function parseLauncherOrigin(html: string, baseUrl: string): string | nul
 }
 
 /** Origine courante (sync, pour les Referer) : override owner > cache > repli. */
+/** 9.35 : domaine PRINCIPAL déclaré par l'owner (13/12) — essayé EN PREMIER. */
+export function samaPrimaryOrigin(): string {
+  return FALLBACK_ORIGIN;
+}
+
 export function samaOrigin(): string {
   const env = (process.env.NEBULA_SAMA_ORIGIN || "").trim();
   if (env) return normalizeSamaOrigin(env) || FALLBACK_ORIGIN;
@@ -142,7 +147,12 @@ async function resolveFromLauncher(): Promise<string> {
       } catch {}
       cached = { origin: normalizeSamaOrigin(finalUrl) || fromButton, at: Date.now() };
     } catch {
-      cached = { origin: fromButton, at: Date.now() };
+      // 9.35 (terrain 17:5x) : sonde en échec (p. ex. .si ECONNABORTED
+      // depuis le VPS) → le bouton pointe un domaine de REDIRECTION non
+      // vérifié ; on sert le PRINCIPAL déclaré (.tv) SANS le cacher 24 h
+      // (la résolution sera retentée au prochain appel).
+      cached = null;
+      return FALLBACK_ORIGIN;
     }
     return cached.origin;
   } catch {

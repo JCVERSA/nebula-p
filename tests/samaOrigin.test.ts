@@ -9,6 +9,7 @@ import {
   normalizeSamaOrigin,
   parseLauncherOrigin,
   samaOrigin,
+  samaPrimaryOrigin,
   samaTrustedHosts,
   __resetSamaOriginForTests,
   __setSamaOriginForTests,
@@ -98,10 +99,23 @@ describe("9.19h — ensureSamaOrigin : résolution via le lanceur, jamais d'éch
     expect(mGet).toHaveBeenCalledTimes(2);
   });
 
-  it("échec du suivi de redirection → le bouton suffit", async () => {
+  it("échec du suivi de redirection → PRINCIPAL déclaré (.tv), sans cache 24 h (9.35)", async () => {
+    // Terrain 13/12 : la sonde du bouton (.si, domaine de REDIRECTION) fait
+    // ECONNABORTED depuis le VPS. On ne sert plus un bouton invérifiable :
+    // le PRINCIPAL déclaré par l'owner (.tv) gagne, et on NE cache pas
+    // (retry de la résolution au prochain appel).
     mGet.mockResolvedValueOnce({ data: LAUNCHER_HTML("https://anime-sama.si") } as any)
-      .mockRejectedValueOnce(new Error("network") as any);
-    expect(await ensureSamaOrigin()).toBe("https://anime-sama.si");
+      .mockRejectedValueOnce(new Error("timeout") as any);
+    expect(await ensureSamaOrigin()).toBe("https://anime-sama.tv");
+    expect(samaOrigin()).toBe("https://anime-sama.tv");
+    // Pas de cache 24 h : la résolution est retentée au prochain appel.
+    mGet.mockClear();
+    await ensureSamaOrigin();
+    expect(mGet).not.toHaveBeenCalledTimes(0);
+  });
+
+  it("9.35 : samaPrimaryOrigin = principal déclaré, servi partout en premier", () => {
+    expect(samaPrimaryOrigin()).toBe("https://anime-sama.tv");
   });
 
   it("lanceur muet (403/timeout/vide) → repli sans JETER (jamais d'échec visible)", async () => {
