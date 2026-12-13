@@ -27,6 +27,51 @@ nv/
 └── nv.sh               # CLI : start/stop/restart/status/logs/update
 ```
 
+## Installation (1 ligne — même parcours que WhatsApp)
+
+Sur le serveur (root conseillé) :
+
+```bash
+curl -fsSL "https://raw.githubusercontent.com/JCVERSA/nebula-p/main/scripts/install-nv.sh" | sh
+```
+
+L'installateur : vérifie archi/espace/Node ≥ 22 (installe sinon) et ffmpeg
+(**obligatoire**, échec franc s'il manque), clone/actualise le dépôt, installe
+la commande **`nv`** dans le PATH (`/usr/local/bin`, `~/.local/bin` si
+non-root), installe les dépendances **plafonnées** si `node_modules` est absent
+(zéro installation si Nebula est déjà là — dépendances partagées), crée
+`nv/.env` (0600) et propose l'assistant de configuration, puis le démarrage.
+
+Pour les questions interactives (env + démarrage), préférer :
+
+```bash
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/JCVERSA/nebula-p/main/scripts/install-nv.sh)"
+```
+
+Options : `--dir /chemin` (dossier d'install, défaut `~/p`), `--skip-build`.
+
+## Manager — commande `nv` (parité manage.sh)
+
+```
+nv start          démarre superviseur + bot
+nv stop           arrêt propre (SIGTERM → SIGKILL)
+nv restart
+nv status         état : superviseur, bot, Telegram, liens
+nv logs [filtre]  log du superviseur (filtre optionnel)
+nv update         git fetch + reset + build + relance (bot arrêté pendant)
+nv setup          node + ffmpeg + deps + build
+nv env            assistant INTERACTIF : menu numéroté, validation, secrets masqués
+nv env list       clés + valeurs (secrets masqués ••••)
+nv env set CLE VALEUR    écrit dans nv/.env (0600) après validation
+nv env get CLE           relit une valeur
+nv env unset CLE
+nv env edit              ouvre l'éditeur
+```
+
+`update` suit la branche courante du dépôt (surcharge : `nv env set
+NV_UPDATE_BRANCH <branche>`, sinon `main`). `NV_HOME` déplace `.env`/`data`
+(pour tester : `NV_HOME=/tmp/nv-test nv env list`).
+
 ## Configuration — `nv/.env` (0600, jamais commité)
 
 ```
@@ -36,9 +81,10 @@ NV_TOKEN=<jeton dashboard>        # login du dashboard (invente un secret)
 NV_PUBLIC_URL=https://<host>      # base publique des liens (vide = envoi direct < 50 Mo seul)
 NV_PORT=3002                      # port public du dashboard
 NV_MEDIA_PORT=3003                # port interne bot (127.0.0.1)
+NV_UPDATE_BRANCH=main             # branche suivie par nv update (défaut : courante)
 ```
 
-## Déploiement (conteneur où tourne déjà Nebula)
+## Déploiement manuel (conteneur où tourne déjà Nebula)
 
 ```bash
 cd /root/p

@@ -1,4 +1,5 @@
 import http from "http";
+import os from "os";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
@@ -445,9 +446,9 @@ const server = http.createServer(async (req, res) => {
         pid: process.pid,
       },
       host: {
-        totalMB: Math.round((require("os") as any).totalmem() / 1048576),
-        freeMB: Math.round((require("os") as any).freemem() / 1048576),
-        loadavg1: (require("os") as any).loadavg()[0],
+        totalMB: Math.round(os.totalmem() / 1048576),
+        freeMB: Math.round(os.freemem() / 1048576),
+        loadavg1: os.loadavg()[0],
       },
       botRestarts: bot.restarts,
     });

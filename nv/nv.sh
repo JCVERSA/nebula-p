@@ -1,60 +1,167 @@
 #!/usr/bin/env bash
-# nv — CLI du bot Telegram (projet séparé, dossier dédié).
-#   nv/nv.sh start|stop|restart|status|logs|update
-# Le superviseur (node dist/nv.cjs) gère lui-même le bot enfant ; cette CLI
-# ne gère que le process superviseur — même modèle que manage.sh Nebula.
+# ============================================================================
+#  nv — manager du bot Telegram privé d'anime (projet séparé, dossier dédié)
+#
+#  Modèle manage.sh (Nebula) : mêmes sous-commandes, même ergonomie.
+#    nv start | stop | restart | status | logs [filtre] | update | env | setup
+#
+#  Le superviseur (node dist/nv.cjs) gère lui-même le bot enfant ; cette CLI
+#  ne pilote que le process superviseur — exactement comme nebula/nebula.
+# ============================================================================
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
-PID_FILE="nv/data/nv.pid"
-LOG_FILE="nv/data/nv.log"
-PORT="${NV_PORT:-3002}"
+APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"       # racine du déploiement
+NV_ROOT="${NV_HOME:-${APP_DIR}/nv}"               # .env + data (testable via NV_HOME)
+ENV_FILE="${NV_ROOT}/.env"
+PID_FILE="${NV_ROOT}/data/nv.pid"
+LOG_FILE="${NV_ROOT}/data/nv.log"
+DIST_SUP="${APP_DIR}/dist/nv.cjs"
+DIST_BOT="${APP_DIR}/dist/nv-bot.cjs"
 
-C_BOLD="\033[1m"; C_CYAN="\033[36m"; C_GREEN="\033[32m"; C_RED="\033[31m"; C_RESET="\033[0m"
-ok()   { printf " ✔ %s\n" "$1"; }
-ko()   { printf " ✖ %s\n" "$1" >&2; }
-hdr()  { printf "\n%s\n" "$1"; }
+C_BOLD=$'\033[1m'; C_CYAN=$'\033[36m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
+C_RED=$'\033[31m'; C_DIM=$'\033[2m'; C_RESET=$'\033[0m' 
 
+ok()    { printf " ${C_GREEN}✔${C_RESET} %s\n" "$1"; }
+ko()    { printf " ${C_RED}✖${C_RESET} %s\n" "$1" >&2; }
+warn()  { printf " ${C_YELLOW}!!${C_RESET} %s\n" "$1"; }
+info()  { printf " ${C_CYAN}ℹ${C_RESET} %s\n" "$1"; }
+hdr()   { printf "\n${C_BOLD}%s${C_RESET}\n" "$1"; }
+die()   { ko "$1"; exit 1; }
+
+# ─── env : lecture / masquage / écriture (modèle manage.sh) ────────────────
+# clé|description — l'ordre fait le menu de `nv env`.
+ENV_KEYS=(
+  "NV_TELEGRAM_TOKEN|Jeton du bot Telegram (@BotFather → /newbot) — secret"
+  "NV_OWNER_ID|Ton id Telegram (@userinfobot) — bot PRIVÉ : seul ce compte est servi"
+  "NV_TOKEN|Jeton du dashboard nv — secret"
+  "NV_PUBLIC_URL|URL publique des liens (ex. https://nv.tondomaine) — vide = envoi direct < 50 Mo"
+  "NV_PORT|Port public du dashboard (défaut 3002)"
+  "NV_MEDIA_PORT|Port interne du bot, 127.0.0.1 (défaut 3003)"
+  "NV_DEFAULT_QUALITY|Qualité proposée en premier (défaut 480P)"
+  "NV_SAMA_DISABLED|Couper anime-sama (1 = oui)"
+  "NV_VOIRANIME_DISABLED|Couper voiranime (1 = oui)"
+  "NEBULA_ANIME_PROXY|Proxy sortant anime (optionnel, mur 403 datacenter)"
+  "NV_UPDATE_BRANCH|Branche git pour nv update (défaut : branche courante, sinon main)"
+)
+SECRET_KEYS=" NV_TELEGRAM_TOKEN NV_TOKEN "
+
+env_value() { # $1 = clé → valeur (vide si absente)
+  [ -f "$ENV_FILE" ] || return 0
+  v="$(grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+  printf '%s' "${v#\"}"
+}
+env_masked() { # $1 = clé → valeur masquée si secret
+  local v; v="$(env_value "$1")"
+  [ -z "$v" ] && { printf "${C_DIM}(non réglée)${C_RESET}"; return 0; }
+  case "$SECRET_KEYS" in *" $1 "*) printf "••••••••${C_DIM}(%s caractères)${C_RESET}" "${#v}"; return 0;; esac
+  printf '%s' "$v"
+}
+env_upsert() { # $1 clé, $2 valeur → écriture atomique + chmod 600
+  local tmp="${ENV_FILE}.tmp"
+  mkdir -p "$(dirname "$ENV_FILE")"
+  touch "$ENV_FILE"
+  grep -vE "^$1=" "$ENV_FILE" 2>/dev/null > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  mv "$tmp" "$ENV_FILE"
+  chmod 600 "$ENV_FILE" 2>/dev/null || true
+  ok "$1 enregistrée."
+}
+env_validate() { # $1 clé, $2 valeur → message + return 1 si invalide
+  case "$1" in
+    NV_TELEGRAM_TOKEN)
+      # NB : les motifs `case` ne font PAS d'expansion d'accolades — regex [[ ]].
+      if ! [[ "$2" =~ ^[0-9]+:[A-Za-z0-9_-]{30,}$ ]]; then
+        ko "Jeton Telegram invalide — format attendu : 123456789:ABCdef… (@BotFather)"
+        return 1
+      fi
+      ;;
+    NV_OWNER_ID)
+      case "$2" in ''|*[!0-9]*) ko "NV_OWNER_ID doit être ton id numérique (@userinfobot), pas un @username."; return 1;; esac ;;
+    NV_PORT|NV_MEDIA_PORT)
+      case "$2" in ''|*[!0-9]*) ko "$1 doit être un numéro de port."; return 1;; esac ;;
+    NV_UPDATE_BRANCH)
+      if ! [[ "$2" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+        ko "Nom de branche invalide (caractères attendus : lettres, chiffres, . _ / -)."
+        return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
+# ─── cycle de vie ───────────────────────────────────────────────────────────
 supervisor_pid() {
   [ -f "$PID_FILE" ] || return 1
-  local pid
-  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+  local pid; pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } || { rm -f "$PID_FILE"; return 1; }
   echo "$pid"
+}
+
+nv_port() { local p; p="$(env_value NV_PORT)"; printf '%s' "${p:-3002}"; }
+
+build_nv() { # esbuild des 2 entrées nv uniquement (~1 s — Nebula intact)
+  [ -x "${APP_DIR}/node_modules/.bin/esbuild" ] \
+    || die "esbuild introuvable — lance : nv setup (ou npm install plafonné)"
+  ( cd "$APP_DIR" \
+    && ./node_modules/.bin/esbuild nv/src/supervisor.ts --bundle --platform=node \
+         --format=cjs --packages=external --sourcemap --outfile=dist/nv.cjs \
+    && ./node_modules/.bin/esbuild nv/src/bot.ts --bundle --platform=node \
+         --format=cjs --packages=external --sourcemap --outfile=dist/nv-bot.cjs ) \
+    || die "build nv échoué"
+  ok "build nv produit (dist/nv.cjs + dist/nv-bot.cjs)"
+}
+
+cmd_setup() {
+  hdr "Setup nv (dépendances + build)"
+  command -v node >/dev/null 2>&1 || die "node introuvable — installe Node.js ≥ 22"
+  command -v ffmpeg >/dev/null 2>&1 \
+    || warn "ffmpeg introuvable — apt install ffmpeg (requis pour le remux des épisodes)"
+  # Dépendances : PARTAGÉES avec Nebula (axios/cheerio) — si node_modules
+  # existe, RIEN à installer (la promesse « lightweight » de nv). Sinon,
+  # install plafonnée en RAM (jamais de npm brut — leçon OOM 9.22b).
+  if [ -d "${APP_DIR}/node_modules/axios" ] && [ -d "${APP_DIR}/node_modules/esbuild" ]; then
+    ok "dépendances déjà présentes (partagées avec le déploiement) — zéro installation"
+  else
+    local mem="${NV_NPM_MEMORY_MB:-384}"
+    info "npm install (heap plafonnée à ${mem} Mo, téléchargements sérialisés)"
+    ( cd "$APP_DIR" && NODE_OPTIONS="--max-old-space-size=${mem}" \
+        npm install --no-audit --no-fund --prefer-offline --no-progress --maxsockets 3 2>&1 \
+        | tail -n 5 | sed 's/^/    /' ) || die "npm install a échoué"
+  fi
+  mkdir -p "${APP_DIR}/dist"
+  build_nv
+  ok "setup terminé."
 }
 
 cmd_start() {
   if pid="$(supervisor_pid)"; then
-    ok "nv tourne déjà (PID $pid) — ${0##*/} restart pour relancer"
-    return 0
+    ok "nv tourne déjà (PID $pid) — ${0##*/} restart pour relancer"; return 0
   fi
-  mkdir -p nv/data
-  if [ ! -f dist/nv.cjs ]; then
-    ko "dist/nv.cjs manquant — lance d'abord : ${0##*/} update (ou npm run build)"
-    return 1
+  mkdir -p "${NV_ROOT}/data"
+  [ -f "$DIST_SUP" ] || cmd_setup
+  [ -f "$ENV_FILE" ] || die "nv/.env manquant — configure-le : ${0##*/} env"
+  [ -n "$(env_value NV_TOKEN)" ] || die "NV_TOKEN manquant — ${0##*/} env (jeton du dashboard)"
+  if [ -z "$(env_value NV_TELEGRAM_TOKEN)" ] || [ -z "$(env_value NV_OWNER_ID)" ]; then
+    warn "NV_TELEGRAM_TOKEN / NV_OWNER_ID non réglés — le bot Telegram restera en"
+    warn "redémarrage automatique tant que l'env n'est pas complète : ${0##*/} env"
   fi
-  if [ ! -f nv/.env ]; then
-    ko "nv/.env manquant — crée-le (NV_TOKEN, NV_TELEGRAM_TOKEN, NV_OWNER_ID)"
-    return 1
-  fi
-  nohup node dist/nv.cjs >> "$LOG_FILE" 2>&1 &
+  export MALLOC_ARENA_MAX=2 NV_HOME="$NV_ROOT"
+  nohup node "$DIST_SUP" >> "$LOG_FILE" 2>&1 &
   local pid=$!
   echo "$pid" > "$PID_FILE"
   sleep 1
   if kill -0 "$pid" 2>/dev/null; then
-    ok "superviseur nv lancé (PID $pid, dashboard :$PORT)"
+    ok "superviseur nv lancé (PID $pid)"
+    info "dashboard : http://<host>:$(nv_port) (jeton NV_TOKEN) · logs : ${0##*/} logs"
   else
-    ko "le superviseur est mort aussitôt — voir $LOG_FILE"
-    return 1
+    ko "le superviseur est mort aussitôt — voir $LOG_FILE"; return 1
   fi
 }
 
 cmd_stop() {
   local pid
   if ! pid="$(supervisor_pid)"; then
-    ok "nv est déjà arrêté"
-    rm -f "$PID_FILE"
-    return 0
+    ok "nv est déjà arrêté"; rm -f "$PID_FILE"; return 0
   fi
   hdr "Arrêt de nv (superviseur + bot enfant)…"
   kill "$pid" 2>/dev/null || true
@@ -67,52 +174,166 @@ cmd_stop() {
   ok "nv arrêté"
 }
 
+cmd_restart() { cmd_stop; cmd_start; }
+
 cmd_status() {
+  hdr "nv — bot Telegram privé d'anime"
   local pid
   if pid="$(supervisor_pid)"; then
-    printf " %snv%s superviseur : %sPID %s%s\n" "$C_BOLD" "$C_RESET" "$C_GREEN" "$pid" "$C_RESET"
-    curl -s -m 3 "http://127.0.0.1:${PORT}/api/health" \
-      | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const j=JSON.parse(d);console.log(` ✔ dashboard :$${j.botState} (uptime ${Math.floor(j.uptimeSeconds/60)} min)`)}catch{console.log(" ✖ dashboard injoignable")}})' 2>/dev/null \
-      || echo " ✖ dashboard injoignable"
+    printf " superviseur : ${C_GREEN}PID %s${C_RESET}\n" "$pid"
+    local health
+    health="$(curl -s -m 3 "http://127.0.0.1:$(nv_port)/api/health" 2>/dev/null || true)"
+    if [ -n "$health" ]; then
+      local state uptime
+      state="$(printf '%s' "$health" | sed -n 's/.*"botState":"\([^"]*\)".*/\1/p')"
+      uptime="$(printf '%s' "$health" | sed -n 's/.*"uptimeSeconds":\([0-9]*\).*/\1/p')"
+      printf " dashboard  : ${C_GREEN}http://<host>:%s${C_RESET} — bot ${C_BOLD}%s${C_RESET} (uptime %s min)\n" \
+        "$(nv_port)" "${state:-?}" "$(( ${uptime:-0} / 60 ))"
+    else
+      printf " dashboard  : ${C_RED}injoignable sur le port %s${C_RESET}\n" "$(nv_port)"
+    fi
   else
-    printf " %snv%s : %sarrêté%s\n" "$C_BOLD" "$C_RESET" "$C_RED" "$C_RESET"
+    printf " superviseur : ${C_RED}arrêté${C_RESET}\n"
   fi
+  printf " Telegram   : %s · owner : %s\n" \
+    "$([ -n "$(env_value NV_TELEGRAM_TOKEN)" ] && echo "${C_GREEN}configuré${C_RESET}" || echo "${C_RED}non configuré${C_RESET}")" \
+    "$(env_masked NV_OWNER_ID)"
+  printf " liens      : %s\n" "$( [ -n "$(env_value NV_PUBLIC_URL)" ] && env_value NV_PUBLIC_URL || echo "${C_DIM}envoi direct < 50 Mo${C_RESET}")"
+  [ -f "$LOG_FILE" ] && info "log : $LOG_FILE"
+  return 0
 }
 
 cmd_logs() {
-  [ -f "$LOG_FILE" ] || { echo "(aucun log : $LOG_FILE)"; exit 0; }
-  hdr "Suivi de $LOG_FILE (Ctrl+C pour quitter)"
-  tail -f "$LOG_FILE"
+  [ -f "$LOG_FILE" ] || die "Pas de log (${LOG_FILE}) — nv a-t-il déjà tourné ?"
+  if [ $# -ge 1 ]; then
+    info "Filtre : $* (Ctrl+C pour quitter)"
+    tail -n 200 -f "$LOG_FILE" | grep --line-buffered -iE "$*"
+  else
+    info "Suivi de ${LOG_FILE} (Ctrl+C pour quitter)"
+    tail -n 100 -f "$LOG_FILE"
+  fi
 }
 
 cmd_update() {
-  hdr "Update nv (git fetch/reset + build)…"
+  hdr "Update nv (git + build + relance)"
   cmd_stop
-  git fetch origin main
-  git reset --hard FETCH_HEAD
-  npm run build
+  # Branche à suivre : NV_UPDATE_BRANCH si réglée, sinon la branche courante
+  # du dépôt (HEAD détaché / dépôt propre → main). L'installateur comme le
+  # sync PC poussent le contenu nv sur origin/main de nebula-p.
+  local ref
+  ref="$(env_value NV_UPDATE_BRANCH)"
+  if [ -z "$ref" ]; then
+    ref="$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    case "$ref" in HEAD|"") ref="main";; esac
+  fi
+  ( cd "$APP_DIR" && git fetch origin "$ref" && git reset --hard "FETCH_HEAD" ) \
+    || die "git fetch/reset impossible (branche : $ref)"
+  ok "code à jour ($(git -C "$APP_DIR" log -1 --format='%h'), branche $ref)"
+  build_nv
   cmd_start
 }
 
-case "${1:-help}" in
-  start)   cmd_start ;;
-  stop)    cmd_stop ;;
-  restart) cmd_stop; cmd_start ;;
-  status)  cmd_status ;;
-  logs)    cmd_logs ;;
-  update)  cmd_update ;;
-  *)
-    cat <<EOF
+# ─── env : assistant interactif (modèle `nebula env`) ──────────────────────
+cmd_env() {
+  local sub="${1:-menu}"
+  case "$sub" in
+    list)
+      hdr "Contenu de nv/.env"
+      [ -f "$ENV_FILE" ] || { warn "Aucun nv/.env — ${0##*/} env"; return 0; }
+      for line in "${ENV_KEYS[@]}"; do
+        local k desc; k="${line%%|*}"; desc="${line#*|}"
+        printf " ${C_BOLD}%-24s${C_RESET} = %s\n    ${C_DIM}%s${C_RESET}\n" "$k" "$(env_masked "$k")" "$desc"
+      done
+      ;;
+    set)
+      [ $# -ge 3 ] || die "Usage: ${0##*/} env set CLE valeur"
+      env_validate "$2" "$3" || exit 1
+      env_upsert "$2" "$3"
+      ;;
+    get)
+      [ $# -ge 2 ] || die "Usage: ${0##*/} env get CLE"
+      env_value "$2"
+      ;;
+    unset)
+      [ $# -ge 2 ] || die "Usage: ${0##*/} env unset CLE"
+      local tmp="${ENV_FILE}.tmp"
+      grep -vE "^$2=" "$ENV_FILE" 2>/dev/null > "$tmp" && mv "$tmp" "$ENV_FILE"
+      chmod 600 "$ENV_FILE" 2>/dev/null || true
+      ok "$2 supprimée de nv/.env"
+      ;;
+    edit)
+      [ -f "$ENV_FILE" ] || touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
+      "${EDITOR:-nano}" "$ENV_FILE"
+      ;;
+    menu|*)
+      hdr "Configuration nv/.env (assistant)"
+      [ -f "$ENV_FILE" ] || { touch "$ENV_FILE"; chmod 600 "$ENV_FILE"; }
+      while true; do
+        echo
+        local i=1
+        for line in "${ENV_KEYS[@]}"; do
+          local k desc; k="${line%%|*}"; desc="${line#*|}"
+          printf " ${C_BOLD}%2d)${C_RESET} %-22s %s\n" "$i" "$k" "$(env_masked "$k")"
+          i=$((i+1))
+        done
+        echo "  0) Terminer"
+        echo
+        read -r -p "Numéro de la clé à modifier (0=quitter, e=éditeur complet) : " choice
+        [ "${choice:-0}" = "0" ] && break
+        [ "${choice}" = "e" ] && { "${EDITOR:-nano}" "$ENV_FILE"; continue; }
+        local chosen="" ck; i=1
+        for line in "${ENV_KEYS[@]}"; do
+          [ "${i}" = "${choice}" ] && chosen="${line%%|*}"
+          i=$((i+1))
+        done
+        if [ -z "${chosen}" ]; then warn "Choix invalide."; continue; fi
+        case "$chosen" in
+          NV_TELEGRAM_TOKEN) info "Crée le bot si besoin : Telegram → @BotFather → /newbot";;
+          NV_OWNER_ID)        info "Écris à @userinfobot : il répond ton id numérique";;
+        esac
+        read -r -p "Valeur pour ${chosen} (vide = supprimer) : " val
+        if [ -z "${val}" ]; then
+          grep -vE "^${chosen}=" "$ENV_FILE" 2>/dev/null > "${ENV_FILE}.tmp" && mv "${ENV_FILE}.tmp" "$ENV_FILE"
+          ok "${chosen} supprimée."
+        else
+          # Invalide → message + on reste dans l'assistant (pas d'écriture).
+          if env_validate "$chosen" "$val"; then
+            env_upsert "$chosen" "$val"
+          fi
+        fi
+      done
+      ok "Configuration terminée. Pense à : ${0##*/} restart"
+      ;;
+  esac
+}
+
+cmd_help() {
+  cat <<EOF
 ${C_BOLD}nv${C_RESET} — bot Telegram privé d'anime (projet séparé)
 
-  ${C_CYAN}nv/nv.sh start${C_RESET}    Lance le superviseur (dashboard + bot)
-  ${C_CYAN}nv/nv.sh stop${C_RESET}     Arrête superviseur + bot
-  ${C_CYAN}nv/nv.sh restart${C_RESET}  Relance
-  ${C_CYAN}nv/nv.sh status${C_RESET}   État
-  ${C_CYAN}nv/nv.sh logs${C_RESET}     Logs en direct
-  ${C_CYAN}nv/nv.sh update${C_RESET}   git fetch/reset + build + relance
+  ${C_CYAN}nv start${C_RESET}              Lance le superviseur (dashboard + bot enfant)
+  ${C_CYAN}nv stop${C_RESET}               Arrête superviseur + bot
+  ${C_CYAN}nv restart${C_RESET}            Relance
+  ${C_CYAN}nv status${C_RESET}             État (superviseur, bot, Telegram, liens)
+  ${C_CYAN}nv logs [filtre]${C_RESET}      Logs en direct (grep optionnel)
+  ${C_CYAN}nv update${C_RESET}             git fetch/reset + build + relance
+  ${C_CYAN}nv setup${C_RESET}              Dépendances (zéro install si déjà là) + build
+  ${C_CYAN}nv env${C_RESET}                Assistant interactif du nv/.env
+  ${C_CYAN}nv env set CLE valeur${C_RESET} Écriture directe (ex: nv env set NV_OWNER_ID 123)
+  ${C_CYAN}nv env list${C_RESET}           Valeurs (secrets masqués)
 
-Dashboard : http://<host>:${PORT} (jeton NV_TOKEN de nv/.env)
+Dashboard : http://<host>:$(nv_port) — jeton NV_TOKEN de nv/.env
 EOF
-    ;;
+}
+
+case "${1:-help}" in
+  start)   shift || true; cmd_start "$@" ;;
+  stop)    shift || true; cmd_stop "$@" ;;
+  restart) shift || true; cmd_restart "$@" ;;
+  status)  shift || true; cmd_status "$@" ;;
+  logs)    shift || true; cmd_logs "$@" ;;
+  update)  shift || true; cmd_update "$@" ;;
+  setup)   shift || true; cmd_setup "$@" ;;
+  env)     shift || true; cmd_env "$@" ;;
+  help|*)  cmd_help ;;
 esac
