@@ -234,12 +234,16 @@ async function sendScreen(chatId: number, chat: NvChatSession, text: string, row
  */
 async function editScreen(chatId: number, chat: NvChatSession, messageId: number, text: string, rows: TgButton[][]): Promise<void> {
   const keyboard = inlineKeyboard([...rows, closeRow]);
+  // 9.47 (terrain : « épisodes DLE : 11 » puis écran collé) : un écran de
+  // NAVIGATION est ESSENTIEL — si la porte anti-flood le gèle, il part en
+  // NOUVEAU message (sendScreen) au lieu de rester invisible. Les cartes de
+  // progression, elles, restent droppables (débit préservé).
   if (chat.screen?.messageId === messageId && chat.screen.kind === "photo") {
-    if (await api.editMessageCaption(chatId, messageId, text, keyboard)) return;
+    if (await api.editMessageCaption(chatId, messageId, text, keyboard, true)) return;
     await sendScreen(chatId, chat, text, rows);
     return;
   }
-  if (await api.editMessageText(chatId, messageId, text, keyboard)) {
+  if (await api.editMessageText(chatId, messageId, text, keyboard, true)) {
     chat.screen = { messageId, kind: "text" };
     return;
   }

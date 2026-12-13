@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { vi, describe, it, expect, beforeAll, afterAll } from "vitest";
 import fs from "fs";
 const repoRootDir = process.cwd();
 import path from "path";
@@ -850,7 +850,11 @@ describe("nv — 9.38 : recherche sur le PRINCIPAL d'abord + éditions sous budg
     expect(tgSrc).toContain("this.freezeEdits(description);");
     // Une édition gelée rend true : JAMAIS de repli sendMessage (ça
     // aggraverait le flood — terrain : ~70 « flood (editMessageText) »).
-    expect(tgSrc).toContain("if (!this.editGate()) return true;");
+    // 9.47 : la porte distingue désormais navigation (essential → false,
+    // repli sendMessage) et progression (droppée, true) — le contrat
+    // « édition non essentielle ignorée » reste le défaut.
+    expect(tgSrc).toContain("if (essential) return false;");
+    expect(tgSrc).toContain("return true; // gel/espacement : édition non essentielle, ignorée");
     // La sonde du résolveur rejette une coquille 200 sans lien catalogue.
     const originSrc = fs.readFileSync(path.join(repoRootDir, "src", "bot", "services", "samaOrigin.ts"), "utf-8");
     expect(originSrc).toContain("probeSamaContent");
@@ -917,6 +921,48 @@ describe("nv — 9.45 : parcours va (voiranime) COMPLET dans l'UI Telegram", () 
     expect(typeof pipeline.voiranimeEpisodes).toBe("function");
     expect(typeof pipeline.voiranimeSelectableEpisodes).toBe("function");
     expect(typeof pipeline.voiranimeSeasonLanguages).toBe("function");
+  });
+});
+
+describe("nv — 9.47 : écran de navigation gelé → NOUVEAU message (fin des écrans collés)", () => {
+  it("fonctionnel : 429 → gel ; écran ESSENTIEL → false (repli sendMessage) SANS requête ; progression → true (droppée)", async () => {
+    const { TelegramApi } = await import("../nv/src/tg.js");
+    let fetchCalls = 0;
+    const fetchMock = vi.fn(async () => {
+      fetchCalls++;
+      return {
+        ok: false,
+        status: 429,
+        json: async () => ({ ok: false, description: "Too Many Requests: retry after 3" }),
+      } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const api = new TelegramApi("123:TEST");
+      // 1) progression (non essentielle) : Telegram répond 429 → gel armé,
+      //    rend true (« rien à faire ») — débit préservé, contrat 9.38.
+      await expect(api.editMessageText(1, 10, "progression 45%")).resolves.toBe(true);
+      expect(fetchCalls).toBe(1);
+      // 2) écran de NAVIGATION pendant le gel : rend false SANS aucune
+      //    requête → editScreen retombe sur sendScreen : l'utilisateur
+      //    VOIT la grille (terrain : « épisodes DLE : 11 » puis écran collé).
+      await expect(api.editMessageText(1, 10, "grille d'épisodes", undefined, true)).resolves.toBe(false);
+      expect(fetchCalls).toBe(1);
+      // 3) progression suivante : toujours droppée (true), zéro requête.
+      await expect(api.editMessageText(1, 10, "progression 50%")).resolves.toBe(true);
+      expect(fetchCalls).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("pins : editScreen marque ses écrans ESSENTIELS ; la porte distingue navigation et progression", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    expect(botSrc).toContain("api.editMessageCaption(chatId, messageId, text, keyboard, true)");
+    expect(botSrc).toContain("api.editMessageText(chatId, messageId, text, keyboard, true)");
+    const tgSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "tg.ts"), "utf-8");
+    expect(tgSrc).toContain("essential = false");
+    expect(tgSrc).toContain("return !essential;");
   });
 });
 

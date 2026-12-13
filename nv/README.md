@@ -244,6 +244,25 @@ d'envoi et Retry-After 429 conservés.
   édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
   « flood (editMessageText) ») ; les liens et réponses gardent le débit.
 
+### 9.47 — l'écran gelé devient un NOUVEAU message (le vrai bug d'affichage)
+
+Terrain 14/12 (owner : « rien n'a changé ») — si, et le nouveau log le
+prouvait : `épisodes DLE : 11 (langue VF)` (les épisodes SE chargeaient)
+suivi de `édition ignorée (gel/espacement anti-flood)`. Cause finale :
+la porte anti-flood 9.38/9.39 répondait « succès » (true) aux éditions
+qu'elle jetait → `editScreen` croyait l'écran mis à jour et ne
+retombait JAMAIS sur un nouveau message → **grille d'épisodes invisible,
+écran collé sur « chargement… »** alors que tout était prêt.
+- correctif : `editMessageText`/`editMessageCaption` prennent un
+  drapeau `essential` — **les écrans de NAVIGATION** (saisons, grille,
+  qualité — via `editScreen`) **rendent false** quand la porte les
+  gèle → repli **sendMessage** : l'utilisateur VOIT l'écran (après la
+  file d'envoi, ≤ quelques secondes) ;
+- les cartes de **progression** restent droppées (true, débit
+  préservé) — le contrat anti-cascade 9.38 est intact ;
+- test fonctionnel : 429 simulé → gel ; écran essentiel → false SANS
+  requête ; progression → true.
+
 ### 9.46 — fin des écrans collés sans trace (429 DLE + silence)
 
 Terrain 13/12 23:42 (owner) : écran « chargement des épisodes… » collé

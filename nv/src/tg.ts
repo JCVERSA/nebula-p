@@ -255,8 +255,18 @@ export class TelegramApi {
     );
   }
 
-  async editMessageText(chatId: number, messageId: number, text: string, keyboard?: { inline_keyboard: TgButton[][] }): Promise<boolean> {
+  async editMessageText(
+    chatId: number,
+    messageId: number,
+    text: string,
+    keyboard?: { inline_keyboard: TgButton[][] },
+    essential = false,
+  ): Promise<boolean> {
+    // 9.47 : un écran de NAVIGATION (essential) gelé par la porte rend
+    // false → l'appelant retombe sur un NOUVEAU message (l'utilisateur
+    // VOIT l'écran) ; les éditions non essentielles restent ignorées.
     if (!this.editGate()) {
+      if (essential) return false;
       this.logDroppedEdit(); // 9.46 : visible, jamais muet
       return true; // gel/espacement : édition non essentielle, ignorée
     }
@@ -278,7 +288,7 @@ export class TelegramApi {
       // surchargerait encore — l'écran sera rafraîchi à la prochaine).
       if (e instanceof TelegramError && (e.httpStatus === 429 || /too many requests/i.test(description))) {
         this.freezeEdits(description);
-        return true;
+        return !essential; // 9.47 : essential → repli sendMessage
       }
       return false;
     }
@@ -410,8 +420,13 @@ export class TelegramApi {
     messageId: number,
     caption: string,
     keyboard?: { inline_keyboard: TgButton[][] },
+    essential = false,
   ): Promise<boolean> {
-    if (!this.editGate()) return true; // gel/espacement : édition non essentielle, ignorée
+    // 9.47 : voir editMessageText — navigation ≠ progression.
+    if (!this.editGate()) {
+      if (essential) return false;
+      return true; // gel/espacement : édition non essentielle, ignorée
+    }
     try {
       await this.call("editMessageCaption", {
         chat_id: chatId,
@@ -426,7 +441,7 @@ export class TelegramApi {
       if (description.includes("message is not modified")) return true;
       if (e instanceof TelegramError && (e.httpStatus === 429 || /too many requests/i.test(description))) {
         this.freezeEdits(description);
-        return true;
+        return !essential; // 9.47 : essential → repli sendMessage
       }
       return false;
     }
