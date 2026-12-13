@@ -452,4 +452,104 @@ describe("nv — 9.26 : trends, random et suivis (logique pure)", () => {
     expect(after[0].lastTotal).toBe(13);
   });
 });
+
+describe("nv — 9.27 : mode Inline Telegram (logique pure)", () => {
+  it("inlineId : stable par URL, distinct entre animés (caching Telegram)", async () => {
+    const { inlineId } = await import("../nv/src/inline.js");
+    const a = inlineId("https://anime-sama.to/catalogue/naruto/");
+    expect(a).toHaveLength(16);
+    expect(inlineId("https://anime-sama.to/catalogue/naruto/")).toBe(a);
+    expect(inlineId("https://anime-sama.to/catalogue/dreamland/")).not.toBe(a);
+  });
+
+  it("slugOf : racines de catalogue seulement (deep-link fiable)", async () => {
+    const { slugOf } = await import("../nv/src/inline.js");
+    expect(slugOf("https://anime-sama.to/catalogue/dreamland/")).toBe("dreamland");
+    expect(slugOf("https://anime-sama.to/catalogue/One-Piece")).toBe("one-piece");
+    expect(slugOf("https://anime-sama.to/catalogue/naruto/saison1/vostfr/")).toBeNull();
+    expect(slugOf("https://exemple.fr/autre/chemin")).toBeNull();
+    expect(slugOf("pas une url")).toBeNull();
+  });
+
+  it("inlinePage : next_offset correct, fin de liste, offsets invalides", async () => {
+    const { inlinePage } = await import("../nv/src/inline.js");
+    const items = Array.from({ length: 25 }, (_, i) => ({ title: `A${i}`, url: `https://x/${i}` }));
+    expect(inlinePage(items, "0")).toEqual({ slice: items.slice(0, 10), nextOffset: "10" });
+    expect(inlinePage(items, "10").nextOffset).toBe("20");
+    expect(inlinePage(items, "20")).toEqual({ slice: items.slice(20), nextOffset: null });
+    expect(inlinePage(items, "abc").slice).toHaveLength(10);
+    expect(inlinePage([], "0").nextOffset).toBeNull();
+  });
+
+  it("buildInlineResults : fiche Premium Dark, affiche en vignette + grande prévisu, deep-link, HTML échappé", async () => {
+    const { buildInlineResults } = await import("../nv/src/inline.js");
+    const items = [
+      { title: "Dream<land> & Co", url: "https://anime-sama.to/catalogue/dreamland/", subtitle: "VF & VOSTFR", posterUrl: "https://img/poster.jpg" },
+      { title: "Autre", url: "https://autre.site/animé/123", posterUrl: null },
+    ];
+    const out = buildInlineResults(items, "nv_bot");
+    expect(out).toHaveLength(2);
+    const r1 = out[0];
+    expect(r1.type).toBe("article");
+    expect(r1.thumb_url).toBe("https://img/poster.jpg");
+    expect(r1.input_message_content.parse_mode).toBe("HTML");
+    expect(r1.input_message_content.message_text).toContain("Dream&lt;land&gt; &amp; Co");
+    expect(r1.input_message_content.link_preview_options).toEqual({ url: "https://img/poster.jpg", show_above_text: true });
+    expect(r1.reply_markup?.inline_keyboard[0][0].url).toBe("https://t.me/nv_bot?start=dreamland");
+    // Pas de slug catalogue → pas de deep-link ; pas d'affiche → prévisu coupée.
+    expect(out[1].reply_markup).toBeUndefined();
+    expect(out[1].input_message_content.link_preview_options).toEqual({ is_disabled: true });
+    // Confidentialité : aucune donnée personnelle dans le résultat partagé.
+    const dump = JSON.stringify(out);
+    expect(dump).not.toMatch(/owner|chatId|NV_OWNER/i);
+  });
+});
+
+describe("nv — 9.27 : câblage du VRAI mode Inline", () => {
+  it("answerInlineQuery + inline_query dans allowed_updates + switch_inline + deep-link /start", async () => {
+    const tgSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "tg.ts"), "utf-8");
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // La VRAIE API Bot (pas une simulation par boutons).
+    expect(tgSrc).toContain("answerInlineQuery");
+    expect(tgSrc).toContain('"inline_query"');
+    expect(botSrc).toContain("handleInlineQuery");
+    expect(botSrc).toContain("api.answerInlineQuery(queryId, [])"); // non-owner → réponse vide
+    // Bouton d'accès rapide (switch_inline) sur /start et le menu.
+    expect(botSrc).toContain('switch_inline_query: ""');
+    expect(botSrc).toContain("Mode Inline");
+    // Deep-link : /start <slug> ouvre la fiche, reconstruit l'URL catalogue.
+    expect(botSrc).toContain("catalogue/${payload.toLowerCase()}/");
+    expect(botSrc).toContain("slugToTitle");
+    // Recherche = LE moteur existant (zéro duplication), deadline bornée.
+    expect(botSrc).toContain("withDeadline(searchAnime(q), 7500, [])");
+    expect(botSrc).toContain("next_offset");
+    // Découverte vide = vivier trends réel.
+    expect(botSrc).toContain('subtitle: "En diffusion cette semaine"');
+  });
+});
+
+describe("nv — 9.28 : flood Telegram (terrain 13/12 « retry after 11 »)", () => {
+  it("parseRetryAfterMs : délai de Telegram respecté, borné, défaut sûr", async () => {
+    const { parseRetryAfterMs } = await import("../nv/src/tg.js");
+    expect(parseRetryAfterMs("Error: Too Many Requests: retry after 11")).toBe(11_000);
+    expect(parseRetryAfterMs("Too Many Requests: retry after 1")).toBe(1_000);
+    expect(parseRetryAfterMs("retry after 999")).toBe(20_000); // borné haut
+    expect(parseRetryAfterMs("n'importe quoi")).toBe(3_000); // défaut
+    expect(parseRetryAfterMs("")).toBe(3_000);
+  });
+
+  it("file d'envoi + retry 429 + retry de livraison (câblage)", async () => {
+    const tgSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "tg.ts"), "utf-8");
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // Tous les ENVOIS passent par la file sérialisée (espacement).
+    expect(tgSrc).toContain("SEND_SPACING_MS");
+    expect(tgSrc).toContain("this.enqueue");
+    // Flood → respect du Retry-Then annoncé + UN seul nouvel essai.
+    expect(tgSrc).toContain("parseRetryAfterMs(e.message)");
+    expect(tgSrc).toContain("e.httpStatus === 429");
+    // Un lien n'est plus perdu : 2 tentatives espacées côté bot.
+    expect(botSrc).toContain("deliverOutcomeOnce");
+    expect(botSrc).toContain("tentative ${attempt}/2");
+  });
+});
 });

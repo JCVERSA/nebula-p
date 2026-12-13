@@ -33,7 +33,9 @@ import { getTempDownload, listTempRecords, touchTempDownload } from "../../src/b
 import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamExtractor.js";
 import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot } from "./ui.js";
 import { loadSettings, saveSettings, type NvSettings } from "./store.js";
-import { fetchTrending, pickRandom, type TrendEntry } from "./trends.js";
+import { fetchTrending, pickRandom, slugToTitle, type TrendEntry } from "./trends.js";
+import { buildInlineResults, inlinePage, type InlineAnime } from "./inline.js";
+import { samaOrigin } from "../../src/bot/services/samaOrigin.js";
 import {
   addWatch,
   applyTotals,
@@ -81,6 +83,9 @@ if (env.animeProxy) process.env.NEBULA_ANIME_PROXY = env.animeProxy;
 initNvDelivery(env.publicUrl);
 
 const api = new TelegramApi(env.telegramToken);
+
+/** 9.27 (phase 6) : @username du bot (getMe) — deep-links du mode inline. */
+let botUsername = "";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Session : une vraie AnimeSession novabox par chat (ici : l'owner unique)
@@ -195,6 +200,10 @@ async function showMenu(chatId: number, chat: NvChatSession, messageId?: number)
     { text: "📥 File & liens", callback_data: encodeCb({ scope: "status" }) },
     { text: "🧹 Purge", callback_data: encodeCb({ scope: "purge" }) },
   ]);
+  // 9.27 : accès rapide au mode inline depuis le menu (écran inline).
+  if (botUsername) {
+    rows.push([{ text: `🔎 Mode Inline (@${truncate(botUsername, 20)})`, switch_inline_query: "" }]);
+  }
   const text =
     `${NV_MARK} · <i>anime, en privé</i>\n\n` +
     `Tape le <b>nom d'un animé</b> — tout le reste est guidé.\n\n` +
@@ -759,8 +768,31 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
   chat.awaitRange = false;
 }
 
-/** Livraison d'UN épisode : envoyée IMMÉDIATEMENT (le lien arrive dès qu'il est prêt). */
+/**
+ * Livraison d'UN épisode : envoyée IMMÉDIATEMENT (le lien arrive dès qu'il est
+ * prêt). 9.28 (terrain 13/12 : flood Telegram « retry after 11 ») : un
+ * échec d'envoi n'abandonne PLUS le lien — 2 tentatives espacées de 12 s
+ * (la file d'envoi tg.ts espace déjà les messages et respecte le Retry-After).
+ */
 async function deliverOutcome(
+  chatId: number,
+  header: string,
+  messageId: number,
+  outcome: NvEpisodeOutcome,
+): Promise<void> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await deliverOutcomeOnce(chatId, header, messageId, outcome);
+      return;
+    } catch (e: any) {
+      const tag = outcome.kind === "link" || outcome.kind === "fail" ? epTag(outcome.epNum) : "?";
+      log(`livraison ${tag} : tentative ${attempt}/2 échouée — ${String(e?.message || e)}`);
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 12_000));
+    }
+  }
+}
+
+async function deliverOutcomeOnce(
   chatId: number,
   header: string,
   messageId: number,
@@ -1114,6 +1146,96 @@ async function watchlistTick(): Promise<void> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 9.27 (phase 6) : mode INLINE — @nv_bot <query> depuis n'importe quel chat
+// ─────────────────────────────────────────────────────────────────────────────
+
+const INLINE_SEARCH_TTL = 5 * 60_000;
+const inlineSearchCache = new Map<string, { at: number; items: InlineAnime[] }>();
+
+/** Deadline douce : rend `fallback` si la promesse traîne (inline = rapide). */
+async function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
+}
+
+/**
+ * Requête inline (owner seul — les autres reçoivent une réponse vide).
+ * Réutilise le MÊME moteur que la recherche classique (searchAnime) et le
+ * vivier trends. Pagination via next_offset ; cache 5 min ; affiches en
+ * best-effort borné (2,2 s, 6 titres, page 1 uniquement).
+ */
+async function handleInlineQuery(queryId: string, fromId: number, query: string, offset: string): Promise<void> {
+  if (!isOwnerFrom(fromId, env.ownerId)) {
+    await api.answerInlineQuery(queryId, []); // bot privé : aucune fuite
+    return;
+  }
+  const q = query.trim().slice(0, 80);
+  try {
+    let items: InlineAnime[];
+    if (q === "") {
+      // Découverte : le vivier RÉEL du planning (jamais de résultats fictifs).
+      const trends = await withDeadline(fetchTrending(), 4000, []);
+      items = trends.map((e) => ({ title: e.title, url: e.url, subtitle: "En diffusion cette semaine" }));
+    } else if (q.length < 2) {
+      await api.answerInlineQuery(queryId, []);
+      return;
+    } else {
+      const key = q.toLowerCase();
+      const hit = inlineSearchCache.get(key);
+      if (hit && Date.now() - hit.at < INLINE_SEARCH_TTL) {
+        items = hit.items;
+      } else {
+        const results = await withDeadline(searchAnime(q), 7500, []);
+        items = results.map((r: { title: string; subtitle: string; url: string }) => ({
+          title: r.title,
+          subtitle: r.subtitle || undefined,
+          url: r.url,
+        }));
+        inlineSearchCache.set(key, { at: Date.now(), items });
+        if (inlineSearchCache.size > 40) {
+          const oldest = inlineSearchCache.keys().next().value;
+          if (oldest) inlineSearchCache.delete(oldest);
+        }
+      }
+    }
+
+    const { slice, nextOffset } = inlinePage(items, offset);
+    // Affiches : best-effort, page 1, 6 titres max, 2,2 s — le cache poster
+    // rend les requêtes suivantes instantanées.
+    if ((parseInt(offset, 10) || 0) === 0) {
+      const top = slice.slice(0, 6);
+      const posters = await Promise.all(top.map((it) => withDeadline(fetchAnimePoster(it.url), 2200, null)));
+      top.forEach((it, i) => {
+        if (posters[i]) it.posterUrl = posters[i];
+      });
+    }
+
+    const results = buildInlineResults(slice, botUsername);
+    await api.answerInlineQuery(queryId, results as unknown as Record<string, unknown>[], {
+      ...(nextOffset ? { next_offset: nextOffset } : {}),
+    });
+    if ((parseInt(offset, 10) || 0) === 0) {
+      log(`inline « ${q} » : ${slice.length} résultat(s)${nextOffset ? " (+suite)" : ""}`);
+    }
+  } catch (e: any) {
+    // Erreur honnête en un seul résultat (jamais de fiche inventée).
+    await api.answerInlineQuery(queryId, [
+      {
+        type: "article",
+        id: "nv-error",
+        title: "Recherche indisponible",
+        description: "Réessaie dans un instant",
+        input_message_content: {
+          message_text: `${NV_MARK} 🔎 Recherche momentanément indisponible — réessaie.`,
+          parse_mode: "HTML",
+          link_preview_options: { is_disabled: true },
+        },
+      },
+    ]);
+    log(`inline erreur : ${String(e?.message || e)}`);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Commandes & texte
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1176,7 +1298,32 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
   }
 
   if (cmd === "/start" || cmd === "/menu") {
+    // 9.27 : deep-link du mode inline — /start <slug> ouvre la fiche DIRECTEMENT.
+    const payload = (() => {
+      try {
+        return decodeURIComponent(trimmed.split(/\s+/)[1] || "");
+      } catch {
+        return "";
+      }
+    })();
+    if (payload && payload !== "inline" && /^[a-z0-9-]{2,60}$/i.test(payload)) {
+      const url = `${samaOrigin().replace(/\/?$/, "/")}catalogue/${payload.toLowerCase()}/`;
+      await selectAnime(chatId, chat, { title: slugToTitle(payload.toLowerCase()), url });
+      return;
+    }
     await showMenu(chatId, chat);
+    // Accès rapide au mode inline : bouton switch_inline (ouvre le sélecteur
+    // de conversation avec @nv_bot pré-rempli). Un message de plus, uniquement
+    // à /start — clavier de réponse et clavier inline ne se mélangent pas.
+    if (botUsername) {
+      await api.sendMessage(
+        chatId,
+        `${NV_MARK} 🔎 <b>Mode Inline</b>\nÉcris <b>@${esc(botUsername)} naruto</b> dans n'importe quelle conversation — les résultats apparaissent dans ta zone de saisie.`,
+        inlineKeyboard([
+          [{ text: "🔎 Essayer la recherche Inline", switch_inline_query: "" }],
+        ]),
+      );
+    }
     return;
   }
   if (cmd === "/aide" || cmd === "/help") {
@@ -1429,6 +1576,13 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
 }
 
 async function processUpdate(update: TgUpdate): Promise<void> {
+  // 9.27 (phase 6) : requêtes INLINE — traitées avant le filtre owner : un
+  // non-owner doit recevoir une réponse VIDE (sinon son curseur tourne).
+  if (update.inline_query) {
+    const q = update.inline_query;
+    await handleInlineQuery(q.id, q.from?.id ?? 0, q.query ?? "", q.offset ?? "");
+    return;
+  }
   const fromId = update.message?.from?.id ?? update.callback_query?.from?.id;
   const chatId = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
   if (!isOwnerFrom(fromId, env.ownerId) || chatId == null) {
@@ -1598,7 +1752,8 @@ async function connectForever(): Promise<void> {
   while (!stopping) {
     const me = await api.getMe().catch(() => null);
     if (me) {
-      log(`bot Telegram connecté : @${me.username ?? "?"} (owner ${env.ownerId})`);
+      botUsername = me.username ?? "";
+      log(`bot Telegram connecté : @${botUsername || "?"} (owner ${env.ownerId})`);
       return;
     }
     log(`getMe indisponible (jeton/réseau ?) — nouvel essai dans ${Math.round(delay / 1000)} s`);

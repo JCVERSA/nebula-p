@@ -119,6 +119,21 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
   attachment — pas un player), bouton ▶️ = lecture en ligne, TTL 30 min ;
   fichiers < 50 Mo envoyés directement dans le chat.
 
+### 9.27 — Mode Inline (recherche depuis n'importe quelle conversation)
+
+**Activation (une fois, via BotFather)** : `/setinline` → choisir le bot →
+placeholder : `Search anime with nv...`. Le mode ne peut pas être activé par
+API, uniquement par BotFather.
+
+Ensuite, dans n'importe quel chat : `@<bot> naruto` — les résultats arrivent
+directement dans la zone de saisie (affiche en vignette quand elle est
+connue), sélection = fiche Premium Dark partagée + bouton **▶ Ouvrir dans
+nv** (deep-link `t.me/<bot>?start=<slug>` → la fiche s'ouvre, parcours
+complet). Requête vide = tendances du planning. Réponses : owner seul (les
+autres utilisateurs voient une liste vide — bot privé, aucune donnée
+personnelle dans les résultats partagés). Cache 5 min, pagination
+`next_offset`, affiches en best-effort borné (2,2 s, page 1).
+
 ### 9.25-9.26 — Premium Dark + menu permanent + découverte + suivis
 
 - **Premium Dark** : identité ◆ unifiée, affiches anime (fiche photo éditée

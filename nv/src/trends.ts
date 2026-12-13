@@ -30,7 +30,7 @@ const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 /** Un titre lisible depuis un slug de catalogue (« one-piece » → « One Piece »). */
-function titleFromSlug(slug: string): string {
+export function slugToTitle(slug: string): string {
   return slug
     .split("-")
     .filter(Boolean)
@@ -75,7 +75,7 @@ export function extractPlanningEntries(html: string, base: string): TrendEntry[]
       .replace(/&nbsp;/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    const title = text.length >= 2 && text.length <= 90 ? text : titleFromSlug(slug);
+    const title = text.length >= 2 && text.length <= 90 ? text : slugToTitle(slug);
     if (!title) continue;
     seen.add(canonical);
     entries.push({ title, url: canonical });
