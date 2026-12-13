@@ -121,6 +121,28 @@ Requirements: **Node.js ≥ 22** and `ffmpeg` on PATH for media.
 | `./manage.sh bots` | Multi-bots overview: per-bot process + WhatsApp state (8.75) |
 | `./manage.sh bot <id> <start/stop/restart/status>` | Controls one bot's engine process |
 
+## 🎬 nv — private Telegram anime bot (same repo, separate project)
+
+[`nv/`](nv/) is a standalone project living in this repo: a **private** Telegram
+bot that downloads anime for one owner only (`NV_OWNER_ID`), buttons-only, same
+download pipeline as the WhatsApp bot (same sources, same ffmpeg remux).
+
+Same install story as the WhatsApp bot — one line on the VPS:
+
+```bash
+curl -fsSL "https://raw.githubusercontent.com/JCVERSA/nebula-p/main/scripts/install-nv.sh" | sh
+```
+
+Installs the `nv` command (deps shared with an existing Nebula install — zero
+reinstall), then:
+
+```bash
+nv env            # NV_TELEGRAM_TOKEN, NV_OWNER_ID… (interactive wizard)
+nv start          # supervisor + bot ; dashboard on :3002
+```
+
+Full reference: **[nv/README.md](nv/README.md)** (French).
+
 ## 🧩 Commands
 
 Curated by owner decision (8.59) — the inventory is **locked by a registry test**; the legacy corpus, its CJS bridge, the media toolkit, moderation suite and coin system were removed.

@@ -10,7 +10,16 @@
 # ============================================================================
 set -euo pipefail
 
-APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"       # racine du déploiement
+# Résoudre l'emplacement RÉEL du script À TRAVERS les symlinks : l'installateur
+# expose nv.sh comme commande `nv` (/usr/local/bin/nv), donc dirname de $0 seul
+# pointerait vers le dossier du symlink, pas vers le dépôt (modèle manage.sh).
+NV_SRC="${BASH_SOURCE[0]}"
+while [ -L "${NV_SRC}" ]; do
+  NV_DIR="$(cd "$(dirname "${NV_SRC}")" && pwd)"
+  NV_SRC="$(readlink "${NV_SRC}")"
+  case "${NV_SRC}" in /*) ;; *) NV_SRC="${NV_DIR}/${NV_SRC}" ;; esac
+done
+APP_DIR="$(cd "$(dirname "${NV_SRC}")/.." && pwd)"  # racine du déploiement
 NV_ROOT="${NV_HOME:-${APP_DIR}/nv}"               # .env + data (testable via NV_HOME)
 ENV_FILE="${NV_ROOT}/.env"
 PID_FILE="${NV_ROOT}/data/nv.pid"
@@ -54,6 +63,12 @@ env_masked() { # $1 = clé → valeur masquée si secret
   local v; v="$(env_value "$1")"
   [ -z "$v" ] && { printf "${C_DIM}(non réglée)${C_RESET}"; return 0; }
   case "$SECRET_KEYS" in *" $1 "*) printf "••••••••${C_DIM}(%s caractères)${C_RESET}" "${#v}"; return 0;; esac
+  printf '%s' "$v"
+}
+env_trim() { # $1 → valeur sans espaces de bout (copier-coller)
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"   # gauche
+  v="${v%"${v##*[![:space:]]}"}"   # droite
   printf '%s' "$v"
 }
 env_upsert() { # $1 clé, $2 valeur → écriture atomique + chmod 600
@@ -247,8 +262,10 @@ cmd_env() {
       ;;
     set)
       [ $# -ge 3 ] || die "Usage: ${0##*/} env set CLE valeur"
-      env_validate "$2" "$3" || exit 1
-      env_upsert "$2" "$3"
+      local val; val="$(env_trim "$3")"
+      [ -n "$val" ] || die "Valeur vide — pour supprimer : ${0##*/} env unset $2"
+      env_validate "$2" "$val" || exit 1
+      env_upsert "$2" "$val"
       ;;
     get)
       [ $# -ge 2 ] || die "Usage: ${0##*/} env get CLE"
@@ -292,6 +309,7 @@ cmd_env() {
           NV_OWNER_ID)        info "Écris à @userinfobot : il répond ton id numérique";;
         esac
         read -r -p "Valeur pour ${chosen} (vide = supprimer) : " val
+        val="$(env_trim "$val")"
         if [ -z "${val}" ]; then
           grep -vE "^${chosen}=" "$ENV_FILE" 2>/dev/null > "${ENV_FILE}.tmp" && mv "${ENV_FILE}.tmp" "$ENV_FILE"
           ok "${chosen} supprimée."
