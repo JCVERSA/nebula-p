@@ -701,4 +701,19 @@ describe("nv — 9.32 (phase 7) : Download Manager 2.0 (données du MOTEUR réel
     expect(botSrc).not.toContain("Annuler le lot");
   });
 });
+
+describe("nv — 9.33b : trends suivent le MÊME chemin réseau que la recherche", () => {
+  it("résolution du domaine COURANT avant fetch (+ re-résolution forcée en 2ᵉ tentative)", async () => {
+    const trendsSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "trends.ts"), "utf-8");
+    // La recherche marche grâce à ensureSamaOrigin() AVANT le fetch — trends pareil.
+    expect(trendsSrc).toContain("await ensureSamaOrigin(attempt > 1)");
+    expect(trendsSrc).not.toContain("samaOrigin().replace"); // repli .to qui 404 : interdit
+    // Cause réelle à l'écran (fini le vague « injoignable »).
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    expect(botSrc).toContain("lastTrendsError()");
+    expect(botSrc).toContain("Cause : <i>");
+    // 2ᵉ tentative = re-résolution (déménagement en cours de route).
+    expect(trendsSrc).toContain("2ᵉ tentative avec re-résolution FORCÉE");
+  });
+});
 });

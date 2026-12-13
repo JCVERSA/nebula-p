@@ -41,7 +41,7 @@ import { getTempDownload, listTempRecords, touchTempDownload } from "../../src/b
 import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamExtractor.js";
 import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot } from "./ui.js";
 import { loadSettings, saveSettings, type NvSettings } from "./store.js";
-import { fetchTrending, pickRandom, slugToTitle, type TrendEntry } from "./trends.js";
+import { fetchTrending, lastTrendsError, pickRandom, slugToTitle, type TrendEntry } from "./trends.js";
 import { buildInlineResults, inlinePage, type InlineAnime } from "./inline.js";
 import { samaOrigin } from "../../src/bot/services/samaOrigin.js";
 import {
@@ -1166,9 +1166,13 @@ const TRENDS_PER_PAGE = 10;
 async function showTrends(chatId: number, chat: NvChatSession, page: number, messageId?: number): Promise<void> {
   const entries = await fetchTrending();
   if (entries.length === 0) {
+    // 9.33b : cause RÉELLE affichée (HTTP 404, réseau, structure) — plus
+    // jamais un vague « injoignable » sans diagnostic.
+    const reason = lastTrendsError() ?? "cause inconnue";
     const text =
       `${NV_MARK} 🔥 <b>Tendances indisponibles</b>\n\n` +
-      `Le planning de la semaine n'a pas pu être lu (source momentanément injoignable).\n` +
+      `La page d'accueil anime-sama n'a pas pu être lue.\n` +
+      `Cause : <i>${esc(cut(reason, 60))}</i>\n` +
       `<i>La recherche libre, elle, fonctionne toujours.</i>`;
     if (messageId) await editScreen(chatId, chat, messageId, text, []);
     else await sendScreen(chatId, chat, text, [[{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }]]);

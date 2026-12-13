@@ -12,13 +12,20 @@
  * (/catalogue/<slug>/saison2/vostfr/). 9.33 : on lit la homepage et ses
  * liens de saison, et on en déduit racine + affiche + statut + langues.
  *
+ * 9.33b (terrain 17:22 : toujours « indisponible » après le fix extracteur) :
+ * la RECHERCHE marche car elle résout le domaine COURANT via
+ * `await ensureSamaOrigin()` (le lanceur anime-sama.pw) AVANT de fetcher ;
+ * fetchTrending tapait le repli anime-sama.to — qui 404 (déménagement).
+ * On suit exactement le chemin de la recherche : résolution d'abord, et
+ * 2ᵉ tentative avec re-résolution FORCÉE (domaine bougé en cours de route).
+ *
  * Cache 30 min (positif seulement : une page vide n'est pas cachée). Échec
- * réseau → liste vide → message honnête + log de la cause exacte.
+ * réseau → liste vide → message honnête + cause exacte (log + écran).
  */
 
 import axios from "axios";
 import { animeProxyOptions } from "../../src/bot/services/scrapingProxy.js";
-import { samaOrigin, samaTrustedHosts } from "../../src/bot/services/samaOrigin.js";
+import { ensureSamaOrigin, samaTrustedHosts } from "../../src/bot/services/samaOrigin.js";
 
 export interface TrendEntry {
   title: string;
@@ -34,6 +41,13 @@ export interface TrendEntry {
 
 const TRENDS_CACHE_TTL = 30 * 60_000;
 let trendsCache: { at: number; entries: TrendEntry[] } | null = null;
+/** Dernière cause d'échec (affichée honnêtement à l'écran, vide si OK). */
+let trendsError: string | null = null;
+
+/** Pur : dernière cause d'indisponibilité (null = dernière lecture OK). */
+export function lastTrendsError(): string | null {
+  return trendsError;
+}
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -167,30 +181,39 @@ export async function fetchTrending(force = false): Promise<TrendEntry[]> {
   if (!force && trendsCache && Date.now() - trendsCache.at < TRENDS_CACHE_TTL) {
     return trendsCache.entries;
   }
-  const base = `${samaOrigin().replace(/\/+$/, "")}/`;
-  try {
-    const res = await axios.get(base, {
-      headers: { "User-Agent": BROWSER_UA },
-      timeout: 9000,
-      ...animeProxyOptions(),
-    });
-    if (res.status !== 200) {
-      console.warn(`[nv] trends : homepage HTTP ${res.status}`);
-      return trendsCache?.entries ?? [];
+  // MÊME chemin que la recherche (animeSources.ts) : domaine courant résolu
+  // via le lanceur. Tentative 1 = cache de résolution (24 h) ; tentative 2 =
+  // re-résolution FORCÉE (le site a pu déménager entre-temps).
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const origin = await ensureSamaOrigin(attempt > 1);
+    const base = `${origin.replace(/\/+$/, "")}/`;
+    try {
+      const res = await axios.get(base, {
+        headers: { "User-Agent": BROWSER_UA },
+        timeout: 9000,
+        ...animeProxyOptions(),
+      });
+      if (res.status !== 200) {
+        trendsError = `HTTP ${res.status} sur ${base}`;
+        console.warn(`[nv] trends : ${trendsError}`);
+        continue; // 2ᵉ tentative (re-résolution du domaine)
+      }
+      const entries = extractPlanningEntries(String(res.data ?? ""), base);
+      if (entries.length > 0) {
+        trendsCache = { at: Date.now(), entries };
+        trendsError = null;
+        console.log(`[nv] trends : ${entries.length} animés en diffusion (${base})`);
+        return entries;
+      }
+      // 200 mais page méconnaissable — cause honnête, jamais d'erreur silencieuse.
+      trendsError = `page 200 mais 0 entrée (${base} — structure changée ?)`;
+      console.warn(`[nv] trends : ${trendsError}`);
+    } catch (e: any) {
+      trendsError = `${e?.response?.status ?? ""}${e?.response?.status ? " " : ""}${e?.code || e?.message || e} sur ${base}`;
+      console.warn(`[nv] trends indisponibles : ${trendsError}`);
     }
-    const entries = extractPlanningEntries(String(res.data ?? ""), base);
-    if (entries.length > 0) {
-      trendsCache = { at: Date.now(), entries };
-      console.log(`[nv] trends : ${entries.length} animés en diffusion (homepage)`);
-    } else {
-      // 200 mais page méconnaissable — log honnête (jamais d'erreur silencieuse).
-      console.warn(`[nv] trends : homepage 200 mais 0 entrée extraite (${String(res.data ?? "").length} octets) — structure changée ?`);
-    }
-    return entries;
-  } catch (e: any) {
-    console.warn(`[nv] trends indisponibles : ${e?.response?.status ?? ""} ${e?.code || e?.message || e}`);
-    return trendsCache?.entries ?? [];
   }
+  return trendsCache?.entries ?? [];
 }
 
 /** Test hook : reset du cache. */

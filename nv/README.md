@@ -119,6 +119,18 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
   attachment — pas un player), bouton ▶️ = lecture en ligne, TTL 30 min ;
   fichiers < 50 Mo envoyés directement dans le chat.
 
+### 9.33 — Trends/Random sur la homepage anime-sama (+ 9.33b : domaine résolu)
+
+- **Source réelle** : page d'accueil « Saison N en cours » = animés en
+  diffusion, ordre de la page (aucun classement inventé) ; affiches,
+  statuts et langues VF/VOSTFR lus sur la page ;
+- **9.33b (terrain 17:22)** : `fetchTrending` suit le MÊME chemin réseau
+  que la recherche — résolution du domaine COURANT via le lanceur
+  (`ensureSamaOrigin`) AVANT le fetch (le repli `.to` renvoie 404 après
+  un déménagement), 2ᵉ tentative avec re-résolution forcée ;
+- indisponible → **cause exacte** affichée (HTTP, réseau, structure) et
+  dans `nv logs`.
+
 ### 9.32 — Favoris, historique, profil, Download Manager 2.0
 
 - **⭐ Favoris** : bouton sur chaque fiche (indépendant des suivis), liste
