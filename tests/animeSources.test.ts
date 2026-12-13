@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import fs from "fs";
 import {
   applyLanguagePolicy,
   classifyByLanguage,
@@ -42,6 +43,54 @@ describe("catalogue par défaut (9.20 — owner 06/12 : anime-sama)", () => {
       if (savedVa === undefined) delete process.env.NEBULA_VOIRANIME_DISABLED;
       else process.env.NEBULA_VOIRANIME_DISABLED = savedVa;
     }
+  });
+});
+
+describe("catalogue par défaut réglable par env (9.43 — owner : as=anime-sama, va=voiranime)", () => {
+  const KEY = "NEBULA_DEFAULT_ANIME_SOURCE";
+  const saved = { [KEY]: process.env[KEY], NEBULA_SAMA_DISABLED: process.env.NEBULA_SAMA_DISABLED, NEBULA_VOIRANIME_DISABLED: process.env.NEBULA_VOIRANIME_DISABLED };
+
+  afterEach(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it("sans env (absent/vide) → as : la décision owner 06/12 est INCHANGÉE", () => {
+    delete process.env[KEY];
+    expect(effectiveDefaultSource()).toBe("as");
+    process.env[KEY] = "";
+    expect(effectiveDefaultSource()).toBe("as");
+  });
+
+  it("env va → va ; env jt → jt ; casse et espaces tolérés", () => {
+    process.env[KEY] = "va";
+    expect(effectiveDefaultSource()).toBe("va");
+    process.env[KEY] = "JT";
+    expect(effectiveDefaultSource()).toBe("jt");
+    process.env[KEY] = " va ";
+    expect(effectiveDefaultSource()).toBe("va");
+  });
+
+  it("valeur invalide → as (jamais de crash au boot), l'env reste le drapeau prioritaire", async () => {
+    process.env[KEY] = "netflix";
+    expect(effectiveDefaultSource()).toBe("as");
+    // et le drapeau explicite « va naruto » (9.42) passe TOUJOURS avant :
+    const { parseLeadingSourceFlag } = await import("../src/bot/commands/novabox.js");
+    expect(parseLeadingSourceFlag("va naruto")).toEqual({ source: "va", rest: "naruto" });
+    delete process.env[KEY];
+  });
+
+  it("kill-switch 8.96 s'applique AU choix env : env as + as désactivé → va", () => {
+    process.env[KEY] = "as";
+    process.env.NEBULA_SAMA_DISABLED = "1";
+    expect(effectiveDefaultSource()).toBe("va");
+  });
+
+  it("NEBULA_DEFAULT_ANIME_SOURCE est documenté dans .env.example", () => {
+    const env = fs.readFileSync(".env.example", "utf-8");
+    expect(env).toContain("NEBULA_DEFAULT_ANIME_SOURCE=as");
   });
 });
 

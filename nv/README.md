@@ -244,6 +244,19 @@ d'envoi et Retry-After 429 conservés.
   édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
   « flood (editMessageText) ») ; les liens et réponses gardent le débit.
 
+### 9.43 — catalogue par défaut réglable par env (as reste le défaut)
+
+Owner 13/12 : « anime-sama reste utilisé — on veut juste pouvoir le
+setter dans l'env (as=anime-sama, va=voiranime) ».
+- **`NEBULA_DEFAULT_ANIME_SOURCE`** (dans `.env`) : `as` | `va` | `jt`
+  — le catalogue utilisé quand l'utilisateur ne met PAS de drapeau ;
+- **absent/vide → `as`** (décision owner 06/12 inchangée : anime-sama
+  est et reste LE moteur par défaut) ; valeur invalide → `as` + warn,
+  jamais de crash au boot ;
+- le kill-switch 8.96 s'applique au choix env (as désactivé → va) ;
+- le drapeau tapé (« va naruto », 9.42) reste TOUJOURS prioritaire
+  sur l'env.
+
 ### 9.42 — choisir l'autre catalogue depuis Telegram (« va naruto »)
 
 Owner 13/12 : « si anime-sama ne marche plus, on peut utiliser

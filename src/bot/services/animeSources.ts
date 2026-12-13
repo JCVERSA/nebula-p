@@ -43,15 +43,34 @@ export type SeasonLanguage = "VF" | "VOSTFR" | null;
  */
 export const DEFAULT_ANIME_SOURCE: AnimeSourceId = "as";
 
+/** 9.43 : clé env du catalogue par défaut (owner : « as=anime-sama, va=voiranime »). */
+export const DEFAULT_ANIME_SOURCE_ENV_KEY = "NEBULA_DEFAULT_ANIME_SOURCE";
+
+/**
+ * 9.43 (owner 13/12 : « on va juste pouvoir le set dans l'env ») : le
+ * catalogue utilisé SANS drapeau (« as » = anime-sama, « va » = voiranime,
+ * « jt » = jetanimes) devient réglable par env. Absent/vide → as (décision
+ * owner 06/12, INCHANGÉE). Valeur invalide → as + warn (jamais de crash au
+ * boot pour une coquille dans .env).
+ */
+function envDefaultAnimeSource(): AnimeSourceId {
+  const raw = String(process.env[DEFAULT_ANIME_SOURCE_ENV_KEY] || "").trim().toLowerCase();
+  if (raw === "as" || raw === "va" || raw === "jt") return raw;
+  if (raw) console.warn(`[NOVABOX] ${DEFAULT_ANIME_SOURCE_ENV_KEY} invalide « ${raw} » — as utilisé (valeurs : as, va, jt)`);
+  return DEFAULT_ANIME_SOURCE;
+}
+
 /**
  * 8.96 — effective default: the implicit default must NEVER crash when the
  * operator disabled the default catalog (kill-switch env) — it falls back to
- * the other catalog instead.
+ * the other catalog instead. 9.43 : s'applique AU choix env.
  */
 export function effectiveDefaultSource(): AnimeSourceId {
-  if (DEFAULT_ANIME_SOURCE === "as" && process.env.NEBULA_SAMA_DISABLED === "1") return "va";
-  if (DEFAULT_ANIME_SOURCE === "va" && process.env.NEBULA_VOIRANIME_DISABLED === "1") return "as";
-  return DEFAULT_ANIME_SOURCE;
+  const chosen = envDefaultAnimeSource();
+  if (chosen === "as" && process.env.NEBULA_SAMA_DISABLED === "1") return "va";
+  if (chosen === "va" && process.env.NEBULA_VOIRANIME_DISABLED === "1") return "as";
+  if (chosen === "jt" && process.env.NEBULA_JETANIMES_DISABLED === "1") return "as";
+  return chosen;
 }
 
 /** Error code surfaced when the operator disabled the va catalog. */
