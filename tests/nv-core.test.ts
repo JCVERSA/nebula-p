@@ -702,18 +702,48 @@ describe("nv — 9.32 (phase 7) : Download Manager 2.0 (données du MOTEUR réel
   });
 });
 
-describe("nv — 9.33b : trends suivent le MÊME chemin réseau que la recherche", () => {
-  it("résolution du domaine COURANT avant fetch (+ re-résolution forcée en 2ᵉ tentative)", async () => {
+describe("nv — 9.33c : trends auto-résolution (lanceur refondu + coquille de domaine)", () => {
+  it("candidats : résolution partagée PUIS lecture directe du lanceur anime-sama.pw", async () => {
     const trendsSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "trends.ts"), "utf-8");
-    // La recherche marche grâce à ensureSamaOrigin() AVANT le fetch — trends pareil.
-    expect(trendsSrc).toContain("await ensureSamaOrigin(attempt > 1)");
-    expect(trendsSrc).not.toContain("samaOrigin().replace"); // repli .to qui 404 : interdit
-    // Cause réelle à l'écran (fini le vague « injoignable »).
+    // Terrain 17:50 : le lanceur a été refondu — .btn-primary introuvable → le
+    // service partagé rend le repli .to, qui sert une COQUILLE 200 vide.
+    // Trends lit donc le lanceur lui-même (bouton + redirections suivies).
+    expect(trendsSrc).toContain("await ensureSamaOrigin()");
+    expect(trendsSrc).toContain("launcherCandidateOrigins");
+    expect(trendsSrc).toContain("anime-sama.pw");
+    expect(trendsSrc).toContain("probeFinalOrigin"); // .si → 302 → .tv
+    expect(trendsSrc).not.toContain("samaOrigin().replace"); // repli .to seul : interdit
+    // Cause réelle à l'écran, avec la FORME de la page (octets/liens/images).
     const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
     expect(botSrc).toContain("lastTrendsError()");
-    expect(botSrc).toContain("Cause : <i>");
-    // 2ᵉ tentative = re-résolution (déménagement en cours de route).
-    expect(trendsSrc).toContain("2ᵉ tentative avec re-résolution FORCÉE");
+    expect(trendsSrc).toContain("pageShape");
+    // Coquille 200 → UNE relance vers l'origine indiquée.
+    expect(trendsSrc).toContain("got.next");
+  });
+
+  it("coquille 200 : meta refresh, redirection JS et lien officiel → origine suivante", async () => {
+    const { extractNextOrigin } = await import("../nv/src/trends.js");
+    expect(extractNextOrigin('<meta http-equiv="refresh" content="0; url=https://anime-sama.tv/">', "https://anime-sama.to/")).toBe("https://anime-sama.tv");
+    expect(extractNextOrigin("<script>location.replace('https://anime-sama.tv/')</script>", "https://anime-sama.to/")).toBe("https://anime-sama.tv");
+    expect(extractNextOrigin('<a class="btn" href="https://anime-sama.tv/">Entrer</a>', "https://anime-sama.to/")).toBe("https://anime-sama.tv");
+    // Publicité ou site frauduleux : AUCUNE relance.
+    expect(extractNextOrigin('<a href="https://korbo.fr/">ad</a><a href="https://anime-sama.com/">fake</a>', "https://anime-sama.to/")).toBeNull();
+    expect(extractNextOrigin("<html>rien</html>", "https://anime-sama.to/")).toBeNull();
+  });
+
+  it("domaines officiels acceptés, sites FRAUDULEUX (liste du lanceur) rejetés", async () => {
+    const { isOfficialSamaHost, extractPlanningEntries } = await import("../nv/src/trends.js");
+    for (const h of ["anime-sama.tv", "anime-sama.si", "www.anime-sama.to"]) expect(isOfficialSamaHost(h)).toBe(true);
+    for (const h of ["anime-sama.com", "anime-sama.net", "animesama.li", "anime-sama1.com", "anime-sama.org.uk", "korbo.fr"]) {
+      expect(isOfficialSamaHost(h)).toBe(false);
+    }
+    const html =
+      '<img src="/img/grandes/x-1280.webp"><h2>X</h2><a href="/catalogue/x/saison1/vostfr/">v</a>' +
+      '<a href="https://anime-sama.com/catalogue/fake/saison1/vostfr/">fake</a>' +
+      '<a href="https://animesama.li/catalogue/fake2/saison1/vostfr/">fake2</a>';
+    const out = extractPlanningEntries(html, "https://anime-sama.to/");
+    expect(out).toHaveLength(1);
+    expect(out[0].url).toBe("https://anime-sama.to/catalogue/x/");
   });
 });
 });

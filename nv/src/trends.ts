@@ -25,7 +25,7 @@
 
 import axios from "axios";
 import { animeProxyOptions } from "../../src/bot/services/scrapingProxy.js";
-import { ensureSamaOrigin, samaTrustedHosts } from "../../src/bot/services/samaOrigin.js";
+import { ensureSamaOrigin, normalizeSamaOrigin } from "../../src/bot/services/samaOrigin.js";
 
 export interface TrendEntry {
   title: string;
@@ -48,6 +48,62 @@ let trendsError: string | null = null;
 export function lastTrendsError(): string | null {
   return trendsError;
 }
+
+/**
+ * 9.33c — domaines OFFICIELS d'anime-sama, tels que listés par le lanceur
+ * lui-même (anime-sama.pw, tableau « Statut des domaines », 13/12) :
+ * tv (principal), si (redirection), fr, to, org, eu. Le lanceur liste
+ * aussi des sites FRAUDULEUX qui usurpent l'identité (anime-sama.com,
+ * anime-sama.net, animesama.*, anime-sama1.com…) → REJETÉS ici.
+ */
+const OFFICIAL_SAMA_TLDS = ["tv", "si", "fr", "to", "org", "eu"];
+const OFFICIAL_SAMA_HOST_RE = new RegExp(`^(?:[a-z0-9-]+\\.)*anime-sama\\.(${OFFICIAL_SAMA_TLDS.join("|")})$`, "i");
+/** Pur : hôte anime-sama officiel ? (sous-domaines officiels inclus). */
+export function isOfficialSamaHost(host: string): boolean {
+  return OFFICIAL_SAMA_HOST_RE.test(host);
+}
+
+/**
+ * 9.33c — pur : origine suivante indiquée par une page « coquille »
+ * (200 sans contenu catalogue) : meta refresh, redirection JS, ou lien
+ * officiel vers un AUTRE domaine anime-sama. Terrain 17:50 : le repli
+ * .to sert exactement ça, le vrai site vit sur le domaine du bouton.
+ */
+export function extractNextOrigin(html: string, baseUrl: string): string | null {
+  const patterns = [
+    /<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["']?\s*\d+\s*;\s*url=([^"'\s>]+)/i,
+    /location\.(?:replace|href|assign)\(\s*["']([^"']+)["']/i,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(html);
+    if (m) {
+      try {
+        const o = normalizeSamaOrigin(new URL(m[1], baseUrl).href);
+        if (o) return o;
+      } catch {}
+    }
+  }
+  try {
+    const pageHost = new URL(baseUrl).host;
+    const aRe = /<a\b[^>]*href=["']([^"']+)["']/gi;
+    let m: RegExpExecArray | null;
+    while ((m = aRe.exec(html)) !== null) {
+      try {
+        const u = new URL(m[1], baseUrl);
+        if (u.host !== pageHost && isOfficialSamaHost(u.host)) return normalizeSamaOrigin(u.href);
+      } catch {}
+    }
+  } catch {}
+  return null;
+}
+
+/** Pur : forme compacte d'une page reçue (diagnostic honnête, pas de devinette). */
+export function pageShape(html: string): string {
+  return `${html.length} o · ${(html.match(/<a\b/gi) || []).length} lien(s) · ${(html.match(/<img\b/gi) || []).length} image(s)`;
+}
+
+/** Même lanceur que le service partagé (9.19h) : anime-sama.pw. */
+const LAUNCHER_URL = "https://anime-sama.pw";
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -94,7 +150,7 @@ interface SlugInfo {
 export function extractPlanningEntries(html: string, pageUrl: string): TrendEntry[] {
   // 1. Affiches (slug + URL absolue + position).
   const posters = new Map<string, { url: string; at: number }>();
-  const posterRe = /<img[^>]+src=["']([^"']*\/img\/grandes\/([a-z0-9-]+)-1280\.webp)["']/gi;
+  const posterRe = /<img[^>]+(?:src|data-src|data-lazy-src)=["']([^"']*\/(?:IMG@)?img\/[a-z]+\/([a-z0-9-]+)-1280\.(?:webp|jpe?g|png))["']/gi;
   let m: RegExpExecArray | null;
   while ((m = posterRe.exec(html)) !== null) {
     try {
@@ -115,10 +171,10 @@ export function extractPlanningEntries(html: string, pageUrl: string): TrendEntr
       continue;
     }
     if (!/^https?:$/.test(u.protocol)) continue;
-    // Hôtes anime-sama uniquement (repli + domaine résolu + tout déménagement
-    // anime-sama.*) — les liens publicitaires/externes sont ignorés.
-    const trusted = new Set(samaTrustedHosts());
-    if (!trusted.has(u.host) && !/(^|\.)anime-sama\.[a-z]{2,}$/i.test(u.host)) continue;
+    // Hôtes anime-sama OFFICIELS uniquement (tv/si/fr/to/org/eu — liste du
+    // lanceur) : la publicité ET les sites frauduleux listés par le lanceur
+    // (anime-sama.com, .net, animesama.*, …) sont ignorés.
+    if (!isOfficialSamaHost(u.host)) continue;
     // Liens de SAISON uniquement (la homepage ne pointe que ceux-là).
     const sm = /^\/catalogue\/([a-z0-9-]+)\/(saison\d+|film|oav)\/(vostfr|vf)\/?$/i.exec(u.pathname);
     if (!sm) continue;
@@ -176,41 +232,128 @@ export function extractPlanningEntries(html: string, pageUrl: string): TrendEntr
   return entries;
 }
 
+/**
+ * Suit les redirections HTTP d'une origine candidate (le lanceur pointe .si
+ * qui 302 vers .tv) et rend l'origine FINALE. Ne jette jamais.
+ */
+async function probeFinalOrigin(origin: string): Promise<string | null> {
+  try {
+    const probe = await axios.get(origin, {
+      timeout: 8000,
+      maxRedirects: 5,
+      responseType: "stream",
+      headers: { "User-Agent": BROWSER_UA },
+      validateStatus: () => true,
+      ...animeProxyOptions(),
+    });
+    const finalUrl = (probe?.request as any)?.res?.responseUrl || origin;
+    try {
+      (probe?.data as any)?.destroy?.();
+    } catch {}
+    return normalizeSamaOrigin(finalUrl) || origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 9.33c — candidats lus DIRECTEMENT sur le lanceur anime-sama.pw (même
+ * lanceur que le service partagé 9.19h). Terrain 17:50 : la page a été
+ * refondue (tableau « Statut des domaines ») — l'extraction .btn-primary
+ * du service partagé ne trouve plus le bouton et rend le repli .to, qui
+ * sert une coquille 200 vide. Ici on relève TOUT lien vers un domaine
+ * officiel (le bouton « Accéder à Anime-Sama » → .si) et on suit ses
+ * redirections jusqu'au domaine final (.tv). Cap 4 sondes.
+ */
+async function launcherCandidateOrigins(): Promise<string[]> {
+  try {
+    const res = await axios.get(LAUNCHER_URL, {
+      timeout: 8000,
+      headers: { "User-Agent": BROWSER_UA },
+      validateStatus: () => true,
+      ...animeProxyOptions(),
+    });
+    const html = String(res.data ?? "");
+    const origins: string[] = [];
+    for (const m of html.matchAll(/href=["']([^"']+)["']/gi)) {
+      if (origins.length >= 4) break;
+      let u: URL;
+      try {
+        u = new URL(m[1], `${LAUNCHER_URL}/`);
+      } catch {
+        continue;
+      }
+      if (!isOfficialSamaHost(u.host)) continue;
+      const target = (await probeFinalOrigin(u.origin)) ?? u.origin;
+      if (!origins.includes(target)) origins.push(target);
+    }
+    return origins;
+  } catch {
+    return [];
+  }
+}
+
+/** Fetch d'une homepage + extraction ; rend aussi la relance « coquille ». */
+async function fetchHomeAndExtract(
+  origin: string,
+): Promise<{ entries: TrendEntry[]; next: string | null }> {
+  const base = `${origin.replace(/\/+$/, "")}/`;
+  try {
+    const res = await axios.get(base, {
+      headers: { "User-Agent": BROWSER_UA },
+      timeout: 9000,
+      maxRedirects: 5,
+      validateStatus: () => true,
+      ...animeProxyOptions(),
+    });
+    if (res.status !== 200) {
+      trendsError = `HTTP ${res.status} · ${origin}`;
+      console.warn(`[nv] trends : ${trendsError}`);
+      return { entries: [], next: null };
+    }
+    const html = String(res.data ?? "");
+    const entries = extractPlanningEntries(html, base);
+    if (entries.length > 0) {
+      trendsError = null;
+      console.log(`[nv] trends : ${entries.length} animés en diffusion (${base})`);
+      return { entries, next: null };
+    }
+    const next = extractNextOrigin(html, base);
+    trendsError = `page 200 sans entrées · ${pageShape(html)} · ${origin}${next ? ` → essai ${next}` : ""}`;
+    console.warn(`[nv] trends : ${trendsError}`);
+    return { entries: [], next };
+  } catch (e: any) {
+    trendsError = `${e?.response?.status ?? ""}${e?.response?.status ? " " : ""}${e?.code || e?.message || e} · ${origin}`;
+    console.warn(`[nv] trends indisponibles : ${trendsError}`);
+    return { entries: [], next: null };
+  }
+}
+
 /** Les animés en diffusion (homepage « Saison N en cours ») — [] si indisponible. */
 export async function fetchTrending(force = false): Promise<TrendEntry[]> {
   if (!force && trendsCache && Date.now() - trendsCache.at < TRENDS_CACHE_TTL) {
     return trendsCache.entries;
   }
-  // MÊME chemin que la recherche (animeSources.ts) : domaine courant résolu
-  // via le lanceur. Tentative 1 = cache de résolution (24 h) ; tentative 2 =
-  // re-résolution FORCÉE (le site a pu déménager entre-temps).
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const origin = await ensureSamaOrigin(attempt > 1);
-    const base = `${origin.replace(/\/+$/, "")}/`;
-    try {
-      const res = await axios.get(base, {
-        headers: { "User-Agent": BROWSER_UA },
-        timeout: 9000,
-        ...animeProxyOptions(),
-      });
-      if (res.status !== 200) {
-        trendsError = `HTTP ${res.status} sur ${base}`;
-        console.warn(`[nv] trends : ${trendsError}`);
-        continue; // 2ᵉ tentative (re-résolution du domaine)
+  // Candidats : résolution partagée PUIS lecture directe du lanceur (bouton
+  // + redirections suivies → domaine final). Chaque homepage est extraite ;
+  // une coquille 200 est suivie UNE fois vers l'origine qu'elle indique.
+  const candidates: string[] = [];
+  for (const o of [await ensureSamaOrigin(), ...(await launcherCandidateOrigins())]) {
+    const n = normalizeSamaOrigin(o);
+    if (n && !candidates.includes(n)) candidates.push(n);
+  }
+  for (const origin of candidates.slice(0, 3)) {
+    const got = await fetchHomeAndExtract(origin);
+    if (got.entries.length > 0) {
+      trendsCache = { at: Date.now(), entries: got.entries };
+      return got.entries;
+    }
+    if (got.next) {
+      const hop = await fetchHomeAndExtract(got.next);
+      if (hop.entries.length > 0) {
+        trendsCache = { at: Date.now(), entries: hop.entries };
+        return hop.entries;
       }
-      const entries = extractPlanningEntries(String(res.data ?? ""), base);
-      if (entries.length > 0) {
-        trendsCache = { at: Date.now(), entries };
-        trendsError = null;
-        console.log(`[nv] trends : ${entries.length} animés en diffusion (${base})`);
-        return entries;
-      }
-      // 200 mais page méconnaissable — cause honnête, jamais d'erreur silencieuse.
-      trendsError = `page 200 mais 0 entrée (${base} — structure changée ?)`;
-      console.warn(`[nv] trends : ${trendsError}`);
-    } catch (e: any) {
-      trendsError = `${e?.response?.status ?? ""}${e?.response?.status ? " " : ""}${e?.code || e?.message || e} sur ${base}`;
-      console.warn(`[nv] trends indisponibles : ${trendsError}`);
     }
   }
   return trendsCache?.entries ?? [];
@@ -219,6 +362,7 @@ export async function fetchTrending(force = false): Promise<TrendEntry[]> {
 /** Test hook : reset du cache. */
 export function resetTrendsCacheForTests(): void {
   trendsCache = null;
+  trendsError = null;
 }
 
 /**

@@ -1172,7 +1172,7 @@ async function showTrends(chatId: number, chat: NvChatSession, page: number, mes
     const text =
       `${NV_MARK} 🔥 <b>Tendances indisponibles</b>\n\n` +
       `La page d'accueil anime-sama n'a pas pu être lue.\n` +
-      `Cause : <i>${esc(cut(reason, 60))}</i>\n` +
+      `Cause : <i>${esc(cut(reason, 90))}</i>\n` +
       `<i>La recherche libre, elle, fonctionne toujours.</i>`;
     if (messageId) await editScreen(chatId, chat, messageId, text, []);
     else await sendScreen(chatId, chat, text, [[{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }]]);

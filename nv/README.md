@@ -128,8 +128,18 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
   que la recherche — résolution du domaine COURANT via le lanceur
   (`ensureSamaOrigin`) AVANT le fetch (le repli `.to` renvoie 404 après
   un déménagement), 2ᵉ tentative avec re-résolution forcée ;
-- indisponible → **cause exacte** affichée (HTTP, réseau, structure) et
-  dans `nv logs`.
+- indisponible → **cause exacte** affichée (HTTP, réseau, forme de la
+  page : octets/liens/images) et dans `nv logs` ;
+- **9.33c (terrain 17:50)** : le lanceur anime-sama.pw a été **refondu**
+  (tableau « Statut des domaines ») — l'extraction `btn-primary` du service
+  partagé ne trouve plus le bouton et rend le repli `.to`, qui sert une
+  **coquille 200 vide** (0 lien catalogue). Trends résout donc AUSSI
+  lui-même : lecture directe du lanceur (bouton → redirections suivies
+  jusqu'au domaine final, p. ex. `.si` → `.tv`), suivi d'une coquille
+  (meta refresh / JS / lien officiel) en une relance ;
+  domaines **officiels** uniquement (tv/si/fr/to/org/eu — liste du
+  lanceur) : les sites frauduleux qui usurpent l'identité
+  (anime-sama.com, .net, animesama.*, …) sont rejetés.
 
 ### 9.32 — Favoris, historique, profil, Download Manager 2.0
 
