@@ -182,4 +182,65 @@ describe("nv — livraison novabox (coffre réel, zéro mock du système)", () =
     const res = await request("GET", `/${token}`);
     expect(res.status).toBe(410);
   });
+
+describe("nv — 9.37 (P3) : un échec RÉSEAU transitoire est retenté une fois (et pas les autres)", () => {
+  it("timeout réseau au 1er essai → 2e essai livré (links>0, 2 appels)", async () => {
+    const { runNvBatch } = await import("../nv/src/delivery.js");
+    const tmp = fs.mkdtempSync(path.join(process.cwd(), ".test-tmp", "nv-retry-"));
+    const fake = path.join(tmp, "ep.mp4");
+    fs.writeFileSync(fake, Buffer.alloc(2 * 1024 * 1024, 5));
+    let calls = 0;
+    // Titre UNIQUE par run : le cache de réutilisation est PERSISTANT — un
+    // titre fixe serait resservi du 2e run (zéro appel, test faux-vert/faux-rouge).
+    const result = await runNvBatch(
+      {
+        animeTitle: `Retry Anime ${process.pid}-${Date.now()}`,
+        seasonName: "Saison 1",
+        seasonTag: "S01",
+        lang: "VOSTFR",
+        resolution: "480P",
+        episodeNumbers: [1],
+        episodes: { 1: ["https://mirror.example/e.html"] },
+      },
+      {
+        download: async (_m, _r, localPath) => {
+          calls++;
+          if (calls === 1) throw new Error("connect ETIMEDOUT 1.2.3.4:443");
+          fs.copyFileSync(fake, localPath);
+          return { success: true, hostName: "mirror.example" };
+        },
+        probe: async () => ({ height: 480 }),
+      },
+    );
+    expect(calls).toBe(2); // 1 échec transitoire + 1 nouvel essai
+    expect(result.links).toHaveLength(1);
+    expect(result.failed).toHaveLength(0);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("refus de la source (miroirs indisponibles) : PAS de nouvel essai", async () => {
+    const { runNvBatch } = await import("../nv/src/delivery.js");
+    let calls = 0;
+    const result = await runNvBatch(
+      {
+        animeTitle: `NoRetry Anime ${process.pid}-${Date.now()}`,
+        seasonName: "Saison 1",
+        seasonTag: "S01",
+        lang: "VOSTFR",
+        resolution: "480P",
+        episodeNumbers: [1],
+        episodes: { 1: ["https://mirror.example/e.html"] },
+      },
+      {
+        download: async () => {
+          calls++;
+          return { success: false, hostName: "mirror.example" };
+        },
+      },
+    );
+    expect(calls).toBe(1); // échec définitif : rapporté au récap, retentable via ↻
+    expect(result.links).toHaveLength(0);
+    expect(result.failed).toEqual([1]);
+  });
+});
 });

@@ -143,6 +143,12 @@ interface NvChatSession {
   screen?: { messageId: number; kind: "text" | "photo" };
   /** Affiche de l'animé courant (URL, null = absente/vérifiée). */
   posterUrl?: string | null;
+  /**
+   * 9.37 (P1) : un lot tourne pour ce chat (tâche de fond) — bloque le
+   * lancement d'un second lot parallèle (même protections qu'avant, quand
+   * la boucle bloquée rendait le double-lancement impossible).
+   */
+  batchInFlight?: boolean;
   /** 9.26 (phase 3) : fiche ouverte via 🎲 Random → bouton « autre pioche ». */
   randomPulse?: boolean;
   /** Dernières pioches (évite de retomber sur le même animé). */
@@ -732,6 +738,15 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
   const novabox = chat.novabox;
   const sel = Array.from(chat.selected).sort((a, b) => a - b);
   if (sel.length === 0 || !novabox || !novabox.episodes || !novabox.selectedSeason) return;
+  // 9.37 (P1) : la boucle d'updates n'est plus bloquée par un lot — sans
+  // cette garde, un double-clic relancerait un second lot en parallèle.
+  if (chat.batchInFlight) {
+    await api.sendMessage(
+      chatId,
+      `${NV_MARK} ⏳ <b>Un lot est déjà en cours</b>\nAttends sa fin (carte de lot ci-dessus) — les épisodes déjà livrés restent actifs.`,
+    );
+    return;
+  }
   const lang = novabox.selectedLanguage || "VOSTFR";
   const seasonTag = `S${(novabox.selectedSeason.name.match(/\d+/)?.[0] ?? "1").padStart(2, "0")}`;
 
@@ -752,19 +767,58 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
     );
   }
 
+  // 9.37 (P1 — réactivité) : le lot tourne en TÂCHE DE FOND. Avant, l'attente
+  // de runNvBatch BLOQUAIT la boucle getUpdates : pendant un téléchargement
+  // (souvent plusieurs minutes), le bot ne répondait plus à RIEN. La tâche de
+  // fond garde les mêmes mécanismes (job, garde mémoire/disque, livraison au
+  // fil de l'eau) ; les envois Telegram restent sérialisés par la file tg.ts.
+  chat.batchInFlight = true;
+  const params = {
+    animeTitle: novabox.animeTitle,
+    seasonName: novabox.selectedSeason.name,
+    seasonTag,
+    lang,
+    resolution: quality,
+    episodeNumbers: sel,
+    episodes: novabox.episodes,
+  };
+  void runBatchTask(chatId, chat, params, messageId, header, sel, quality);
+}
+
+/**
+ * 9.37 (P1) : le corps du lot, détaché — erreurs capturées (jamais de crash
+ * du bot), état libéré dans un finally, récap honnête inchangé.
+ */
+async function runBatchTask(
+  chatId: number,
+  chat: NvChatSession,
+  params: {
+    animeTitle: string;
+    seasonName: string;
+    seasonTag: string;
+    lang: string;
+    resolution: string;
+    episodeNumbers: number[];
+    episodes: Record<number, string[]>;
+  },
+  messageId: number,
+  header: string,
+  sel: number[],
+  quality: string,
+): Promise<void> {
   let delivered = 0;
+  // 9.37 (P4) : la carte de lot est éditée AU PLUS toutes les 2,5 s — la
+  // progression reste lisible SANS inonder Telegram (débit préservé pour
+  // les réponses interactives et les liens).
+  let lastCardEditAt = 0;
+  try {
   const result = await runNvBatch(
-    {
-      animeTitle: novabox.animeTitle,
-      seasonName: novabox.selectedSeason.name,
-      seasonTag,
-      lang,
-      resolution: quality,
-      episodeNumbers: sel,
-      episodes: novabox.episodes,
-    },
+    params,
     {
       onProgress: (epNum, pct) => {
+        const now = Date.now();
+        if (now - lastCardEditAt < 2500) return;
+        lastCardEditAt = now;
         void api.editMessageText(
           chatId,
           messageId,
@@ -819,9 +873,9 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
   }
   await editScreen(chatId, chat, messageId, lines.join("\n"), recapRows);
   recordDownload({
-    title: novabox.animeTitle,
-    season: novabox.selectedSeason.name,
-    lang,
+    title: params.animeTitle,
+    season: params.seasonName,
+    lang: params.lang,
     quality,
     episodes: result.links.length,
     at: Date.now(),
@@ -829,6 +883,18 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
 
   chat.selected.clear();
   chat.awaitRange = false;
+  } catch (e: any) {
+    // 9.37 (P5) : une erreur dans le lot ne tue NI le bot NI la carte —
+    // message honnête sur place, état libéré (finally).
+    log(`lot « ${params.animeTitle} » interrompu : ${String(e?.message || e)}`);
+    await api.editMessageText(
+      chatId,
+      messageId,
+      `${header}\n⚠️ Lot interrompu (${esc(truncate(String(e?.message || e), 80))}) — les épisodes déjà livrés restent valables.`,
+    );
+  } finally {
+    chat.batchInFlight = false;
+  }
 }
 
 /**
@@ -1393,37 +1459,55 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
       if (hit && Date.now() - hit.at < INLINE_SEARCH_TTL) {
         items = hit.items;
       } else {
-        const results = await withDeadline(searchAnime(q), 7500, []);
-        items = results.map((r: { title: string; subtitle: string; url: string }) => ({
+        // 9.37 (P2) : un TIMEOUT n'est pas « aucun résultat » — la réponse
+        // part quand même (comportement conservé) mais n'est JAMAIS cachée
+        // (sinon les 5 minutes suivantes serviraient un faux vide).
+        let resolved = false;
+        const results = await withDeadline(
+          searchAnime(q).then((r) => {
+            resolved = true;
+            return r;
+          }),
+          7500,
+          [] as Awaited<ReturnType<typeof searchAnime>>,
+        );
+        items = results.map((r: { title: string; subtitle: string; url: string; posterUrl?: string }) => ({
           title: r.title,
           subtitle: r.subtitle || undefined,
           url: r.url,
+          ...(r.posterUrl ? { posterUrl: r.posterUrl } : {}),
         }));
-        inlineSearchCache.set(key, { at: Date.now(), items });
-        if (inlineSearchCache.size > 40) {
-          const oldest = inlineSearchCache.keys().next().value;
-          if (oldest) inlineSearchCache.delete(oldest);
+        if (resolved) {
+          inlineSearchCache.set(key, { at: Date.now(), items });
+          if (inlineSearchCache.size > 40) {
+            const oldest = inlineSearchCache.keys().next().value;
+            if (oldest) inlineSearchCache.delete(oldest);
+          }
+        } else {
+          log(`inline « ${q} » : recherche lente — résultat non caché`);
         }
       }
     }
 
     const { slice, nextOffset } = inlinePage(items, offset);
-    // Affiches : best-effort, page 1, 6 titres max, 2,2 s — le cache poster
-    // rend les requêtes suivantes instantanées.
-    if ((parseInt(offset, 10) || 0) === 0) {
-      const top = slice.slice(0, 6);
-      const posters = await Promise.all(top.map((it) => withDeadline(fetchAnimePoster(it.url), 2200, null)));
-      top.forEach((it, i) => {
-        if (posters[i]) it.posterUrl = posters[i];
-      });
-    }
-
+    // 9.37 (P2 — vitesse) : réponse IMMÉDIATE. Les affiches DÉJÀ connues
+    // (page catalogue / trends — zéro requête) partent avec la réponse ;
+    // on n'attend JAMAIS un téléchargement d'affiche avant de répondre
+    // (avant : jusqu'à 2,2 s de latence sur CHAQUE première requête).
     const results = buildInlineResults(slice, botUsername);
     await api.answerInlineQuery(queryId, results as unknown as Record<string, unknown>[], {
       ...(nextOffset ? { next_offset: nextOffset } : {}),
     });
     if ((parseInt(offset, 10) || 0) === 0) {
       log(`inline « ${q} » : ${slice.length} résultat(s)${nextOffset ? " (+suite)" : ""}`);
+      // Affiches manquantes : préchargées EN TÂCHE DE FOND (dédup + cache
+      // 30 min, jamais d'échec caché) — la requête SUIVANTE les aura,
+      // sans jamais avoir ralenti celle-ci.
+      runGuarded("préchargement affiches", async () => {
+        for (const it of slice.slice(0, 6)) {
+          if (!it.posterUrl) await fetchAnimePoster(it.url);
+        }
+      });
     }
   } catch (e: any) {
     // Erreur honnête en un seul résultat (jamais de fiche inventée).
@@ -2009,34 +2093,6 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
   await api.answerCallbackQuery(callbackId);
 }
 
-async function processUpdate(update: TgUpdate): Promise<void> {
-  // 9.27 (phase 6) : requêtes INLINE — traitées avant le filtre owner : un
-  // non-owner doit recevoir une réponse VIDE (sinon son curseur tourne).
-  if (update.inline_query) {
-    const q = update.inline_query;
-    await handleInlineQuery(q.id, q.from?.id ?? 0, q.query ?? "", q.offset ?? "");
-    return;
-  }
-  const fromId = update.message?.from?.id ?? update.callback_query?.from?.id;
-  const chatId = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
-  if (!isOwnerFrom(fromId, env.ownerId) || chatId == null) {
-    if (fromId != null) log(`ignoré (non-owner ${fromId})`);
-    return;
-  }
-  if (update.message?.text) {
-    await handleMessage(chatId, update.message.text);
-    return;
-  }
-  if (update.callback_query?.data) {
-    await handleCallback(
-      chatId,
-      update.callback_query.message?.message_id ?? 0,
-      update.callback_query.data,
-      update.callback_query.id,
-    );
-  }
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // HTTP interne : santé, file (dashboard) et COFFRE /api/media/download/<token>
 // (portage du handler Nebula : TTL glissant, page de garde navigateur,
@@ -2232,13 +2288,116 @@ async function main(): Promise<void> {
   while (!stopping) {
     const updates = await api.pollUpdates(25);
     for (const update of updates) {
-      try {
-        await processUpdate(update);
-      } catch (e: any) {
-        log(`erreur update : ${String(e?.message || e)}`);
-      }
+      dispatchUpdate(update);
     }
   }
 }
 
+/**
+ * 9.37 (P1 — réactivité) : répartition CONTRÔLÉE des updates.
+ *
+ * Avant : `await processUpdate()` — un seul update long (un LOT entier :
+ * minutes) gelait getUpdates : plus AUCUNE réponse, même aux requêtes
+ * inline d'autres conversations. Maintenant :
+ *   - requête inline → tâche de fond (elles n'ont AUCUN état de chat) ;
+ *   - message/callback → FILE FIFO PAR CHAT : l'ordre dans un chat est
+ *     STRICTEMENT conservé (même cohérence d'état qu'avant), et un lot
+ *     détaché (9.37 startBatch) ne bloque plus rien ;
+ *   - plafond par chat (40 en attente) : un utilisateur qui martèle ne
+ *     peut pas empiler un travail illimité — update abandonné + log ;
+ *   - chaque tâche capture ses erreurs : RIEN ne remonte à la boucle.
+ *
+ * Pas de concurrence non maîtrisée : au plus UNE tâche par chat s'exécute,
+ * les requêtes inline n'écrivent que des caches partagés (recherche,
+ * catalogue, affiches) et les envois Telegram restent sérialisés (tg.ts).
+ */
+const chatTaskChains = new Map<number, Promise<void>>();
+const chatPendingCount = new Map<number, number>();
+const MAX_CHAT_PENDING = 40;
+
+function runGuarded(label: string, task: () => Promise<void>): void {
+  void (async () => {
+    try {
+      await task();
+    } catch (e: any) {
+      log(`erreur ${label} : ${String(e?.message || e)}`);
+    }
+  })();
+}
+
+function enqueueChatTask(chatId: number, task: () => Promise<void>): void {
+  const pending = chatPendingCount.get(chatId) ?? 0;
+  if (pending >= MAX_CHAT_PENDING) {
+    log(`file ${chatId} saturée (${pending} en attente) — update abandonné`);
+    return;
+  }
+  chatPendingCount.set(chatId, pending + 1);
+  const prev = chatTaskChains.get(chatId) ?? Promise.resolve();
+  const run = async () => {
+    try {
+      await task();
+    } catch (e: any) {
+      log(`erreur update : ${String(e?.message || e)}`);
+    } finally {
+      chatPendingCount.set(chatId, Math.max(0, (chatPendingCount.get(chatId) ?? 1) - 1));
+    }
+  };
+  const next = prev.then(run, run);
+  chatTaskChains.set(chatId, next);
+  void next.then(() => {
+    if (chatTaskChains.get(chatId) === next) chatTaskChains.delete(chatId);
+  });
+}
+
+/**
+ * 9.37 (P1) : double-tap sur un callback de LANCEMENT (dl/dlretry) — le
+ * second press à < 1,2 s est un doublon (le lot tourne déjà) : ignoré et
+ * le spinner est refermé. Les autres callbacks (pagination…) gardent leur
+ * comportement inchangé.
+ */
+const lastLaunchTap = new Map<number, { data: string; at: number }>();
+function isDuplicateLaunch(chatId: number, data: string): boolean {
+  const now = Date.now();
+  const last = lastLaunchTap.get(chatId);
+  lastLaunchTap.set(chatId, { data, at: now });
+  if (lastLaunchTap.size > 64) {
+    const oldest = lastLaunchTap.keys().next().value;
+    if (oldest !== undefined) lastLaunchTap.delete(oldest);
+  }
+  return Boolean(last && last.data === data && now - last.at < 1200);
+}
+
+function dispatchUpdate(update: TgUpdate): void {
+  if (update.inline_query) {
+    const q = update.inline_query;
+    runGuarded("inline", () =>
+      handleInlineQuery(q.id, q.from?.id ?? 0, q.query ?? "", q.offset ?? ""),
+    );
+    return;
+  }
+  const fromId = update.message?.from?.id ?? update.callback_query?.from?.id;
+  const chatId = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
+  if (!isOwnerFrom(fromId, env.ownerId) || chatId == null) {
+    if (fromId != null) log(`ignoré (non-owner ${fromId})`);
+    return;
+  }
+  if (update.callback_query?.data) {
+    const cb = update.callback_query;
+    const data: string = cb.data || "";
+    const decoded = decodeCb(data);
+    if (decoded && (decoded.scope === "dl" || decoded.scope === "dlretry") && isDuplicateLaunch(chatId, data)) {
+      void api.answerCallbackQuery(cb.id); // referme le spinner, aucune action double
+      return;
+    }
+    enqueueChatTask(chatId, () =>
+      handleCallback(chatId, cb.message?.message_id ?? 0, data, cb.id),
+    );
+    return;
+  }
+  if (update.message?.text) {
+    enqueueChatTask(chatId, () => handleMessage(chatId, update.message!.text!));
+  }
+}
+
 void main();
+

@@ -328,6 +328,16 @@ export async function runNvBatch(params: NvBatchParams, deps: NvBatchDeps = {}):
   const qualityLies: { epNum: number; real: string; sizeMB: number }[] = [];
   let totalMB = 0;
   let quotaExceeded = false;
+  /**
+   * 9.37 (P3) : échecs TRANSITOIRES (timeout/ECONN/réseau) — UN seul nouvel
+   * essai 1,5 s plus tard. Un échec persistant reste un échec (rapporté au
+   * récap, relançable par ↻). Les refus de la source (« miroirs …
+   * indisponibles », « Stream unavailable ») ne sont PAS retentis : ce ne
+   * sont pas des aléas réseau.
+   */
+  const retriedEpisodes = new Set<number>();
+  const TRANSIENT_EPISODE_ERROR =
+    /timeout|timed?[\s-]?out|econn|etimedout|eai_again|enotfound|ehostunreach|enetunreach|socket[\s-]?hang[\s-]?up|network|502|503|429/i;
 
   for (const epNum of params.episodeNumbers) {
     // 8.50/9.18uuu : garde mémoire cgroup-aware AVANT de lancer un pipeline.
@@ -342,7 +352,19 @@ export async function runNvBatch(params: NvBatchParams, deps: NvBatchDeps = {}):
       continue;
     }
 
-    const outcome = await runNvEpisode(params, epNum, batchJob.id, deps);
+    let outcome = await runNvEpisode(params, epNum, batchJob.id, deps);
+    if (
+      outcome.kind === "fail" &&
+      !retriedEpisodes.has(epNum) &&
+      TRANSIENT_EPISODE_ERROR.test(outcome.error)
+    ) {
+      retriedEpisodes.add(epNum);
+      console.warn(
+        `[nv] E${String(epNum).padStart(2, "0")} échec transitoire (${outcome.error}) — nouvel essai dans 1,5 s`,
+      );
+      await new Promise((r) => setTimeout(r, 1500));
+      outcome = await runNvEpisode(params, epNum, batchJob.id, deps);
+    }
     if (outcome.kind === "link") {
       links.push({
         epNum: outcome.epNum,

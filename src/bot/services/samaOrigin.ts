@@ -122,6 +122,49 @@ export async function ensureSamaOrigin(force = false): Promise<string> {
   return inflight;
 }
 
+/**
+ * 9.38 (terrain 13/12 : « catalogue : 200 mais 0 fiche (9659 o) ») : une
+ * COQUILLE 200 (domaine officiel qui répond sans AUCUN lien catalogue —
+ * constaté sur .to) ne doit JAMAIS être mise en cache. La sonde lit donc le
+ * DÉBUT du corps et exige le marqueur structurel du vrai site (/catalogue/).
+ * Corps illisible (timeout de lecture, stream muet) → « unknown » : on garde
+ * le comportement antérieur (accepter le domaine final), jamais pire.
+ */
+async function probeSamaContent(stream: unknown): Promise<"ok" | "reject" | "unknown"> {
+  try {
+    const src = stream as unknown as {
+      on: ((ev: string, fn: (c?: Buffer) => void) => void) | undefined;
+      destroy?: () => void;
+    } | null;
+    if (!src || typeof src.on !== "function") return "unknown";
+    const on = src.on.bind(src); // bind : sans lui, this est perdu → exception → unknown
+    const head = await new Promise<string | null>((resolve) => {
+      let data = "";
+      let done = false;
+      const finish = (v: string | null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(v);
+      };
+      const timer = setTimeout(() => finish(data.length > 0 ? data : null), 2500);
+      on("data", (c?: Buffer) => {
+        data += String(c ?? "");
+        if (data.length >= 16384) {
+          try { src.destroy?.(); } catch {}
+          finish(data);
+        }
+      });
+      on("end", () => finish(data));
+      on("error", () => finish(null));
+    });
+    if (head === null) return "unknown";
+    return /\/catalogue\//i.test(head) ? "ok" : "reject";
+  } catch {
+    return "unknown";
+  }
+}
+
 async function resolveFromLauncher(): Promise<string> {
   try {
     const res = await axios.get(LAUNCHER_URL, {
@@ -133,6 +176,9 @@ async function resolveFromLauncher(): Promise<string> {
     if (!fromButton) return cached?.origin || FALLBACK_ORIGIN;
     // Le bouton peut rediriger vers le domaine final : on suit SANS le corps
     // (un 403 Cloudflare suffit — seul le DOMAINE nous intéresse).
+    // 9.38 : on lit quand même le DÉBUT du corps pour REJETER une coquille
+    // (200 sans lien catalogue — terrain : .to servait 9659 o vides et se
+    // faisait cacher 24 h, cassant toute la recherche).
     try {
       const probe = await axios.get(fromButton, {
         timeout: SAMA_TIMEOUT_MS,
@@ -142,9 +188,15 @@ async function resolveFromLauncher(): Promise<string> {
         validateStatus: () => true
       });
       const finalUrl = (probe?.request as any)?.res?.responseUrl || fromButton;
+      const verdict = await probeSamaContent(probe?.data);
       try {
         (probe?.data as any)?.destroy?.();
       } catch {}
+      if (verdict === "reject") {
+        // Coquille avérée : domaine NON caché, principal servi (retentable).
+        cached = null;
+        return FALLBACK_ORIGIN;
+      }
       cached = { origin: normalizeSamaOrigin(finalUrl) || fromButton, at: Date.now() };
     } catch {
       // 9.35 (terrain 17:5x) : sonde en échec (p. ex. .si ECONNABORTED

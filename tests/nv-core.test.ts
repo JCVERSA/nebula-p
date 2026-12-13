@@ -555,8 +555,11 @@ describe("nv — 9.27 : câblage du VRAI mode Inline", () => {
     // Deep-link : /start <slug> ouvre la fiche, reconstruit l'URL catalogue.
     expect(botSrc).toContain("catalogue/${payload.toLowerCase()}/");
     expect(botSrc).toContain("slugToTitle");
-    // Recherche = LE moteur existant (zéro duplication), deadline bornée.
-    expect(botSrc).toContain("withDeadline(searchAnime(q), 7500, [])");
+    // Recherche = LE moteur existant (zéro duplication), deadline bornée —
+    // 9.37 : marqueur « resolved » (un timeout n'est jamais caché comme vide).
+    expect(botSrc).toContain("searchAnime(q).then((r) => {");
+    expect(botSrc).toContain("resolved = true;");
+    expect(botSrc).toContain("7500");
     expect(botSrc).toContain("next_offset");
     // Découverte vide = vivier trends réel (statut + langues + affiches de la page).
     expect(botSrc).toContain("[e.status, (e.langs ?? []).join(\"+\")]");
@@ -759,6 +762,79 @@ describe("nv — 9.33c : trends auto-résolution (lanceur refondu + coquille de 
     const out = extractPlanningEntries(html, "https://anime-sama.to/");
     expect(out).toHaveLength(1);
     expect(out[0].url).toBe("https://anime-sama.to/catalogue/x/");
+  });
+});
+
+describe("nv — 9.37 : performance & stabilité (P1 réactivité, P2 inline)", () => {
+  it("P1 : les updates ne bloquent plus le polling (dispatch + file par chat + lot détaché)", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // Plus AUCUN await processUpdate dans la boucle : dispatchUpdate rend la main.
+    expect(botSrc).toContain("dispatchUpdate(update);");
+    expect(botSrc).not.toContain("await processUpdate(update);");
+    // File FIFO par chat : ordre strict conservé, plafond anti-empilement.
+    expect(botSrc).toContain("enqueueChatTask(chatId, () =>");
+    expect(botSrc).toContain("MAX_CHAT_PENDING = 40");
+    // Le lot tourne en tâche de fond ; double-lancement bloqué + double-tap ignoré.
+    expect(botSrc).toContain("void runBatchTask(");
+    expect(botSrc).toContain("chat.batchInFlight = true;");
+    expect(botSrc).toContain("isDuplicateLaunch(chatId, data)");
+    // Erreur du lot : capturée, carte honnête, jamais de crash du bot.
+    expect(botSrc).toContain("lot « ${params.animeTitle} » interrompu");
+    // Carte de lot : éditions de progression THROTTLÉES (débit laissé aux liens).
+    expect(botSrc).toContain("now - lastCardEditAt < 2500");
+  });
+
+  it("P2 : réponse inline immédiate, affiches préchargées en fond, échec jamais caché", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // Plus d'attente de posters AVANT la réponse (l'ancien Promise.all 2,2 s est retiré).
+    expect(botSrc).not.toContain("withDeadline(fetchAnimePoster(it.url), 2200, null)");
+    expect(botSrc).toContain("runGuarded(\"préchargement affiches\",");
+    // Timeout de recherche ≠ résultat vide : jamais mis en cache.
+    expect(botSrc).toContain("resolved = true;");
+    expect(botSrc).toContain("résultat non caché");
+  });
+
+  it("P2 : poster.ts — single-flight, échec réseau non caché, plafond mémoire", async () => {
+    const posterSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "poster.ts"), "utf-8");
+    expect(posterSrc).toContain("posterInflight");
+    expect(posterSrc).toContain("POSTER_CACHE_MAX = 300");
+    // Seul un 200 est définitif : timeout/403/réseau → re-tentable au prochain appel.
+    expect(posterSrc).toContain("definitive = true; // page lue");
+    expect(posterSrc).toContain("PAS de cache négatif");
+  });
+
+  it("P2/P4 : tg.ts — file_id réutilisé (repli URL) + document en FLUX (plus de readFileSync)", async () => {
+    const tgSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "tg.ts"), "utf-8");
+    expect(tgSrc).toContain("photoFileIds");
+    expect(tgSrc).toContain("repli URL");
+    expect(tgSrc).not.toContain("fs.readFileSync(filePath)");
+    expect(tgSrc).toContain("Readable.toWeb");
+    expect(tgSrc).toContain('"Content-Length"'); // multipart exact, mémoire constante
+  });
+});
+
+describe("nv — 9.38 : recherche sur le PRINCIPAL d'abord + éditions sous budget", () => {
+  it("recherche : .tv demandé DIRECTEMENT en premier (la résolution n'est qu'un secours)", async () => {
+    const src = fs.readFileSync(path.join(repoRootDir, "src", "bot", "services", "animeSources.ts"), "utf-8");
+    // Terrain : le cache de résolution portait un domaine coquille (9659 o)
+    // → « Recherche impossible » alors que Trends (.tv direct) marchait.
+    expect(src).toContain("const primary = samaPrimaryOrigin();");
+    expect(src).toContain("bases.push(resolved)");
+    expect(src).toContain('throw (lastError instanceof Error');
+  });
+
+  it("éditions : gel après 429 + espacement minimal (fin des cascades de flood)", async () => {
+    const tgSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "tg.ts"), "utf-8");
+    expect(tgSrc).toContain("editsFrozenUntil");
+    expect(tgSrc).toContain("EDIT_MIN_SPACING_MS = 300");
+    expect(tgSrc).toContain("this.freezeEdits(description);");
+    // Une édition gelée rend true : JAMAIS de repli sendMessage (ça
+    // aggraverait le flood — terrain : ~70 « flood (editMessageText) »).
+    expect(tgSrc).toContain("if (!this.editGate()) return true;");
+    // La sonde du résolveur rejette une coquille 200 sans lien catalogue.
+    const originSrc = fs.readFileSync(path.join(repoRootDir, "src", "bot", "services", "samaOrigin.ts"), "utf-8");
+    expect(originSrc).toContain("probeSamaContent");
+    expect(originSrc).toContain('verdict === "reject"');
   });
 });
 });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "fs";
 import path from "path";
+import { Readable } from "stream";
 
 vi.mock("axios", () => ({ default: { get: vi.fn() } }));
 import axios from "axios";
@@ -163,6 +164,31 @@ describe("9.34 — lanceur REFONDU + domaines officiels (owner : .tv pour tout)"
   it("allowlist statique : .tv et .si sont de confiance", () => {
     expect(read("src/bot/urlSafety.ts")).toContain('"anime-sama.tv"');
     expect(read("src/bot/urlSafety.ts")).toContain('"anime-sama.si"');
+  });
+});
+
+describe("9.38 — la sonde REJETTE une coquille 200 (jamais mise en cache)", () => {
+  it("domaine final sans AUCUN lien catalogue → principal servi, rien de caché (terrain : 9659 o vides)", async () => {
+    // Terrain 13/12 : le bouton .si suit des redirections vers un domaine
+    // coquille (200, ~9,6 Ko, 0 lien) qui se faisait cacher 24 h — toute la
+    // recherche tombait dessus (« catalogue illisible »).
+    mGet.mockResolvedValueOnce({ data: LAUNCHER_HTML("https://anime-sama.si") } as any)
+      .mockResolvedValueOnce({
+        request: { res: { responseUrl: "https://anime-sama.to/" } },
+        data: Readable.from(["<html>coquille sans aucun lien</html>"]),
+      } as any);
+    expect(await ensureSamaOrigin()).toBe("https://anime-sama.tv");
+    expect(samaOrigin()).toBe("https://anime-sama.tv"); // PAS de cache coquille
+  });
+
+  it("domaine final AVEC liens catalogue → validé et mis en cache (comportement conservé)", async () => {
+    mGet.mockResolvedValueOnce({ data: LAUNCHER_HTML("https://anime-sama.si") } as any)
+      .mockResolvedValueOnce({
+        request: { res: { responseUrl: "https://anime-sama.fr/" } },
+        data: Readable.from(['<a href="/catalogue/x/">x</a>']),
+      } as any);
+    expect(await ensureSamaOrigin()).toBe("https://anime-sama.fr");
+    expect(samaOrigin()).toBe("https://anime-sama.fr");
   });
 });
 

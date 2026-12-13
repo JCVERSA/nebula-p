@@ -21,7 +21,7 @@
 
 import { isExactAnimeMatch } from "../utils/quickAnimeParser.js";
 import axios from "axios";
-import { ensureSamaOrigin, isOfficialSamaHost } from "./samaOrigin.js";
+import { ensureSamaOrigin, isOfficialSamaHost, normalizeSamaOrigin, samaPrimaryOrigin } from "./samaOrigin.js";
 import { completeVoiranimeFranchises, voiranimeSearch } from "./voiranimeClient.js";
 import { jetanimesSearch } from "./jetanimesClient.js";
 import { animeProxyOptions } from "./scrapingProxy.js";
@@ -65,6 +65,12 @@ export interface SourceSearchResult {
   title: string;
   subtitle: string;
   url: string;
+  /**
+   * 9.37 (nv P2) : vignette LUE sur la page catalogue (as) — additive et
+   * optionnelle : les consommateurs existants l'ignorent, le bot nv
+   * l'affiche (inline sans AUCUNE requête supplémentaire).
+   */
+  posterUrl?: string;
   /** Structural language of the entry (va slugs — toujours renseignée :
    * slug nu = page VOSTFR, 9.18ooo) — null when the catalog does not
    * encode language at the entry level (as results). */
@@ -455,7 +461,16 @@ export function searchSamaCatalog(entries: SamaCatalogEntry[], query: string): S
     if (nt === nq) score = 4;
     else if (nt.startsWith(nq)) score = 3;
     else if (words.every((w) => new RegExp(`(?:^| )${w}`).test(nt))) score = 2;
-    scored.push({ r: { title: e.title, subtitle: e.subtitle, url: e.url, language: null }, score });
+    scored.push({
+      r: {
+        title: e.title,
+        subtitle: e.subtitle,
+        url: e.url,
+        language: null,
+        ...(e.posterUrl ? { posterUrl: e.posterUrl } : {}),
+      },
+      score,
+    });
   }
   scored.sort((a, b) => b.score - a.score || a.r.title.localeCompare(b.r.title));
   return scored.slice(0, 20).map((x) => x.r);
@@ -520,16 +535,28 @@ async function getSamaCatalog(samaBase: string): Promise<SamaCatalogEntry[]> {
 }
 
 async function searchAnimeSama(query: string): Promise<SourceSearchResult[]> {
-  // 9.19h : origine dynamique — anime-sama déménage ; le lanceur
-  // anime-sama.pw connaît le domaine courant (repli : principal .tv).
-  const samaBase = await ensureSamaOrigin();
-  // 9.36 (terrain 13/12) : l'endpoint historique de recherche (template-php/
-  // defaut/fetch.php) est MORT sur le domaine principal (HTTP 500, vérifié) —
-  // la recherche lit désormais la page /catalogue/ RÉELLE et filtre
-  // localement (titres, slugs, types et langues de la page).
-  const entries = await getSamaCatalog(samaBase);
-  if (entries.length === 0) return []; // cause déjà loggée honnêtement
-  return searchSamaCatalog(entries, query);
+  // 9.38 (terrain 13/12 : « catalogue : 200 mais 0 fiche (9659 o) » →
+  // « Recherche impossible » alors que Trends marche) : le PRINCIPAL (.tv)
+  // est demandé DIRECTEMENT EN PREMIER, comme les trends — le cache de
+  // résolution pouvait encore porter un domaine coquille (200 sans aucun
+  // lien catalogue). La résolution dynamique reste en SECOURS.
+  const primary = samaPrimaryOrigin();
+  const bases: string[] = [primary];
+  const resolved = normalizeSamaOrigin(await ensureSamaOrigin());
+  if (resolved && resolved !== primary) bases.push(resolved);
+  let lastError: unknown = null;
+  for (const samaBase of bases) {
+    try {
+      // 9.36 : l'endpoint historique de recherche (template-php/defaut/
+      // fetch.php) est MORT sur le domaine principal (HTTP 500, vérifié) —
+      // la recherche lit la page /catalogue/ RÉELLE et filtre localement.
+      const entries = await getSamaCatalog(samaBase);
+      if (entries.length > 0) return searchSamaCatalog(entries, query);
+    } catch (e) {
+      lastError = e; // essai suivant ; échec final → erreur honnête
+    }
+  }
+  throw (lastError instanceof Error ? lastError : new Error("catalogue indisponible"));
 }
 
 /**

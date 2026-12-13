@@ -2,20 +2,31 @@
  * nv — poster.ts : affiche d'un animé pour la fiche Telegram (9.25).
  *
  * La page catalogue de l'animé porte son affiche (og:image ou <img
- * class="affiche">). On la lit UNE fois (cache 30 min, positif ET négatif —
- * une page sans affiche n'est pas re-téléchargée) et on ne garde que l'URL :
- * c'est TELEGRAM qui télécharge l'image au sendPhoto (aucune dépendance,
- * aucun binaire, aucun stockage).
+ * class="affiche">). On la lit UNE fois (cache 30 min) et on ne garde que
+ * l'URL : c'est TELEGRAM qui télécharge l'image au sendPhoto (aucune
+ * dépendance, aucun binaire, aucun stockage).
  *
- * Dégradation douce : réseau bloqué, page muette, URL cassée → null → la
- * fiche reste une carte texte. L'affiche est une décor, jamais un bloqueur.
+ * 9.37 (P2 — vitesse/inline) :
+ *   - SINGLE-FLIGHT : N requêtes concurrentes pour la même page → UNE
+ *     seule requête HTTP (les autres attendent le même résultat) ;
+ *   - un échec RÉSEAU/timeout n'est PLUS caché comme « pas d'affiche »
+ *     (avant : 30 min de fausse absence après un simple timeout) ; seul un
+ *     200 SANS affiche est un « non » définitif (caché, comme avant) ;
+ *   - plafond mémoire : 300 entrées (FIFO), la Map ne grandit plus sans
+ *     borne ;
+ *   - dégradation douce inchangée : réseau bloqué, page muette, URL
+ *     cassée → null → fiche texte. L'affiche est une décor, jamais un
+ *     bloqueur.
  */
 
 import axios from "axios";
 import { animeProxyOptions } from "../../src/bot/services/scrapingProxy.js";
 
 const POSTER_CACHE_TTL = 30 * 60_000;
+const POSTER_CACHE_MAX = 300;
 const posterCache = new Map<string, { at: number; url: string | null }>();
+/** 9.37 : requêtes en cours (dédup — jamais deux fetch pour la même page). */
+const posterInflight = new Map<string, Promise<string | null>>();
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -48,18 +59,42 @@ export async function fetchAnimePoster(animeUrl: string): Promise<string | null>
   if (!/^https?:\/\//i.test(key)) return null;
   const hit = posterCache.get(key);
   if (hit && Date.now() - hit.at < POSTER_CACHE_TTL) return hit.url;
-  let url: string | null = null;
-  try {
-    const res = await axios.get(key, {
-      headers: { "User-Agent": BROWSER_UA },
-      timeout: 6000,
-      ...animeProxyOptions(),
-    });
-    if (res.status === 200) url = extractPosterUrl(String(res.data ?? ""), key);
-  } catch {
-    url = null; // réseau/proxy/403 → pas d'affiche, fiche texte
-  }
-  posterCache.set(key, { at: Date.now(), url });
-  if (url) console.log(`[nv] affiche : ${url.slice(0, 90)}`);
-  return url;
+  const inflight = posterInflight.get(key);
+  if (inflight) return inflight; // 9.37 : dédup des requêtes concurrentes
+  const task = (async (): Promise<string | null> => {
+    let url: string | null = null;
+    let definitive = false; // 9.37 : seul un 200 est une réponse définitive
+    try {
+      const res = await axios.get(key, {
+        headers: { "User-Agent": BROWSER_UA },
+        timeout: 6000,
+        ...animeProxyOptions(),
+      });
+      if (res.status === 200) {
+        url = extractPosterUrl(String(res.data ?? ""), key);
+        definitive = true; // page lue : l'absence d'affiche est RÉELLE
+      }
+    } catch {
+      url = null; // réseau/proxy/403/timeout → PAS de cache négatif (9.37)
+    } finally {
+      posterInflight.delete(key);
+    }
+    if (definitive) {
+      posterCache.set(key, { at: Date.now(), url });
+      if (posterCache.size > POSTER_CACHE_MAX) {
+        const oldest = posterCache.keys().next().value;
+        if (oldest !== undefined) posterCache.delete(oldest);
+      }
+    }
+    if (url) console.log(`[nv] affiche : ${url.slice(0, 90)}`);
+    return url;
+  })();
+  posterInflight.set(key, task);
+  return task;
+}
+
+/** Test hook : purge des caches (jamais utilisé en production). */
+export function resetPosterCacheForTests(): void {
+  posterCache.clear();
+  posterInflight.clear();
 }
