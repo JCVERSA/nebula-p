@@ -107,8 +107,8 @@ export interface AnimeSession {
   /** ALL seasons of the chosen catalog with their STRUCTURAL language —
    * `.a vf` / `.a vostfr` re-filter this list without any network call. */
   sourceSeasons?: Array<{ name: string; subPath: string; url: string; isVoiranime?: boolean; isJetanimes?: boolean; jtSeason?: number; jtLanguage?: "VF" | "VOSTFR" | null; language?: SeasonLanguage }>;
-  seasons: Array<{ name: string; subPath: string; url: string; isVoiranime?: boolean; isJetanimes?: boolean; jtSeason?: number; jtLanguage?: "VF" | "VOSTFR" | null }>;
-  selectedSeason?: { name: string; subPath: string; url: string; isVoiranime?: boolean; isJetanimes?: boolean; jtSeason?: number; jtLanguage?: "VF" | "VOSTFR" | null };
+  seasons: Array<{ name: string; subPath: string; url: string; isVoiranime?: boolean; isJetanimes?: boolean; jtSeason?: number; jtLanguage?: "VF" | "VOSTFR" | null; language?: "VF" | "VOSTFR" | null }>;
+  selectedSeason?: { name: string; subPath: string; url: string; isVoiranime?: boolean; isJetanimes?: boolean; jtSeason?: number; jtLanguage?: "VF" | "VOSTFR" | null; language?: "VF" | "VOSTFR" | null };
   episodes?: Record<number, string[]>;
   episodeListLabels?: Record<number, { host: string; language: string }>; // nakanime: host+lang per list
   voiranimeAnimeUrl?: string; // voir-anime.to VF path (audit 8.9)
@@ -792,7 +792,7 @@ async function handleWatchAction(context: BotCommandContext, session: AnimeSessi
  * saison mixte (numéros + film) reste inchangée — les films y sont ignorés
  * comme avant (pas de décalage d'indices).
  */
-function voiranimeSelectableEpisodes(all: VoiranimeEpisode[]): VoiranimeEpisode[] {
+export function voiranimeSelectableEpisodes(all: VoiranimeEpisode[]): VoiranimeEpisode[] {
   const numbered = all.filter((e) => e.n > 0);
   return numbered.length > 0 ? numbered : all;
 }

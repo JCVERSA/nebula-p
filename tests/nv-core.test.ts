@@ -879,6 +879,47 @@ describe("nv — 9.39 : catalogue complet (sitemap) + gel immédiat des édition
   });
 });
 
+describe("nv — 9.45 : parcours va (voiranime) COMPLET dans l'UI Telegram", () => {
+  it("isVoiranimeEntryUrl (pur) : fiche DLE détectée quelle que soit la porte d'entrée", async () => {
+    const { isVoiranimeEntryUrl } = await import("../nv/src/pipeline.js");
+    expect(isVoiranimeEntryUrl("https://voiranime.homes/1499029-dragon-ball-super-saison-1.html")).toBe(true);
+    expect(isVoiranimeEntryUrl("https://voir-anime.to/anime/x-vf/")).toBe(true); // déménagement gardant la marque
+    expect(isVoiranimeEntryUrl("https://anime-sama.tv/catalogue/naruto/")).toBe(false);
+    expect(isVoiranimeEntryUrl("pas une url")).toBe(false);
+  });
+
+  it("câblage : de la recherche au téléchargement, chaque maillon DLE est branché", async () => {
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    // Recherche : session posée AVANT la sélection unique, résultats COMPLETS
+    // (langue + slug) — le câblage va s'en sert.
+    expect(botSrc).toContain("language: r.language ?? undefined");
+    expect(botSrc.indexOf("chat.novabox = {")).toBeLessThan(botSrc.indexOf("if (results.length === 1)"));
+    // Sélection : la source vient de l'URL (historique/favoris compris),
+    // les résultats de recherche sont conservés dans la nouvelle session.
+    expect(botSrc).toContain('if (isVaEntry) novabox.source = "va";');
+    expect(botSrc).toContain("novabox.searchResults = chat.novabox?.searchResults;");
+    // Fiche va ouverte HORS recherche : entrées reconstruites depuis les
+    // langues RÉELLES de la fiche (API episodes), jamais devinées.
+    expect(botSrc).toContain("voiranimeSeasonLanguages(chosen.url)");
+    // Épisodes : branche DLE + joueurs résolus au lancement du lot (miroirs).
+    expect(botSrc).toContain("if (season.isVoiranime)");
+    expect(botSrc).toContain("voiranimeEpisodes(season.url");
+    expect(botSrc).toContain("fillVoiranimePlayers(novabox, sel.map((n) => n - 1))");
+    // Livraison : les listes de miroirs ET leurs labels partent au moteur.
+    expect(botSrc).toContain("labels: novabox.episodeListLabels");
+    // Surveillance : un suivi va compte par l'API DLE, pas par la page saison.
+    expect(botSrc).toContain('isVoiranimeEntryUrl(entry.seasonUrl || "")');
+  });
+
+  it("mécanisme partagé : fillVoiranimePlayers et voiranimeEpisodes sont exposés par le pipeline nv", async () => {
+    const pipeline = await import("../nv/src/pipeline.js");
+    expect(typeof pipeline.fillVoiranimePlayers).toBe("function");
+    expect(typeof pipeline.voiranimeEpisodes).toBe("function");
+    expect(typeof pipeline.voiranimeSelectableEpisodes).toBe("function");
+    expect(typeof pipeline.voiranimeSeasonLanguages).toBe("function");
+  });
+});
+
 describe("nv — 9.42 : drapeau de catalogue dans l'UI Telegram (owner : « si anime-sama ne marche plus ? »)", () => {
   it("parseLeadingSourceFlag (pur) : « va naruto » → va ; sans drapeau → défaut, titre intact", async () => {
     const { parseLeadingSourceFlag } = await import("../src/bot/commands/novabox.js");

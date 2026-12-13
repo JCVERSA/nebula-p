@@ -23,9 +23,14 @@ import {
 } from "./cb.js";
 import {
   applyLanguagePolicy,
+  fillVoiranimePlayers,
+  isVoiranimeEntryUrl,
   parseEpisodes,
   parseLeadingSourceFlag,
   searchAnime,
+  voiranimeEpisodes,
+  voiranimeSelectableEpisodes,
+  voiranimeSeasonLanguages,
   wireSessionSeasons,
   type AnimeSession,
   type PolicySeason,
@@ -318,20 +323,25 @@ async function startSearch(chatId: number, query: string): Promise<void> {
       );
       return;
     }
+    // 9.45 : la session est posée AVANT la sélection (résultat unique y
+    // compris) et porte les résultats COMPLETS — langue et slug inclus :
+    // le câblage va (wireSessionSeasons, branche DLE) s'en sert.
+    chat.novabox = {
+      ...newNovaboxSession("", ""),
+      userSearchQuery: query,
+      searchResults: results.map((r) => ({
+        title: r.title,
+        subtitle: r.subtitle,
+        url: r.url,
+        language: r.language ?? undefined,
+        slug: r.slug,
+      })),
+    };
     if (results.length === 1) {
       await selectAnime(chatId, chat, { title: results[0].title, url: results[0].url });
       return;
     }
     const shown = Math.min(results.length, MAX_RESULT_BUTTONS);
-    chat.novabox = {
-      ...newNovaboxSession("", ""),
-      userSearchQuery: query,
-      searchResults: results.map((r: { title: string; subtitle: string; url: string }) => ({
-        title: r.title,
-        subtitle: r.subtitle,
-        url: r.url,
-      })),
-    };
     // tgx-style : numéros clairs, deux par rangée, titres seuls (lisible).
     const buttons: TgButton[] = [];
     for (let i = 0; i < shown; i++) {
@@ -377,6 +387,13 @@ async function selectAnime(
 ): Promise<void> {
   const novabox = newNovaboxSession(chosen.title, chosen.url);
   novabox.userSearchQuery = chat.novabox?.userSearchQuery; // conservé pour « ⬅️ Résultats »
+  // 9.45 : parcours va (voiranime) — la source se détecte par l'URL (valable
+  // depuis la recherche, l'historique, les favoris ou la bibliothèque) et les
+  // résultats complets sont conservés : wireSessionSeasons câble les entrées
+  // DLE (langue + slug) sans aucune requête.
+  const isVaEntry = isVoiranimeEntryUrl(chosen.url);
+  if (isVaEntry) novabox.source = "va";
+  novabox.searchResults = chat.novabox?.searchResults;
   chat.novabox = novabox;
   chat.selected.clear();
   chat.posterUrl = undefined;
@@ -396,6 +413,24 @@ async function selectAnime(
   const waitId = chat.screen.messageId;
 
   try {
+    // 9.45 : fiche va ouverte HORS recherche (historique, favoris,
+    // bibliothèque) — on reconstruit les entrées DLE de la fiche : une par
+    // langue RÉELLE (API episodes), jamais devinée.
+    if (isVaEntry && !(novabox.searchResults ?? []).some((e) => e.url === chosen.url)) {
+      try {
+        const langs = await voiranimeSeasonLanguages(chosen.url);
+        if (langs) {
+          const entries: Array<{ title: string; subtitle: string; url: string; language: "VF" | "VOSTFR" }> = [];
+          if (langs.hasVf) {
+            entries.push({ title: `${chosen.title} VF`, subtitle: "VF", url: chosen.url, language: "VF" });
+          }
+          if (langs.hasVostfr) {
+            entries.push({ title: `${chosen.title} VOSTFR`, subtitle: "VOSTFR", url: chosen.url, language: "VOSTFR" });
+          }
+          if (entries.length > 0) novabox.searchResults = entries;
+        }
+      } catch {}
+    }
     // 9.25 : l'affiche est chargée en PARALLÈLE de l'analyse des saisons
     // (elle ne ralentit jamais le parcours).
     const [result, poster] = await Promise.all([
@@ -559,9 +594,24 @@ async function selectSeason(chatId: number, chat: NvChatSession, index: number):
   const waitId = chat.screen?.messageId;
   if (waitId) await editScreen(chatId, chat, waitId, waitText, []);
   try {
-    // 9.20 : la page saison porte les listes (epsJeton + api/lien.php) —
-    // parseEpisodes de novabox gère tout, même l'URL episodes.js morte.
-    const lists = await parseEpisodes(season.url + "episodes.js");
+    let lists: Record<number, string[]>;
+    if (season.isVoiranime) {
+      // 9.45 : catalogue DLE (voiranime) — épisodes via l'API episodes (vf/
+      // vostfr), joueurs résolus AU LANCEMENT du lot (fillVoiranimePlayers),
+      // exactement le mécanisme WhatsApp.
+      const vaEps = voiranimeSelectableEpisodes(
+        await voiranimeEpisodes(season.url, season.language ?? novabox.selectedLanguage ?? "VF"),
+      );
+      novabox.voiranimeAnimeUrl = season.url;
+      novabox.voiranimeEpisodes = vaEps;
+      lists = { 1: new Array(vaEps.length).fill("") };
+    } else {
+      novabox.voiranimeEpisodes = undefined; // hygiène : plus une saison DLE
+      novabox.voiranimeAnimeUrl = undefined;
+      // 9.20 : la page saison porte les listes (epsJeton + api/lien.php) —
+      // parseEpisodes de novabox gère tout, même l'URL episodes.js morte.
+      lists = await parseEpisodes(season.url + "episodes.js");
+    }
     novabox.episodes = lists;
     const total = Math.max(0, ...Object.values(lists ?? {}).map((arr) => arr?.length ?? 0));
     if (total === 0) {
@@ -792,6 +842,13 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
   // fond garde les mêmes mécanismes (job, garde mémoire/disque, livraison au
   // fil de l'eau) ; les envois Telegram restent sérialisés par la file tg.ts.
   chat.batchInFlight = true;
+  // 9.45 : catalogue DLE — les joueurs des épisodes CHOISIS sont résolus
+  // MAINTENANT (une requête API → miroirs par hébergeur, listes 1..3) : le
+  // moteur de téléchargement reçoit exactement les mêmes listes de miroirs
+  // que WhatsApp, redondance anti-perte comprise.
+  if (novabox.voiranimeEpisodes?.length && novabox.voiranimeAnimeUrl) {
+    await fillVoiranimePlayers(novabox, sel.map((n) => n - 1));
+  }
   const params = {
     animeTitle: novabox.animeTitle,
     seasonName: novabox.selectedSeason.name,
@@ -800,6 +857,7 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
     resolution: quality,
     episodeNumbers: sel,
     episodes: novabox.episodes,
+    labels: novabox.episodeListLabels,
   };
   void runBatchTask(chatId, chat, params, messageId, header, sel, quality);
 }
@@ -819,6 +877,7 @@ async function runBatchTask(
     resolution: string;
     episodeNumbers: number[];
     episodes: Record<number, string[]>;
+    labels?: Record<number, { host: string; language: string }>;
   },
   messageId: number,
   header: string,
@@ -1413,7 +1472,17 @@ async function watchlistTick(): Promise<void> {
     if (toCheck.length === 0) return;
     const updates: WatchUpdate[] = [];
     for (const entry of toCheck) {
-      const [u] = await checkWatchUpdates([entry], (url) => parseEpisodes(url));
+      // 9.45 : suivi va — le comptage passe par l'API episodes DLE (une
+      // fiche voiranime n'a pas de listes epsJeton) ; les suivis du catalogue
+      // par défaut gardent le parseur de page saison.
+      const countFn = isVoiranimeEntryUrl(entry.seasonUrl || "")
+        ? async (url: string) => {
+            const eps = await voiranimeEpisodes(url, entry.lang);
+            const n = voiranimeSelectableEpisodes(eps).length;
+            return { [1]: new Array(n).fill("") } as Record<number, string[]>;
+          }
+        : (url: string) => parseEpisodes(url);
+      const [u] = await checkWatchUpdates([entry], countFn);
       if (u) updates.push(u);
       await new Promise((r) => setTimeout(r, WATCH_PACING_MS));
     }

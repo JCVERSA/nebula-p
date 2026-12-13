@@ -244,6 +244,26 @@ d'envoi et Retry-After 429 conservés.
   édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
   « flood (editMessageText) ») ; les liens et réponses gardent le débit.
 
+### 9.45 — parcours va (voiranime) COMPLET dans l'UI Telegram
+
+Portage du moteur DLE va dans nv (avant : la recherche 9.42 trouvait,
+mais la sélection mourait — session figée « as » → parseur anime-sama
+sur une page DLE → 0 saison). Chaque maillon :
+- **recherche → sélection** : la session conserve les résultats
+  COMPLETS (langue + slug) et la source va se détecte par l'URL
+  (historique, favoris, bibliothèque compris) ;
+- **fiche va ouverte hors recherche** : entrées reconstruites depuis
+  les langues RÉELLES de la fiche (API episodes), jamais devinées ;
+- **saisons → épisodes** : branche DLE (API episodes vf/vostfr) ;
+- **lancement du lot** : joueurs des épisodes choisis résolus au
+  lancement (miroirs par hébergeur, listes 1..3 + labels) — le moteur
+  de téléchargement reçoit exactement les mêmes listes que WhatsApp,
+  redondance anti-perte comprise ;
+- **surveillance (watchlist)** : un suivi va compte par l'API DLE.
+
+Trends/Random restent sur anime-sama (vivier réel du planning) —
+prochaine étape si besoin.
+
 ### 9.44 — la clé arrive dans l'assistant `nv env`
 
 Terrain owner 13/12 (écran `nv env` post-update 9.43) :

@@ -12,6 +12,8 @@ import * as novabox from "../../src/bot/commands/novabox.js";
 export {
   parseLeadingSourceFlag,
   searchAnime,
+  fillVoiranimePlayers,
+  voiranimeSelectableEpisodes,
   parseSeasons,
   parseEpisodes,
   enrichSamaSeasons,
@@ -37,6 +39,33 @@ export {
   type SeasonLanguage,
   type LanguagePolicyResult,
 } from "../../src/bot/services/animeSources.js";
+
+export { voiranimeEpisodes, voiranimeSeasonLanguages } from "../../src/bot/services/voiranimeClient.js";
+
+/**
+ * 9.45 : détecte une fiche/entrée du catalogue va (voiranime) par son URL.
+ * Pur — sert au bot nv à choisir le bon câblage (saisons, épisodes, comptage
+ * de suivi) QUELLE QUE SOIT la porte d'entrée (recherche, historique,
+ * favoris, bibliothèque). Couvre le domaine configuré (NEBULA_VOIRANIME_URL)
+ * et les déménagements qui gardent la marque « voiranime ».
+ */
+export function isVoiranimeEntryUrl(url: string): boolean {
+  try {
+    const host = new URL(String(url)).hostname.toLowerCase();
+    // Marque « voiranime », séparateurs indifférents (voiranime.homes,
+    // voir-anime.to — anciennes entrées d'historique/favoris comprises).
+    if (host.replace(/[-_.]/g, "").startsWith("voiranime")) return true;
+    const raw = String(process.env.NEBULA_VOIRANIME_URL || "").trim();
+    if (raw) {
+      try {
+        if (new URL(raw).hostname.toLowerCase() === host) return true;
+      } catch {}
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 /** Glue minimaliste : nommage épisode nv (même format que novabox). */
 export function nvEpisodeFilename(
