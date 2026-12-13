@@ -23,6 +23,8 @@ export interface NvEnv {
   publicUrl: string;
   /** Qualité par défaut proposée en premier. */
   defaultQuality: string;
+  /** Langue proposée par défaut — VF (owner 13/12 : « pas de VF par défaut »). */
+  defaultLang: "VF" | "VOSTFR";
   /** Kill-switch sources (propagé aux services NOVABOX portés). */
   samaDisabled: boolean;
   voiranimeDisabled: boolean;
@@ -39,6 +41,7 @@ export const NV_ENV_KEYS = [
   "NV_MEDIA_PORT",
   "NV_PUBLIC_URL",
   "NV_DEFAULT_QUALITY",
+  "NV_DEFAULT_LANG",
   "NV_SAMA_DISABLED",
   "NV_VOIRANIME_DISABLED",
   "NEBULA_ANIME_PROXY",
@@ -85,6 +88,7 @@ export function readNvEnv(): NvEnv {
     mediaPort: Number(raw.NV_MEDIA_PORT || 3003) || 3003,
     publicUrl: (raw.NV_PUBLIC_URL || "").replace(/\/+$/, ""),
     defaultQuality: raw.NV_DEFAULT_QUALITY || "480P",
+    defaultLang: raw.NV_DEFAULT_LANG === "VOSTFR" ? "VOSTFR" : "VF",
     samaDisabled: raw.NV_SAMA_DISABLED === "1",
     voiranimeDisabled: raw.NV_VOIRANIME_DISABLED === "1",
     animeProxy: raw.NEBULA_ANIME_PROXY || "",

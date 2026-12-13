@@ -48,6 +48,13 @@ export class DownloadQueue {
     void this.drain();
   }
 
+  /** Purge : abandonne les tâches en attente (l'active continue). */
+  clear(): number {
+    const dropped = this.pending.length;
+    this.pending.length = 0;
+    return dropped;
+  }
+
   positionOf(id: string): number {
     if (this.running?.id === id) return 0;
     return this.pending.findIndex((t) => t.id === id) + 1;

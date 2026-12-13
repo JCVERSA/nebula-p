@@ -95,7 +95,11 @@ async function probeSeasonPage(url: string): Promise<boolean> {
  * panneau, sonde les sous-chemins frères et ajoute les saisons qui existent.
  * Zéro requête quand la langue est déjà listée.
  */
-export async function enrichSamaSeasons(seasons: NvSeason[], wantLang: "VF" | "VOSTFR"): Promise<NvSeason[]> {
+export async function enrichSamaSeasons(
+  seasons: NvSeason[],
+  wantLang: "VF" | "VOSTFR",
+  opts: { firstHit?: boolean } = {},
+): Promise<NvSeason[]> {
   if (seasons.some((s) => s.language === wantLang)) return seasons;
   const out = [...seasons];
   const known = new Set(seasons.map((s) => s.subPath));
@@ -110,6 +114,9 @@ export async function enrichSamaSeasons(seasons: NvSeason[], wantLang: "VF" | "V
     const siblingUrl = `${base.endsWith("/") ? base : base + "/"}${sibling}/`;
     if (await probeSeasonPage(siblingUrl)) {
       out.push({ name: s.name, subPath: sibling, url: siblingUrl, language: wantLang });
+      // Sonde rapide (auto-sélection de la langue par défaut) : premier hit
+      // suffit — on arrête là les requêtes.
+      if (opts.firstHit) break;
     }
   }
   return out;

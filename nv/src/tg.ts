@@ -123,6 +123,19 @@ export class TelegramApi {
     }
   }
 
+  /**
+   * Menu de commandes (le « / » de Telegram) — P2 owner 13/12 : « les commandes
+   * ne s'affichent pas quand on tape / ». Enregistre la liste visible dans
+   * l'autocomplete et le bouton ☰.
+   */
+  async setMyCommands(commands: { command: string; description: string }[]): Promise<void> {
+    try {
+      await this.call("setMyCommands", { commands });
+    } catch {
+      // non bloquant (old Bot API, flood…) — le bot reste utilisable.
+    }
+  }
+
   async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {
     try {
       await this.call("answerCallbackQuery", { callback_query_id: callbackQueryId, ...(text ? { text } : {}) }, 10_000);

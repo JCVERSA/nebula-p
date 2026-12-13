@@ -47,6 +47,7 @@ ENV_KEYS=(
   "NV_PORT|Port public du dashboard (défaut 3002)"
   "NV_MEDIA_PORT|Port interne du bot, 127.0.0.1 (défaut 3003)"
   "NV_DEFAULT_QUALITY|Qualité proposée en premier (défaut 480P)"
+  "NV_DEFAULT_LANG|Langue par défaut : VF ou VOSTFR (défaut VF)"
   "NV_SAMA_DISABLED|Couper anime-sama (1 = oui)"
   "NV_VOIRANIME_DISABLED|Couper voiranime (1 = oui)"
   "NEBULA_ANIME_PROXY|Proxy sortant anime (optionnel, mur 403 datacenter)"
@@ -94,6 +95,8 @@ env_validate() { # $1 clé, $2 valeur → message + return 1 si invalide
       case "$2" in ''|*[!0-9]*) ko "NV_OWNER_ID doit être ton id numérique (@userinfobot), pas un @username."; return 1;; esac ;;
     NV_PORT|NV_MEDIA_PORT)
       case "$2" in ''|*[!0-9]*) ko "$1 doit être un numéro de port."; return 1;; esac ;;
+    NV_DEFAULT_LANG)
+      case "$2" in VF|VOSTFR) ;; *) ko "NV_DEFAULT_LANG doit valoir VF ou VOSTFR."; return 1;; esac ;;
     NV_UPDATE_BRANCH)
       if ! [[ "$2" =~ ^[A-Za-z0-9._/-]+$ ]]; then
         ko "Nom de branche invalide (caractères attendus : lettres, chiffres, . _ / -)."
@@ -161,6 +164,9 @@ cmd_start() {
     warn "redémarrage automatique tant que l'env n'est pas complète : ${0##*/} env"
   fi
   export MALLOC_ARENA_MAX=2 NV_HOME="$NV_ROOT"
+  # Pas de cd : le superviseur résout TOUS ses chemins depuis l'emplacement du
+  # bundle (P2 — dist/nv-bot.cjs, nv/data, dashboard), pas depuis cwd. Un
+  # sous-shell (cd … &) garderait le stdout ouvert → bloquerait le script.
   nohup node "$DIST_SUP" >> "$LOG_FILE" 2>&1 &
   local pid=$!
   echo "$pid" > "$PID_FILE"

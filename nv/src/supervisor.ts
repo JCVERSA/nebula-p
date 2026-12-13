@@ -5,7 +5,7 @@ import path from "path";
 import crypto from "crypto";
 import { spawn, ChildProcess } from "child_process";
 import readline from "readline";
-import { ensureNvDirs, nvDashboardDir, nvDataDir, nvEnvFile, nvHome } from "./paths.js";
+import { ensureNvDirs, moduleDir, nvDashboardDir, nvDataDir, nvEnvFile, nvHome, repoRoot } from "./paths.js";
 import { NV_ENV_KEYS, maskNvEnvForDashboard, readNvEnv, readNvEnvFile, writeNvEnvFile } from "./env.js";
 
 /**
@@ -40,7 +40,13 @@ ensureNvDirs();
 // Bot enfant : spawn, backoff, arrêts intentionnels
 // ─────────────────────────────────────────────────────────────────────────────
 
-const BOT_BIN = path.join(process.cwd(), "dist", "nv-bot.cjs");
+// Bot enfant : résolu depuis l'emplacement du BUNDLE (dist/), jamais cwd —
+// terrain 13/12 : `nv start` lancé depuis /root cherchait /root/dist/nv-bot.cjs.
+const BOT_BIN = (() => {
+  const beside = path.join(moduleDir(), "nv-bot.cjs"); // bundle CJS → dist/
+  if (fs.existsSync(beside)) return beside;
+  return path.join(process.cwd(), "dist", "nv-bot.cjs"); // repli ancien layout
+})();
 
 interface ChildState {
   child: ChildProcess | null;
@@ -83,7 +89,7 @@ function spawnBot(): boolean {
   bot.state = "starting";
   bot.startedAt = Date.now();
   const child = spawn(process.execPath, ["--max-old-space-size=128", BOT_BIN], {
-    cwd: process.cwd(),
+    cwd: path.dirname(BOT_BIN),
     env: { ...process.env, NV_HOME: nvHome() },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -287,9 +293,15 @@ async function runUpdate(): Promise<{ ok: boolean; error?: string }> {
   pushLog("[nv:sup] UPDATE : git fetch/reset + build (30-60 s)…");
   const ok = await new Promise<boolean>((resolve) => {
     const child = spawn(
+      // Branche réelle (comme nv update) ; racine du dépôt résolue depuis le
+      // bundle — jamais cwd (même classe de bug que BOT_BIN, terrain 13/12).
       "/bin/sh",
-      ["-c", 'git fetch origin main && git reset --hard FETCH_HEAD && npm run build'],
-      { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] },
+      [
+        "-c",
+        'REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); case "$REF" in HEAD|"") REF=main;; esac; '
+          + 'git fetch origin "$REF" && git reset --hard FETCH_HEAD && npm run build',
+      ],
+      { cwd: repoRoot(), stdio: ["ignore", "pipe", "pipe"] },
     );
     for (const stream of [child.stdout, child.stderr]) {
       if (!stream) continue;

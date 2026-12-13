@@ -81,6 +81,7 @@ NV_TOKEN=<jeton dashboard>        # login du dashboard (invente un secret)
 NV_PUBLIC_URL=https://<host>      # base publique des liens (vide = envoi direct < 50 Mo seul)
 NV_PORT=3002                      # port public du dashboard
 NV_MEDIA_PORT=3003                # port interne bot (127.0.0.1)
+NV_DEFAULT_LANG=VF               # langue par défaut (VF ou VOSTFR — défaut VF)
 NV_UPDATE_BRANCH=main             # branche suivie par nv update (défaut : courante)
 ```
 
@@ -101,9 +102,22 @@ Onglet **Téléchargements** : file en direct + liens actifs.
 
 ## Utilisation (Telegram)
 
-Écris simplement le nom d'un anime — pas de commande. Puis :
-boutons anime → langue (VF/VOSTFR) → saison → grille d'épisodes → qualité →
-lien (30 min) ou envoi direct si < 50 Mo. `/ping` pour tester.
+Écris simplement le nom d'un anime — pas de commande obligatoire. Le flux
+(modèle Gozilla/FileToLink) :
+
+```
+nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
+→ sélection (tap = ✅) → qualité → message batch (progression par épisode)
+```
+
+- **VF par défaut** (`NV_DEFAULT_LANG`, bascule 🇯🇵 aux écrans saisons) ;
+- **batch** : sélection multiple au tap, **📦 Tout**, **🔢 Plage** (« 1-12 »
+  ou « 1,3,5-8 ») — un seul message suit tout le lot, épisode par épisode ;
+- **commandes** visibles au « / » (menu ☰) : `/start` (menu), `/aide`,
+  `/etat` (file + liens + disque), `/purge`, `/annuler`, `/ping` ;
+- **liens** : bouton ⬇️ = **vrai téléchargement** (Content-Disposition
+  attachment — pas un player), bouton ▶️ = lecture en ligne, TTL 30 min ;
+  fichiers < 50 Mo envoyés directement dans le chat.
 
 ## Sûreté
 

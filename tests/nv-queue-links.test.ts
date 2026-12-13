@@ -54,6 +54,29 @@ describe("nv — DownloadQueue : STRICTEMENT sérialisée", () => {
     expect(recent.every((r) => r.state === "done" && r.percent === 100)).toBe(true);
   });
 
+  it("P2 — clear() : vide les tâches en attente, l'active continue", async () => {
+    const { DownloadQueue } = await import("../nv/src/queue.js");
+    const q = new DownloadQueue(10);
+    const done: string[] = [];
+    const release: { fn: (() => void) | null } = { fn: null };
+    q.enqueue({
+      id: "active",
+      label: "a",
+      run: () =>
+        new Promise<void>((r: () => void) => {
+          release.fn = r;
+        }),
+    });
+    q.enqueue({ id: "p1", label: "p1", run: async () => void done.push("p1") });
+    q.enqueue({ id: "p2", label: "p2", run: async () => void done.push("p2") });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(q.clear()).toBe(2); // les 2 en attente abandonnées
+    release.fn?.();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(done).toEqual([]); // jamais exécutées
+    expect(q.list().queued).toHaveLength(0);
+  });
+
   it("une tâche qui échoue ne bloque pas la file (erreur remontée)", async () => {
     const { DownloadQueue } = await import("../nv/src/queue.js");
     const queue = new DownloadQueue();
@@ -108,6 +131,25 @@ describe("nv — TempLinkStore : TTL glissant + purge", () => {
     expect(store.size()).toBe(0);
     // Le fichier a été purgé du disque.
     expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("P2 — purgeAll : retire tous les liens et supprime les fichiers", async () => {
+    const { TempLinkStore } = await import("../nv/src/links.js");
+    const file1 = path.join(tmpDir, "purge1.mp4");
+    const file2 = path.join(tmpDir, "purge2.mp4");
+    fs.writeFileSync(file1, "x".repeat(2048));
+    fs.writeFileSync(file2, "y".repeat(4096));
+    let now = 1000;
+    const store = new TempLinkStore(60_000, () => now);
+    store.register(file1, "a.mp4");
+    store.register(file2, "b.mp4");
+    expect(store.size()).toBe(2);
+    const result = store.purgeAll();
+    expect(result.links).toBe(2);
+    expect(result.freedBytes).toBe(6144);
+    expect(store.size()).toBe(0);
+    expect(fs.existsSync(file1)).toBe(false);
+    expect(fs.existsSync(file2)).toBe(false);
   });
 
   it("peek ne consomme pas le TTL (dashboard), touch oui (téléchargement)", async () => {

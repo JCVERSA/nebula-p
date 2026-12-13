@@ -31,7 +31,16 @@ describe("nv — callbacks (Telegram, ≤ 64 octets)", () => {
       { scope: "sez", index: 3 },
       { scope: "ep", episode: 48 },
       { scope: "pg", page: 12 },
-      { scope: "dl", episode: 21, quality: "480P" },
+      { scope: "dl", quality: "480P" },
+      { scope: "go" as const },
+      { scope: "all" as const },
+      { scope: "rng" as const },
+      { scope: "clr" as const },
+      { scope: "back", to: "grid" as const },
+      { scope: "menu" as const },
+      { scope: "status" as const },
+      { scope: "purge" as const },
+      { scope: "purge!" as const },
       { scope: "cancel" as const },
     ];
     for (const cb of cases) {
@@ -43,7 +52,7 @@ describe("nv — callbacks (Telegram, ≤ 64 octets)", () => {
 
   it("données malformées → null (jamais de crash sur un callback forgé)", async () => {
     const { decodeCb } = await import("../nv/src/cb.js");
-    for (const bad of ["", "zzz", "r|", "r|abc", "l|XX", "d|12", "d|x|480P", "||||"]) {
+    for (const bad of ["", "zzz", "r|", "r|abc", "l|XX", "d|", "d|x|480P", "b|nowhere", "||||"]) {
       expect(decodeCb(bad), bad).toBeNull();
     }
   });
@@ -148,6 +157,40 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     expect(mirrorsForEpisode(lists, 1)).toEqual(["u1-1"]);
     expect(mirrorsForEpisode(lists, 3)).toEqual(["u1-3"]);
     expect(mirrorsForEpisode(lists, 9)).toEqual([]);
+  });
+
+  it("P2 — plage d'épisodes : 1-12 / listes / bornes / refus franc", async () => {
+    const { parseEpisodeRange } = await import("../nv/src/cb.js");
+    expect(parseEpisodeRange("1-12", 33)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+    expect(parseEpisodeRange("1,3,5-8", 33)).toEqual([1, 3, 5, 6, 7, 8]);
+    expect(parseEpisodeRange("7", 33)).toEqual([7]);
+    expect(parseEpisodeRange("30-40", 33)).toEqual([30, 31, 32, 33]); // bornée au total
+    expect(parseEpisodeRange("0", 33)).toEqual([]); // 0 = pas un épisode
+    expect(parseEpisodeRange("abc", 33)).toEqual([]); // incompris → vide (refus)
+    expect(parseEpisodeRange("1;2 3", 33)).toEqual([1, 2, 3]); // séparateurs tolérés
+  });
+
+  it("P2 — grille : épisodes sélectionnés marqués ✅ (batch)", async () => {
+    const { episodeGridRows } = await import("../nv/src/cb.js");
+    const rows = episodeGridRows(7, 0, new Set([2, 5]));
+    expect(rows[0]).toEqual(["1", "✅2", "3", "4", "✅5"]); // 2 et 5 cochés
+    expect(rows[1]).toEqual(["6", "7"]);
+    expect(episodeGridRows(7, 0, new Set())[0]).toEqual(["1", "2", "3", "4", "5"]); // décoché = nu
+  });
+
+  it("P2 — env : NV_DEFAULT_LANG=VF par défaut (owner 13/12)", async () => {
+    const { parseNvEnvRaw } = await import("../nv/src/env.js");
+    const raw = parseNvEnvRaw("NV_TELEGRAM_TOKEN=1:abc\nNV_DEFAULT_LANG=VOSTFR\n");
+    expect(raw.NV_DEFAULT_LANG).toBe("VOSTFR");
+  });
+
+  it("P2 — chemins : racine résolue depuis le module (dist/ ou nv/src/), PAS cwd", async () => {
+    const { moduleDir, repoRoot } = await import("../nv/src/paths.js");
+    // En vitest, ce module vit dans nv/src → la racine est le dépôt, pas cwd/nv.
+    expect(moduleDir()).toContain("nv");
+    const root = repoRoot();
+    expect(root.endsWith("nv")).toBe(false);
+    expect(fs.existsSync(path.join(root, "package.json"))).toBe(true);
   });
 
   it("nom de fichier : nettoyé et formaté", async () => {

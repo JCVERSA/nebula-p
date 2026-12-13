@@ -94,6 +94,23 @@ export class TempLinkStore {
     return purged;
   }
 
+  /** Purge totale (commande /purge) : retire tous les liens + leurs fichiers. */
+  purgeAll(): { links: number; freedBytes: number } {
+    let links = 0;
+    let freedBytes = 0;
+    for (const [token, record] of this.records) {
+      links++;
+      try {
+        if (record.filePath && fs.existsSync(record.filePath)) {
+          freedBytes += fs.statSync(record.filePath).size;
+          fs.unlinkSync(record.filePath);
+        }
+      } catch {}
+      this.records.delete(token);
+    }
+    return { links, freedBytes };
+  }
+
   startPurgeLoop(intervalMs = 60_000): void {
     if (this.purgeTimer) return;
     this.purgeTimer = setInterval(() => this.purgeExpired(), intervalMs);
