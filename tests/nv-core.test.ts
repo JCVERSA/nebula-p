@@ -152,6 +152,25 @@ describe("nv — env (parser + masquage dashboard)", () => {
     const mode = fs.statSync(path.join(tmpDir, ".env")).mode & 0o777;
     expect(mode).toBe(0o600);
   });
+
+  it("9.44 : NEBULA_DEFAULT_ANIME_SOURCE traverse TOUTE la chaîne nv (menu → .env → moteur)", async () => {
+    const { writeNvEnvFile, readNvEnv, NV_ENV_KEYS } = await import("../nv/src/env.js");
+    // 1. Liste blanche : la clé est éditable depuis le dashboard.
+    expect(NV_ENV_KEYS).toContain("NEBULA_DEFAULT_ANIME_SOURCE");
+    // 2. Écriture/lecture : la valeur survit au cycle (normalisée).
+    writeNvEnvFile({ NEBULA_DEFAULT_ANIME_SOURCE: "va" });
+    expect(readNvEnv().defaultAnimeSource).toBe("va");
+    // 3. Vide = pas réglée → le moteur garde as (défaut owner, 9.43).
+    writeNvEnvFile({});
+    expect(readNvEnv().defaultAnimeSource).toBe("");
+    // 4. Propagation au process du bot (même mécanisme que les kill-switch).
+    const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
+    expect(botSrc).toContain('process.env.NEBULA_DEFAULT_ANIME_SOURCE = env.defaultAnimeSource');
+    // 5. Le menu `nv env` (nv.sh) propose la clé, avec validation as|va|jt.
+    const shSrc = fs.readFileSync(path.join(repoRootDir, "nv", "nv.sh"), "utf-8");
+    expect(shSrc).toContain("NEBULA_DEFAULT_ANIME_SOURCE|");
+    expect(shSrc).toContain("NEBULA_DEFAULT_ANIME_SOURCE doit valoir as, va ou jt.");
+  });
 });
 
 describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {

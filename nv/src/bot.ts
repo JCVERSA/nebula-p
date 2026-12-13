@@ -105,6 +105,9 @@ if (!env.ownerId) {
 ensureNvDirs();
 if (env.samaDisabled) process.env.NEBULA_SAMA_DISABLED = "1";
 if (env.voiranimeDisabled) process.env.NEBULA_VOIRANIME_DISABLED = "1";
+// 9.44 : catalogue sans drapeau (as|va|jt) — lu dynamiquement par le moteur
+// à chaque recherche (validation côté service : invalide → as + warn).
+if (env.defaultAnimeSource) process.env.NEBULA_DEFAULT_ANIME_SOURCE = env.defaultAnimeSource;
 if (env.animeProxy) process.env.NEBULA_ANIME_PROXY = env.animeProxy;
 
 // Coffre + cache + sidecars : le système de livraison novabox, branché sur

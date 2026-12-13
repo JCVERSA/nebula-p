@@ -244,6 +244,18 @@ d'envoi et Retry-After 429 conservés.
   édition ne paie PLUS un retry de 10-11 s — terrain : ~80 cascades
   « flood (editMessageText) ») ; les liens et réponses gardent le débit.
 
+### 9.44 — la clé arrive dans l'assistant `nv env`
+
+Terrain owner 13/12 (écran `nv env` post-update 9.43) :
+`NEBULA_DEFAULT_ANIME_SOURCE` existait mais n'apparaissait PAS dans
+l'assistant. Ajoutée aux TROIS étages :
+- **`nv env` (menu CLI)** : entrée dédiée + validation `as|va|jt` ;
+- **dashboard (éditeur d'env)** : liste blanche NV_ENV_KEYS ;
+- **bot** : propagation au process du moteur au démarrage (même
+  mécanisme que les kill-switch sources).
+Un changement via `nv env` prend effet au redémarrage suivant
+(`nv restart` — l'éditeur dashboard redémarre déjà tout seul).
+
 ### 9.43 — catalogue par défaut réglable par env (as reste le défaut)
 
 Owner 13/12 : « anime-sama reste utilisé — on veut juste pouvoir le

@@ -50,6 +50,7 @@ ENV_KEYS=(
   "NV_DEFAULT_LANG|Langue par défaut : VF ou VOSTFR (défaut VF)"
   "NV_SAMA_DISABLED|Couper anime-sama (1 = oui)"
   "NV_VOIRANIME_DISABLED|Couper voiranime (1 = oui)"
+  "NEBULA_DEFAULT_ANIME_SOURCE|Catalogue sans drapeau : as, va ou jt (défaut as)"
   "NEBULA_ANIME_PROXY|Proxy sortant anime (optionnel, mur 403 datacenter)"
   "NV_UPDATE_BRANCH|Branche git pour nv update (défaut : branche courante, sinon main)"
 )
@@ -97,6 +98,8 @@ env_validate() { # $1 clé, $2 valeur → message + return 1 si invalide
       case "$2" in ''|*[!0-9]*) ko "$1 doit être un numéro de port."; return 1;; esac ;;
     NV_DEFAULT_LANG)
       case "$2" in VF|VOSTFR) ;; *) ko "NV_DEFAULT_LANG doit valoir VF ou VOSTFR."; return 1;; esac ;;
+    NEBULA_DEFAULT_ANIME_SOURCE)
+      case "$2" in as|va|jt) ;; *) ko "NEBULA_DEFAULT_ANIME_SOURCE doit valoir as, va ou jt."; return 1;; esac ;;
     NV_UPDATE_BRANCH)
       if ! [[ "$2" =~ ^[A-Za-z0-9._/-]+$ ]]; then
         ko "Nom de branche invalide (caractères attendus : lettres, chiffres, . _ / -)."

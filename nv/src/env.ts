@@ -28,6 +28,8 @@ export interface NvEnv {
   /** Kill-switch sources (propagé aux services NOVABOX portés). */
   samaDisabled: boolean;
   voiranimeDisabled: boolean;
+  /** 9.44 : catalogue utilisé sans drapeau (as|va|jt) — vide = as (défaut owner). */
+  defaultAnimeSource: string;
   /** Proxy sortant optionnel (Anime 403 datacenter). */
   animeProxy: string;
 }
@@ -44,6 +46,7 @@ export const NV_ENV_KEYS = [
   "NV_DEFAULT_LANG",
   "NV_SAMA_DISABLED",
   "NV_VOIRANIME_DISABLED",
+  "NEBULA_DEFAULT_ANIME_SOURCE",
   "NEBULA_ANIME_PROXY",
 ] as const;
 
@@ -91,6 +94,7 @@ export function readNvEnv(): NvEnv {
     defaultLang: raw.NV_DEFAULT_LANG === "VOSTFR" ? "VOSTFR" : "VF",
     samaDisabled: raw.NV_SAMA_DISABLED === "1",
     voiranimeDisabled: raw.NV_VOIRANIME_DISABLED === "1",
+    defaultAnimeSource: (raw.NEBULA_DEFAULT_ANIME_SOURCE || "").trim().toLowerCase(),
     animeProxy: raw.NEBULA_ANIME_PROXY || "",
   };
 }
