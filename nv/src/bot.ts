@@ -1,13 +1,9 @@
 import http from "http";
 import fs from "fs";
-import os from "os";
-import path from "path";
 import { TelegramApi, TgButton, TgUpdate, inlineKeyboard } from "./tg.js";
 import { isOwnerFrom } from "./access.js";
-import { ensureNvDirs, nvDownloadsDir, nvEnvFile } from "./paths.js";
+import { ensureNvDirs, nvEnvFile } from "./paths.js";
 import { readNvEnv } from "./env.js";
-import { TempLinkStore } from "./links.js";
-import { DownloadQueue } from "./queue.js";
 import {
   MAX_RESULT_BUTTONS,
   decodeCb,
@@ -18,30 +14,32 @@ import {
   parseEpisodeRange,
 } from "./cb.js";
 import {
-  NvSeason,
-  buildEpisodeFilename,
-  downloadEpisode,
-  enrichSamaSeasons,
-  fetchEpisodeLists,
-  fetchSeasons,
-  mirrorsForEpisode,
+  applyLanguagePolicy,
+  parseEpisodes,
   searchAnime,
+  wireSessionSeasons,
+  type AnimeSession,
+  type PolicySeason,
 } from "./pipeline.js";
+import {
+  initNvDelivery,
+  nvDeliveryStats,
+  type NvEpisodeOutcome,
+  nvPurge,
+  nvRecentJobs,
+  runNvBatch,
+} from "./delivery.js";
+import { getTempDownload, listTempRecords, touchTempDownload } from "../../src/bot/tempDownloadManager.js";
 
 /**
  * nv — BOT ENFANT (process séparé lancé par le superviseur).
  *
- *   - Telegram : long polling, boutons inline, édition en place ;
- *   - bot PRIVÉ : seul NV_OWNER_ID est servi, silence pour les autres ;
- *   - P2 (retour owner 13/12, modèle Gozilla/FileToLink) : menu principal,
- *     commandes visibles au « / » (setMyCommands), VF PAR DÉFAUT
- *     (NV_DEFAULT_LANG), vraies infos (récap anime/saison/langue/épisodes à
- *     chaque écran), SÉLECTION MULTIPLE d'épisodes + plage « 1-12 »
- *     (batch), message batch unique avec progression, purge, état ;
- *   - HTTP interne (127.0.0.1:NV_MEDIA_PORT) : /api/health, /api/downloads
- *     et /d/<token> — bouton ⬇️ = Content-Disposition attachment (VRAI
- *     téléchargement, pas un player), bouton ▶️ = lecture en ligne ;
- *   - pipeline : services NOVABOX de Nebula (feuilles), file sérialisée.
+ * TOUT le système novabox du bot WhatsApp est réutilisé TEL QUEL (décision
+ * owner 13/12) : recherche, saisons, langue (policy), épisodes, miroirs,
+ * téléchargement, honnêteté qualité, cache, coffre de livraison, gardes
+ * disque/RAM, jobs. Seule la COUCHE TÉLÉGRAM est écrite ici : boutons au lieu
+ * de commandes .a, editMessageText au lieu d'éditions WhatsApp, livraison
+ * immédiate du lien de CHAQUE épisode dès qu'il est prêt.
  */
 
 const env = readNvEnv();
@@ -61,52 +59,53 @@ if (env.samaDisabled) process.env.NEBULA_SAMA_DISABLED = "1";
 if (env.voiranimeDisabled) process.env.NEBULA_VOIRANIME_DISABLED = "1";
 if (env.animeProxy) process.env.NEBULA_ANIME_PROXY = env.animeProxy;
 
+// Coffre + cache + sidecars : le système de livraison novabox, branché sur
+// l'URL publique nv. Les liens livrés survivent aux crash (9.18uuu).
+initNvDelivery(env.publicUrl);
+
 const api = new TelegramApi(env.telegramToken);
-const links = new TempLinkStore(30 * 60_000);
-links.startPurgeLoop();
-const queue = new DownloadQueue();
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Session (état de la conversation, par chat — ici : l'owner unique)
+// Session : une vraie AnimeSession novabox par chat (ici : l'owner unique)
 // ─────────────────────────────────────────────────────────────────────────────
 
-interface NvSession {
-  query: string;
-  results: { title: string; subtitle?: string; url: string; language?: string | null }[];
-  anime?: { title: string; url: string };
-  seasons?: NvSeason[];
-  lang?: "VF" | "VOSTFR";
-  lists?: Record<number, string[]>;
-  seasonLabel?: string;
-  /** Épisodes cochés dans la grille (batch). */
+interface NvChatSession {
+  novabox?: AnimeSession;
   selected: Set<number>;
-  /** Nombre total d'épisodes de la saison affichée. */
   total: number;
-  /** Attend une saisie « 1-12 » (plage). */
   awaitRange: boolean;
 }
 
-const sessions = new Map<number, NvSession>();
-const sessionsOf = (chatId: number): NvSession => {
+const sessions = new Map<number, NvChatSession>();
+const sessionsOf = (chatId: number): NvChatSession => {
   let session = sessions.get(chatId);
   if (!session) {
-    session = { query: "", results: [], selected: new Set(), total: 0, awaitRange: false };
+    session = { selected: new Set(), total: 0, awaitRange: false };
     sessions.set(chatId, session);
   }
   return session;
 };
 
-const langFlag = (lang: "VF" | "VOSTFR" | undefined): string =>
-  lang === "VF" ? "🇫🇷 VF" : lang === "VOSTFR" ? "🇯🇵 VOSTFR" : "—";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Rendu des écrans — boutons + retours contextuels (P2 : « inline mal
-// organisés » → chaque écran porte son contexte et son ⬅️ Retour)
-// ─────────────────────────────────────────────────────────────────────────────
-
-function truncate(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+function newNovaboxSession(animeTitle: string, animeUrl: string): AnimeSession {
+  return {
+    step: "select_anime",
+    source: "as",
+    animeTitle,
+    animeUrl,
+    languages: [],
+    seasons: [],
+    timer: null,
+  } as AnimeSession;
 }
+
+const langFlag = (lang: string | undefined): string =>
+  String(lang).toUpperCase() === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR";
+
+const truncate = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Rendu des écrans (boutons + retours contextuels)
+// ─────────────────────────────────────────────────────────────────────────────
 
 const closeRow: TgButton[] = [{ text: "✖️ Fermer", callback_data: encodeCb({ scope: "cancel" }) }];
 
@@ -118,52 +117,48 @@ async function editScreen(chatId: number, messageId: number, text: string, rows:
   await api.editMessageText(chatId, messageId, text, inlineKeyboard([...rows, closeRow]));
 }
 
-/** Menu principal (modèle BotFather/Gozilla — /start et bouton 🏠). */
 async function showMenu(chatId: number, messageId?: number): Promise<void> {
-  const rows: TgButton[][] = [
-    [{ text: "🔎 Rechercher un anime", callback_data: encodeCb({ scope: "cancel" }) }],
-  ];
-  if (env.publicUrl) {
-    rows.push([{ text: "📊 Dashboard", url: `${env.publicUrl}/` }]);
-  }
+  const rows: TgButton[][] = [];
+  if (env.publicUrl) rows.push([{ text: "📊 Dashboard", url: `${env.publicUrl}/` }]);
   rows.push([
     { text: "📥 État de la file", callback_data: encodeCb({ scope: "status" }) },
     { text: "🧹 Purger", callback_data: encodeCb({ scope: "purge" }) },
   ]);
-  rows.push([{ text: "ℹ️ Aide", callback_data: encodeCb({ scope: "menu" }) }]);
   const text =
     `👋 <b>nv</b> — ton bot privé d'anime\n\n` +
-    `Écris simplement le nom d'un anime (sans commande) — ou tape <b>/</b> pour voir les commandes.\n` +
-    `Boutons ci-dessous pour le reste.`;
+    `Écris simplement le nom d'un anime (sans commande) — ou tape <b>/</b> pour les commandes.\n` +
+    `VF par défaut · sélection multiple · liens livrés épisode par épisode.`;
   if (messageId) await editScreen(chatId, messageId, text, rows);
   else await sendScreen(chatId, text, rows);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Étapes du flux : recherche → anime → langue (VF par défaut) → saison →
-// grille (sélection multiple) → qualité → batch
+// Flux : recherche → anime → (policy langue) → saisons → épisodes → qualité
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function startSearch(chatId: number, query: string): Promise<void> {
-  const session = sessionsOf(chatId);
-  session.query = query;
+  const chat = sessionsOf(chatId);
+  chat.selected.clear();
   await api.sendMessage(chatId, `🔍 Recherche « ${truncate(query, 60)} »…`);
   try {
     const results = await searchAnime(query);
-    session.results = results;
     if (results.length === 0) {
-      await api.sendMessage(
-        chatId,
-        "❌ Aucun résultat. Vérifie l'orthographe ou essaie le titre romaji.",
-      );
+      await api.sendMessage(chatId, "❌ Aucun résultat. Vérifie l'orthographe ou essaie le titre romaji.");
       return;
     }
     if (results.length === 1) {
-      await selectAnime(chatId, 0);
+      await selectAnime(chatId, chat, { title: results[0].title, url: results[0].url });
       return;
     }
-    // Vraies infos : sous-titre (langue/format) dans le libellé du bouton.
     const rows: TgButton[][] = [];
+    chat.novabox = {
+      ...newNovaboxSession("", ""),
+      searchResults: results.map((r: { title: string; subtitle: string; url: string }) => ({
+        title: r.title,
+        subtitle: r.subtitle,
+        url: r.url,
+      })),
+    };
     for (let i = 0; i < Math.min(results.length, MAX_RESULT_BUTTONS); i++) {
       const r = results[i];
       const label = r.subtitle ? `${truncate(r.title, 28)} · ${truncate(r.subtitle, 14)}` : truncate(r.title, 42);
@@ -177,166 +172,135 @@ async function startSearch(chatId: number, query: string): Promise<void> {
   }
 }
 
-async function selectAnime(chatId: number, index: number): Promise<void> {
-  const session = sessionsOf(chatId);
-  const result = session.results[index];
-  if (!result) return;
-  session.anime = { title: result.title, url: result.url };
-  await api.sendMessage(chatId, `🎬 ${truncate(result.title, 60)} — analyse des saisons…`);
-  let seasons: NvSeason[] = [];
+async function selectAnime(
+  chatId: number,
+  chat: NvChatSession,
+  chosen: { title: string; url: string },
+): Promise<void> {
+  await api.sendMessage(chatId, `🎬 ${truncate(chosen.title, 60)} — analyse des saisons…`);
+  const novabox = newNovaboxSession(chosen.title, chosen.url);
+  chat.novabox = novabox;
+  chat.selected.clear();
   try {
-    seasons = await fetchSeasons(result.url);
+    // wiring novabox complet : parseSeasons + sonde 9.23 + policy de langue.
+    const result = await wireSessionSeasons(novabox, chosen, env.defaultLang);
+    if (result.status !== "ok") {
+      await api.sendMessage(
+        chatId,
+        `❌ ${truncate(chosen.title, 40)} : ${result.message?.replace(/\*/g, "") ?? "langue indisponible"}`,
+      );
+      return;
+    }
+    await showSeasons(chatId, chat, result.header ? result.header.replace(/\*/g, "") : undefined);
   } catch (e: any) {
-    await api.sendMessage(chatId, `❌ Impossible de lire la page de cet anime : ${truncate(String(e?.message || e), 100)}`);
-    return;
+    await api.sendMessage(chatId, `❌ Impossible de lire cet animé : ${truncate(String(e?.message || e), 100)}`);
   }
+}
+
+async function showSeasons(chatId: number, chat: NvChatSession, note?: string): Promise<void> {
+  const novabox = chat.novabox;
+  if (!novabox) return;
+  const seasons = novabox.seasons ?? [];
   if (seasons.length === 0) {
     await api.sendMessage(chatId, "❌ Aucune saison trouvée pour ce titre.");
     return;
   }
-  session.seasons = seasons;
-
-  // Parité novabox : la langue par défaut est prise telle quelle si le panneau
-  // la liste (zéro requête supplémentaire). Sinon, écran de langue IMMÉDIAT —
-  // la sonde des sous-chemins frères ne se fait qu'AU CLIC (comme le bot
-  // WhatsApp : jamais de sonde silencieuse qui gèle l'écran 10×8 s).
-  const def = env.defaultLang;
-  const langs = new Set(
-    seasons.map((s) => s.language).filter((l): l is "VF" | "VOSTFR" => l === "VF" || l === "VOSTFR"),
-  );
-  if (langs.has(def)) {
-    session.lang = def;
-    await showSeasons(chatId);
+  if (seasons.length === 1) {
+    await selectSeason(chatId, chat, 0);
     return;
   }
-  if (langs.size === 0) {
-    await api.sendMessage(chatId, "❌ Aucune saison exploitable pour ce titre (ni VF ni VOSTFR).");
-    return;
-  }
-  await showLangScreen(chatId);
-}
-
-/** Écran langue (novabox) : bouton sonde explicite — jamais de gel silencieux. */
-async function showLangScreen(chatId: number, messageId?: number): Promise<void> {
-  const session = sessionsOf(chatId);
-  if (!session.anime || !session.seasons) return;
-  const has = (l: "VF" | "VOSTFR") => session.seasons!.some((s) => s.language === l);
-  const def = env.defaultLang;
-  const rows: TgButton[][] = [
-    [
-      has("VF")
-        ? { text: "🇫🇷 VF", callback_data: encodeCb({ scope: "lang", lang: "VF" }) }
-        : { text: "🇫🇷 VF (sonde)", callback_data: encodeCb({ scope: "lang", lang: "VF" }) },
-      has("VOSTFR")
-        ? { text: "🇯🇵 VOSTFR", callback_data: encodeCb({ scope: "lang", lang: "VOSTFR" }) }
-        : { text: "🇯🇵 VOSTFR (sonde)", callback_data: encodeCb({ scope: "lang", lang: "VOSTFR" }) },
-    ],
-  ];
-  const title = session.anime.title ? truncate(session.anime.title, 50) : "Anime";
-  const text = `🎬 <b>${title}</b> — quelle version ? (défaut : ${def === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR"})`;
-  if (messageId) await editScreen(chatId, messageId, text, rows);
-  else await sendScreen(chatId, text, rows);
-}
-
-/** Écran saisons (filtré sur session.lang) + bascule de langue. */
-async function showSeasons(chatId: number, note?: string): Promise<void> {
-  const session = sessionsOf(chatId);
-  if (!session.anime || !session.seasons || !session.lang) return;
-  const filtered = session.seasons.filter((s) => s.language === session.lang);
-  if (filtered.length === 1) {
-    await selectSeason(chatId, 0);
-    return;
-  }
-  // Saisons par rangées de 2 (P2 : mieux organisé qu'une par ligne).
   const rows: TgButton[][] = [];
   let row: TgButton[] = [];
-  for (let i = 0; i < filtered.length; i++) {
-    row.push({ text: truncate(`📺 ${filtered[i].name}`, 18), callback_data: encodeCb({ scope: "sez", index: i }) });
+  seasons.forEach((s: PolicySeason, i: number) => {
+    row.push({ text: truncate(`📺 ${s.name}`, 18), callback_data: encodeCb({ scope: "sez", index: i }) });
     if (row.length === 2) {
       rows.push(row);
       row = [];
     }
-  }
+  });
   if (row.length > 0) rows.push(row);
-  // Bascule de langue si l'autre existe (sonde au clic).
-  const other = session.lang === "VF" ? "VOSTFR" : "VF";
-  const hasOther = session.seasons.some((s) => s.language === other);
+  // Bascule de langue (policy locale — zéro requête, comme .a vf/.a vostfr).
+  const other = (novabox.selectedLanguage || "").toUpperCase() === "VF" ? "VOSTFR" : "VF";
+  const otherListed = (novabox.sourceSeasons ?? []).some((s: PolicySeason) => s.language === other);
   rows.push([
-    hasOther
-      ? { text: `🔁 ${other === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR"}`, callback_data: encodeCb({ scope: "lang", lang: other }) }
-      : { text: `🔎 ${other} (sonde)`, callback_data: encodeCb({ scope: "lang", lang: other }) },
+    otherListed
+      ? { text: `🔁 ${other === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR"}`, callback_data: encodeCb({ scope: "lang", lang: other as "VF" | "VOSTFR" }) }
+      : { text: `🔎 ${other} (sonde)`, callback_data: encodeCb({ scope: "lang", lang: other as "VF" | "VOSTFR" }) },
     { text: "⬅️ Résultats", callback_data: encodeCb({ scope: "back", to: "res" }) },
   ]);
-  const vfOk = session.seasons.some((s) => s.language === "VF");
-  const vostfrOk = session.seasons.some((s) => s.language === "VOSTFR");
-  const header =
-    `🎬 <b>${truncate(session.anime.title, 50)}</b>\n` +
-    `${vfOk ? "🇫🇷 VF" : "🇫🇷 VF ✖"} · ${vostfrOk ? "🇯🇵 VOSTFR" : "🇯🇵 VOSTFR ✖"} — choisis la saison :` +
-    (note ? `\n${note}` : "");
-  await sendScreen(chatId, header, rows);
+  const text =
+    `🎬 <b>${truncate(novabox.animeTitle, 50)}</b>\n` +
+    `Version : <b>${langFlag(novabox.selectedLanguage)}</b> · ${seasons.length} saison(s) — choisis :` +
+    (note ? `\nℹ️ ${truncate(note, 120)}` : "");
+  await sendScreen(chatId, text, rows);
 }
 
-async function selectLang(chatId: number, lang: "VF" | "VOSTFR"): Promise<void> {
-  const session = sessionsOf(chatId);
-  if (!session.anime || !session.seasons) return;
-  session.lang = lang;
-  let seasons = session.seasons;
-  if (!seasons.some((s) => s.language === lang)) {
-    await api.sendMessage(chatId, `🔎 Sonde des saisons ${lang}…`);
-    seasons = await enrichSamaSeasons(seasons, lang);
-    session.seasons = seasons;
+async function switchLang(chatId: number, chat: NvChatSession, lang: "VF" | "VOSTFR"): Promise<void> {
+  const novabox = chat.novabox;
+  if (!novabox || !(novabox.sourceSeasons as PolicySeason[] | undefined)?.length) return;
+  const allSeasons = novabox.sourceSeasons as PolicySeason[];
+  await api.sendMessage(chatId, `🔎 ${lang}…`);
+  try {
+    if (!allSeasons.some((s: PolicySeason) => s.language === lang)) {
+      // Sonde des sous-chemins frères (9.23 — comme le bot WhatsApp au .a vf).
+      const { enrichSamaSeasons } = await import("./pipeline.js");
+      novabox.sourceSeasons = await enrichSamaSeasons(allSeasons, lang, novabox.animeUrl);
+    }
+    const result = applyLanguagePolicy(novabox.sourceSeasons as PolicySeason[], lang, novabox.source);
+    if (result.status !== "ok") {
+      await api.sendMessage(chatId, `❌ ${result.message?.replace(/\*/g, "")}`);
+      return;
+    }
+    novabox.seasons = result.seasons as PolicySeason[];
+    novabox.languages = (novabox.sourceSeasons as PolicySeason[])
+      .map((s: PolicySeason) => s.language)
+      .filter(Boolean) as string[];
+    novabox.selectedLanguage = result.language;
+    await showSeasons(chatId, chat, result.header ? result.header.replace(/\*/g, "") : undefined);
+  } catch (e: any) {
+    await api.sendMessage(chatId, `❌ Erreur langue : ${truncate(String(e?.message || e), 100)}`);
   }
-  const filtered = seasons.filter((s) => s.language === lang);
-  if (filtered.length === 0) {
-    await api.sendMessage(chatId, `❌ ${lang} indisponible pour ce titre. Essaie l'autre langue.`);
-    return;
-  }
-  await showSeasons(chatId);
 }
 
-async function selectSeason(chatId: number, index: number): Promise<void> {
-  const session = sessionsOf(chatId);
-  if (!session.anime || !session.seasons) return;
-  const lang = session.lang;
-  const filtered = (lang ? session.seasons.filter((s) => s.language === lang) : session.seasons) ?? [];
-  const season = filtered[index] ?? filtered[0];
+async function selectSeason(chatId: number, chat: NvChatSession, index: number): Promise<void> {
+  const novabox = chat.novabox;
+  if (!novabox) return;
+  const season = (novabox.seasons ?? [])[index] ?? (novabox.seasons ?? [])[0];
   if (!season) return;
-  session.seasonLabel = season.name;
-  session.selected.clear();
-  session.awaitRange = false;
+  novabox.selectedSeason = season;
+  chat.selected.clear();
+  chat.awaitRange = false;
   await api.sendMessage(chatId, `📖 ${truncate(season.name, 40)} — chargement des épisodes…`);
   try {
-    const lists = await fetchEpisodeLists(season.url);
-    const total = Math.max(0, ...Object.values(lists).map((arr) => arr?.length ?? 0));
+    // 9.20 : la page saison porte les listes (epsJeton + api/lien.php) —
+    // parseEpisodes de novabox gère tout, même l'URL episodes.js morte.
+    const lists = await parseEpisodes(season.url + "episodes.js");
+    novabox.episodes = lists;
+    const total = Math.max(0, ...Object.values(lists ?? {}).map((arr) => arr?.length ?? 0));
     if (total === 0) {
       await api.sendMessage(chatId, "❌ Aucun épisode disponible pour cette saison.");
       return;
     }
-    session.lists = lists;
-    session.total = total;
-    await showEpisodeGrid(chatId, 0);
+    chat.total = total;
+    await showEpisodeGrid(chatId, chat, 0);
   } catch (e: any) {
     await api.sendMessage(chatId, `❌ Erreur épisodes : ${truncate(String(e?.message || e), 120)}`);
   }
 }
 
-/**
- * Grille d'épisodes avec SÉLECTION MULTIPLE : tap = cocher/décocher (✅),
- * rangées d'actions sous la grille (Lancer / Tout / Plage / Effacer).
- */
-async function showEpisodeGrid(chatId: number, page: number, messageId?: number): Promise<void> {
-  const session = sessionsOf(chatId);
-  const total = session.total || Math.max(0, ...Object.values(session.lists ?? {}).map((arr) => arr?.length ?? 0));
+async function showEpisodeGrid(chatId: number, chat: NvChatSession, page: number, messageId?: number): Promise<void> {
+  const novabox = chat.novabox;
+  if (!novabox) return;
+  const total = chat.total;
   const pages = pageCountFor(total);
   const safePage = Math.max(0, Math.min(page, pages - 1));
-  const rows: TgButton[][] = episodeGridRows(total, safePage, session.selected).map((row) =>
+  const rows: TgButton[][] = episodeGridRows(total, safePage, chat.selected).map((row) =>
     row.map((label) => {
       const ep = Number(label.replace("✅", ""));
       return { text: label, callback_data: encodeCb({ scope: "ep", episode: ep }) };
     }),
   );
-  // Rangée d'actions batch.
-  const sel = session.selected.size;
+  const sel = chat.selected.size;
   const actions: TgButton[] = [];
   if (sel > 0) {
     actions.push({ text: `⬇️ Lancer (${sel})`, callback_data: encodeCb({ scope: "go" }) });
@@ -346,12 +310,6 @@ async function showEpisodeGrid(chatId: number, page: number, messageId?: number)
     actions.push({ text: "🔢 Plage", callback_data: encodeCb({ scope: "rng" }) });
   }
   rows.push(actions);
-  if (sel > 0) {
-    rows.push([
-      { text: "📦 Tout", callback_data: encodeCb({ scope: "all" }) },
-      { text: "🔢 Plage", callback_data: encodeCb({ scope: "rng" }) },
-    ]);
-  }
   const nav = paginationRow(total, safePage)
     .filter((b) => b.page >= 0)
     .map((b) => ({ text: b.label, callback_data: encodeCb({ scope: "pg", page: b.page }) }));
@@ -360,27 +318,18 @@ async function showEpisodeGrid(chatId: number, page: number, messageId?: number)
     { text: "⬅️ Saisons", callback_data: encodeCb({ scope: "back", to: "sez" }) },
     { text: "🔁 Langue", callback_data: encodeCb({ scope: "back", to: "lang" }) },
   ]);
-
-  const title = session.anime?.title ? truncate(session.anime.title, 40) : "Anime";
   const text =
-    `🎬 <b>${title}</b>\n` +
-    `📖 ${session.seasonLabel ?? "—"} · ${langFlag(session.lang)} · ${total} épisodes\n` +
-    (sel > 0 ? `☑️ ${sel} sélectionné(s) — tape les numéros puis <b>Lancer</b>` : `Tape les épisodes à télécharger`);
-  if (session.awaitRange) {
-    session.awaitRange = false;
-    await api.sendMessage(chatId, "🔢 Envoie la plage (ex : <b>1-12</b> ou <b>1,3,5-8</b>) :");
-    await sendScreen(chatId, text, rows);
-    return;
-  }
+    `🎬 <b>${truncate(novabox.animeTitle, 40)}</b>\n` +
+    `📖 ${novabox.selectedSeason?.name ?? "—"} · ${langFlag(novabox.selectedLanguage)} · ${total} épisodes\n` +
+    (sel > 0 ? `☑️ ${sel} sélectionné(s) — puis <b>Lancer</b>` : `Tape les épisodes à télécharger`);
   if (messageId) await editScreen(chatId, messageId, text, rows);
   else await sendScreen(chatId, text, rows);
 }
 
-/** Écran qualité — UNE fois pour toute la sélection (batch). */
-async function showQualityScreen(chatId: number, messageId: number): Promise<void> {
-  const session = sessionsOf(chatId);
-  const sel = Array.from(session.selected).sort((a, b) => a - b);
-  if (sel.length === 0) {
+async function showQualityScreen(chatId: number, chat: NvChatSession, messageId: number): Promise<void> {
+  const novabox = chat.novabox;
+  const sel = Array.from(chat.selected).sort((a, b) => a - b);
+  if (sel.length === 0 || !novabox) {
     await api.editMessageText(chatId, messageId, "Aucun épisode sélectionné.");
     return;
   }
@@ -393,197 +342,165 @@ async function showQualityScreen(chatId: number, messageId: number): Promise<voi
     ],
     [{ text: "⬅️ Épisodes", callback_data: encodeCb({ scope: "back", to: "grid" }) }],
   ];
-  const title = session.anime?.title ? truncate(session.anime.title, 40) : "Anime";
   const list = sel.length <= 12 ? sel.map((e) => `E${String(e).padStart(2, "0")}`).join(" · ") : `${sel.length} épisodes`;
   await editScreen(
     chatId,
     messageId,
-    `🎬 <b>${title}</b>\n📖 ${session.seasonLabel ?? "—"} · ${langFlag(session.lang)}\n` +
-      `☑️ ${list}\n\nQuelle qualité ?`,
+    `🎬 <b>${truncate(novabox.animeTitle, 40)}</b>\n` +
+      `📖 ${novabox.selectedSeason?.name ?? "—"} · ${langFlag(novabox.selectedLanguage)}\n` +
+      `☑️ ${list}\n\nQuelle qualité ?\n<i>⚠️ L'étiquette est vérifiée sur le fichier livré — corrigée honnêtement si la source ment.</i>`,
     rows,
   );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Téléchargement BATCH (file sérialisée + UN message récap édité en place)
+// Batch : le cœur novabox (delivery.ts) + livraison TÉLÉGRAM immédiate
 // ─────────────────────────────────────────────────────────────────────────────
 
-interface BatchLine {
-  episode: number;
-  state: "queue" | "run" | "done" | "sent" | "link" | "fail" | "heavy";
-  text: string;
-}
+async function startBatch(chatId: number, chat: NvChatSession, quality: string): Promise<void> {
+  const novabox = chat.novabox;
+  const sel = Array.from(chat.selected).sort((a, b) => a - b);
+  if (sel.length === 0 || !novabox || !novabox.episodes || !novabox.selectedSeason) return;
+  const lang = novabox.selectedLanguage || "VOSTFR";
+  const seasonTag = `S${(novabox.selectedSeason.name.match(/\d+/)?.[0] ?? "1").padStart(2, "0")}`;
 
-interface BatchCtx {
-  chatId: number;
-  messageId: number;
-  header: string;
-  lines: Map<number, BatchLine>;
-  lastEdit: number;
-  links: { episode: number; label: string; url: string }[];
-  remaining: number;
-}
-
-const batches = new Map<number, BatchCtx>();
-
-function batchRenderText(ctx: BatchCtx): string {
-  const lines = Array.from(ctx.lines.values())
-    .sort((a, b) => a.episode - b.episode)
-    .map((l) => l.text);
-  return `${ctx.header}\n${lines.join("\n")}`;
-}
-
-async function batchRender(ctx: BatchCtx, force = false): Promise<void> {
-  const now = Date.now();
-  if (!force && now - ctx.lastEdit < 1200) return;
-  ctx.lastEdit = now;
-  await api.editMessageText(ctx.chatId, ctx.messageId, batchRenderText(ctx));
-}
-
-async function startBatch(chatId: number, quality: string): Promise<void> {
-  const session = sessionsOf(chatId);
-  const sel = Array.from(session.selected).sort((a, b) => a - b);
-  if (sel.length === 0 || !session.lists || !session.anime) return;
-  const lang = session.lang ?? "VOSTFR";
-  const seasonTag = session.seasonLabel?.match(/\d+/)?.[0] ?? "1";
-  const title = truncate(session.anime.title, 40);
   const header =
-    `📦 <b>${title}</b>\n` +
-    `📖 ${session.seasonLabel ?? "—"} · ${langFlag(lang)} · ${quality} · ${sel.length} épisode(s)`;
+    `📦 <b>${truncate(novabox.animeTitle, 40)}</b>\n` +
+    `📖 ${novabox.selectedSeason.name} · ${langFlag(lang)} · ${quality} · ${sel.length} épisode(s)`;
+  const message = await api.sendMessage(chatId, `${header}\n⏳ démarrage…`);
+  const messageId = message.message_id;
 
-  const message = await api.sendMessage(chatId, `${header}\n⏳ mise en file…`);
-  const ctx: BatchCtx = {
-    chatId,
-    messageId: message.message_id,
-    header,
-    lines: new Map(),
-    lastEdit: 0,
-    links: [],
-    remaining: sel.length,
-  };
-  batches.set(chatId, ctx);
-  for (const ep of sel) {
-    ctx.lines.set(ep, { episode: ep, state: "queue", text: `⏳ E${String(ep).padStart(2, "0")}` });
-  }
-  await batchRender(ctx, true);
-
-  for (const ep of sel) {
-    const filename = buildEpisodeFilename(session.anime.title, lang, quality, `S${seasonTag.padStart(2, "0")}`, ep);
-    const line = ctx.lines.get(ep)!;
-    if (!mirrorsForEpisode(session.lists, ep).length) {
-      line.state = "fail";
-      line.text = `❌ E${String(ep).padStart(2, "0")} · aucun player`;
-      ctx.remaining -= 1;
-      await batchRender(ctx, true);
-      continue;
-    }
-    queue.enqueue({
-      id: `${chatId}:${ep}:${Date.now()}`,
-      label: filename,
-      run: async (report) => {
-        line.state = "run";
-        // Parité novabox (audit 8.50/8.51) : ne pas lancer un pipeline quand
-        // la RAM du conteneur est tendue — l'OOM-killer tuait les batchs
-        // entiers. On PAUSE et on réessaie au lieu de mourir.
-        for (let guard = 0; guard < 6 && os.freemem() < 200 * 1048576; guard++) {
-          log(`RAM tendue (${Math.round(os.freemem() / 1048576)} Mo libres) — pause 10 s (garde novabox 8.50)`);
-          await new Promise((r) => setTimeout(r, 10_000));
-        }
-        let lastProgress = 0;
-        const result = await downloadEpisode(session.lists ?? {}, ep, lang, filename, quality, (percent, bytesDone) => {
-          report(percent, bytesDone ? `${(bytesDone / 1048576).toFixed(1)} Mo` : undefined);
-          const now = Date.now();
-          if (now - lastProgress > 1500 && percent < 100) {
-            lastProgress = now;
-            const filled = Math.round(percent / 10);
-            const bar = "█".repeat(filled) + "░".repeat(10 - filled);
-            line.text = `⏳ E${String(ep).padStart(2, "0")} · ${bar} ${Math.round(percent)} %`;
-            void batchRender(ctx);
-          }
-        });
-        const tag = `E${String(ep).padStart(2, "0")}`;
-        const sizeMB = (result.sizeBytes / 1048576).toFixed(1).replace(".", ",");
-        if (!result.ok) {
-          line.state = "fail";
-          line.text = `❌ ${tag} · échec (miroirs)`;
-        } else {
-          // Parité novabox : on n'uploade JAMAIS un gros fichier — la limite
-          // Bot API (50 Mo) est contrôlée AVANT la lecture (sinon : minutes
-          // perdues + pic RAM). <= 45 Mo → envoi direct, sinon lien.
-          const directOk = result.sizeBytes > 0 && result.sizeBytes <= 45 * 1048576;
-          const sent = directOk ? await api.sendDocument(chatId, result.filePath, filename) : false;
-          if (sent) {
-            line.state = "sent";
-            line.text = `✅ ${tag} · ${sizeMB} Mo · envoyé ↑`;
-          } else if (env.publicUrl) {
-            const record = links.register(result.filePath, filename);
-            line.state = "link";
-            line.text = directOk ? `✅ ${tag} · ${sizeMB} Mo · lien 30 min` : `✅ ${tag} · ${sizeMB} Mo · lien (30 min)`;
-            ctx.links.push({ episode: ep, label: `${tag} — ${sizeMB} Mo`, url: `${env.publicUrl}/d/${record.token}` });
-          } else {
-            line.state = "heavy";
-            line.text = `⚠️ ${tag} · ${sizeMB} Mo · lien impossible sans NV_PUBLIC_URL`;
-          }
-        }
-        ctx.remaining -= 1;
-        await batchRender(ctx, true);
+  const result = await runNvBatch(
+    {
+      animeTitle: novabox.animeTitle,
+      seasonName: novabox.selectedSeason.name,
+      seasonTag,
+      lang,
+      resolution: quality,
+      episodeNumbers: sel,
+      episodes: novabox.episodes,
+    },
+    {
+      onProgress: (epNum, pct) => {
+        const filled = Math.round(Math.min(100, pct) / 10);
+        const bar = "█".repeat(filled) + "░".repeat(10 - filled);
+        void api.editMessageText(chatId, messageId, `${header}\n⏳ E${String(epNum).padStart(2, "0")} · ${bar} ${Math.round(pct)} %`);
       },
-    });
+      onEpisode: (outcome) => {
+        void deliverOutcome(chatId, header, messageId, outcome);
+      },
+    },
+  );
+
+  if (!result.diskGuard.ok) {
+    const advice =
+      result.diskGuard.maxFits >= 1
+        ? `💡 Avec l'espace libre actuel, essaie plutôt ${result.diskGuard.maxFits} épisode(s) maximum.`
+        : `💡 Réessaie plus tard, quand de l'espace sera libéré.`;
+    await api.editMessageText(
+      chatId,
+      messageId,
+      `${header}\n⚠️ Espace disque insuffisant pour ce lot.\n${advice}\n🧹 /purge libère les anciens téléchargements.`,
+    );
+    return;
   }
-  session.selected.clear();
-  session.awaitRange = false;
+
+  // Récapitulatif final (honnête — comme le récap novabox).
+  const lines: string[] = [header, ""];
+  lines.push(`✅ Livrés : ${result.links.length}/${sel.length}`);
+  if (result.qualityLies.length > 0) {
+    const lies = result.qualityLies
+      .map((q) => `E${String(q.epNum).padStart(2, "0")} → ${q.real} (${q.sizeMB} Mo)`)
+      .join(" · ");
+    lines.push(`⚖️ Qualité réelle (source trompeuse) : ${lies}`);
+  }
+  if (result.deferred.length > 0) {
+    lines.push(`⏸️ Différés : ${result.deferred.map((d) => `E${String(d.epNum).padStart(2, "0")}`).join(", ")} — ${result.deferred[0].reason}`);
+  }
+  if (result.failed.length > 0) {
+    lines.push(`❌ Échoués : ${result.failed.map((n) => `E${String(n).padStart(2, "0")}`).join(", ")} — la source les refuse pour le moment.`);
+  }
+  lines.push(`🔗 Liens valables 30 min (chaque téléchargement relance le délai).`);
+  await api.editMessageText(chatId, messageId, lines.join("\n"));
+
+  chat.selected.clear();
+  chat.awaitRange = false;
 }
 
-/** Fin de batch : boutons des liens collectés (une fois la file vide). */
-async function flushBatchLinks(chatId: number): Promise<void> {
-  const ctx = batches.get(chatId);
-  if (!ctx) return;
-  const q = queue.list();
-  const minePending = [...q.queued, q.current ?? { label: "" }].length;
-  if (ctx.remaining > 0 || minePending > 0) return; // pas encore fini
-  batches.delete(chatId);
-  if (ctx.links.length === 0) return;
-  const rows: TgButton[][] = ctx.links.map((l) => [{ text: `⬇️ ${l.label}`, url: l.url }]);
-  await api.sendMessage(chatId, `🔗 Liens (30 min) :`, inlineKeyboard(rows));
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// État & purge
-// ─────────────────────────────────────────────────────────────────────────────
-
-function downloadsUsage(): { files: number; bytes: number } {
-  let files = 0;
-  let bytes = 0;
-  try {
-    for (const name of fs.readdirSync(nvDownloadsDir())) {
-      try {
-        const stat = fs.statSync(path.join(nvDownloadsDir(), name));
-        if (stat.isFile()) {
-          files++;
-          bytes += stat.size;
-        }
-      } catch {}
+/** Livraison d'UN épisode : envoyée IMMÉDIATEMENT (le lien arrive dès qu'il est prêt). */
+async function deliverOutcome(
+  chatId: number,
+  header: string,
+  messageId: number,
+  outcome: NvEpisodeOutcome,
+): Promise<void> {
+  if (outcome.kind === "link") {
+    const tag = `E${String(outcome.epNum).padStart(2, "0")}`;
+    const honest = outcome.honestLabel ? `\n⚖️ Qualité réelle : <b>${outcome.honestLabel}</b> (étiquette corrigée)` : "";
+    const prefix = outcome.fromCache ? "⚡ (cache)" : "✅";
+    if (/^https?:\/\//.test(outcome.downloadUrl)) {
+      await api.sendMessage(
+        chatId,
+        `${prefix} <b>${tag}</b> · ${outcome.sizeMB} Mo · lien 30 min${honest}`,
+        inlineKeyboard([
+          [{ text: `⬇️ Télécharger ${tag}`, url: `${outcome.downloadUrl}${outcome.downloadUrl.includes("?") ? "&" : "?"}dl=1` }],
+          [{ text: `▶️ Lire ${tag} en ligne`, url: `${outcome.downloadUrl}${outcome.downloadUrl.includes("?") ? "&" : "?"}inline=true` }],
+        ]),
+      );
+    } else {
+      // Pas d'URL publique : lien relatif inutilisable dans Telegram —
+      // envoi direct si raisonnable, sinon message honnête.
+      const sent = outcome.sizeMB <= 45 ? await trySendFile(chatId, outcome) : false;
+      if (!sent) {
+        await api.sendMessage(
+          chatId,
+          `⚠️ <b>${tag}</b> prêt (${outcome.sizeMB} Mo) mais sans URL publique : règle NV_PUBLIC_URL pour les liens.`,
+        );
+      }
     }
-  } catch {}
-  return { files, bytes };
+    return;
+  }
+  if (outcome.kind === "fail") {
+    const tag = `E${String(outcome.epNum).padStart(2, "0")}`;
+    await api.sendMessage(chatId, `❌ <b>${tag}</b> échoué — ${outcome.error}`);
+    return;
+  }
+  // deferred : déjà compté dans le récap final.
+  void header;
+  void messageId;
 }
 
-const mo = (bytes: number): string => `${(bytes / 1048576).toFixed(1).replace(".", ",")} Mo`;
+async function trySendFile(chatId: number, outcome: { filename: string; downloadUrl: string; sizeMB: number }): Promise<boolean> {
+  // Recherche du fichier via le coffre (le record est en mémoire).
+  const token = outcome.downloadUrl.split("/").pop() || "";
+  const record = getTempDownload(token);
+  if (!record) return false;
+  return api.sendDocument(chatId, record.filePath, outcome.filename);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// État & purge (coffre novabox)
+// ─────────────────────────────────────────────────────────────────────────────
 
 async function showStatus(chatId: number, messageId?: number): Promise<void> {
-  const q = queue.list();
-  const usage = downloadsUsage();
+  const stats = nvDeliveryStats();
+  const jobs = nvRecentJobs();
   const lines: string[] = ["📥 <b>État de nv</b>", ""];
-  if (q.current) {
-    lines.push(`▶️ En cours : <b>${truncate(q.current.label, 40)}</b> · ${q.current.percent}%`);
+  const running = jobs.find((j) => j.status === "downloading" || j.status === "packaging");
+  if (running) {
+    const done = running.episodes.filter((e) => e.status === "completed").length;
+    lines.push(`▶️ En cours : <b>${truncate(running.animeTitle, 30)}</b> · ${done}/${running.totalEpisodes} ép.`);
   } else {
     lines.push("▶️ Rien en cours");
   }
-  lines.push(`⏳ En attente : ${q.queued.length}`);
-  const done = q.recent.filter((r) => r.state === "done").length;
-  const failed = q.recent.filter((r) => r.state === "failed").length;
-  lines.push(`📜 Récents : ${done} ok / ${failed} échec(s)`);
-  lines.push(`🔗 Liens actifs : ${links.size()} · 💾 Téléchargements : ${usage.files} fichier(s), ${mo(usage.bytes)}`);
+  lines.push(`🔗 Liens actifs : ${stats.links} · 💾 Coffre : ${Math.round(stats.totalMB)} Mo`);
+  if (jobs.length > 0) {
+    lines.push("", "📜 Derniers lots :");
+    for (const job of jobs.slice(0, 3)) {
+      const done = job.episodes.filter((e) => e.status === "completed").length;
+      lines.push(`• ${truncate(job.animeTitle, 24)} · ${job.season} · ${done}/${job.totalEpisodes} — ${job.status}`);
+    }
+  }
   const rows: TgButton[][] = [
     [{ text: "🧹 Purger", callback_data: encodeCb({ scope: "purge" }) }],
     [{ text: "🏠 Menu", callback_data: encodeCb({ scope: "menu" }) }],
@@ -593,13 +510,11 @@ async function showStatus(chatId: number, messageId?: number): Promise<void> {
 }
 
 async function showPurgeConfirm(chatId: number, messageId?: number): Promise<void> {
-  const usage = downloadsUsage();
+  const stats = nvDeliveryStats();
   const text =
     `🧹 <b>Purger les téléchargements ?</b>\n\n` +
-    `• ${usage.files} fichier(s) — ${mo(usage.bytes)}\n` +
-    `• ${links.size()} lien(s) actif(s)\n` +
-    `• ${queue.list().queued.length} tâche(s) en attente\n\n` +
-    `⚠️ Un téléchargement EN COURS n'est pas annulable (il peut échouer).`;
+    `• ${stats.links} lien(s) actif(s) · ${Math.round(stats.totalMB)} Mo au coffre\n\n` +
+    `⚠️ Un lot EN COURS n'est pas annulable (ses épisodes peuvent être différés).`;
   const rows: TgButton[][] = [
     [
       { text: "🗑 Oui, purger", callback_data: encodeCb({ scope: "purge!" }) },
@@ -611,28 +526,16 @@ async function showPurgeConfirm(chatId: number, messageId?: number): Promise<voi
 }
 
 async function runPurge(chatId: number, messageId: number): Promise<void> {
-  const dropped = queue.clear();
-  const linkResult = links.purgeAll();
-  let freed = linkResult.freedBytes;
-  // Fichiers restants du dossier downloads (envoyés direct > pas de lien).
-  try {
-    for (const name of fs.readdirSync(nvDownloadsDir())) {
-      const file = path.join(nvDownloadsDir(), name);
-      try {
-        freed += fs.statSync(file).size;
-        fs.unlinkSync(file);
-      } catch {}
-    }
-  } catch {}
+  const result = nvPurge();
   await api.editMessageText(
     chatId,
     messageId,
-    `🧹 <b>Purgé.</b>\n${mo(freed)} libérés · ${linkResult.links} lien(s) retiré(s) · ${dropped} tâche(s) annulée(s).`,
+    `🧹 <b>Purgé.</b>\n${result.freedMB} Mo libérés · ${result.deletedCount} élément(s) retiré(s).`,
   );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Commandes & texte (le « / » doit montrer les commandes — setMyCommands)
+// Commandes & texte
 // ─────────────────────────────────────────────────────────────────────────────
 
 const BOT_COMMANDS: { command: string; description: string }[] = [
@@ -646,8 +549,8 @@ const BOT_COMMANDS: { command: string; description: string }[] = [
 
 async function handleMessage(chatId: number, text: string): Promise<void> {
   const trimmed = text.trim();
-  const session = sessionsOf(chatId);
-  const cmd = trimmed.split(/[\s@]/)[0].toLowerCase(); // "/etat@bot" → "/etat"
+  const chat = sessionsOf(chatId);
+  const cmd = trimmed.split(/[\s@]/)[0].toLowerCase();
 
   if (cmd === "/start" || cmd === "/menu") {
     await showMenu(chatId);
@@ -657,11 +560,11 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
     await api.sendMessage(
       chatId,
       `ℹ️ <b>nv — mode d'emploi</b>\n\n` +
-        `1. Écris le nom d'un anime — la <b>VF est par défaut</b> (bascule 🇯🇵 possible aux écrans saisons).\n` +
-        `2. Tape les numéros d'épisodes dans la grille (sélection multiple), ou <b>Tout</b> / <b>Plage</b> (1-12).\n` +
-        `3. Choisis la qualité — un message unique suit le batch (progression par épisode).\n` +
-        `4. Fichiers &gt; 50 Mo : bouton ⬇️ = vrai téléchargement, valable 30 min.\n\n` +
-        `Commandes : /etat (file) · /purge (nettoyage) · /annuler`,
+        `1. Écris le nom d'un anime — <b>VF par défaut</b> (bascule 🇯🇵 possible aux écrans saisons).\n` +
+        `2. Tape les épisodes dans la grille (sélection multiple), ou <b>📦 Tout</b> / <b>🔢 Plage</b> (1-12).\n` +
+        `3. Choisis la qualité — chaque épisode est livré <b>dès qu'il est prêt</b> (lien 30 min).\n` +
+        `4. L'étiquette qualité est <b>vérifiée sur le fichier</b> et corrigée si la source ment.\n\n` +
+        `Commandes : /etat · /purge · /annuler`,
     );
     return;
   }
@@ -686,19 +589,15 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
     await api.sendMessage(chatId, "Commande inconnue — tape / pour voir la liste, ou écris juste le nom d'un anime.");
     return;
   }
-  // Plage en attente (batch) : « 1-12 », « 1,3,5-8 »…
-  if (session.awaitRange) {
-    const episodes = parseEpisodeRange(trimmed, session.total);
+  if (chat.awaitRange) {
+    const episodes = parseEpisodeRange(trimmed, chat.total);
     if (episodes.length === 0) {
-      await api.sendMessage(
-        chatId,
-        "🔢 Plage incomprise — format : <b>1-12</b> ou <b>1,3,5-8</b> (ou /annuler).",
-      );
+      await api.sendMessage(chatId, "🔢 Plage incomprise — format : <b>1-12</b> ou <b>1,3,5-8</b> (ou /annuler).");
       return;
     }
-    session.selected = new Set(episodes);
-    session.awaitRange = false;
-    await showEpisodeGrid(chatId, 0);
+    chat.selected = new Set(episodes);
+    chat.awaitRange = false;
+    await showEpisodeGrid(chatId, chat, 0);
     return;
   }
   await startSearch(chatId, trimmed.slice(0, 80));
@@ -710,74 +609,76 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
     await api.answerCallbackQuery(callbackId);
     return;
   }
-  const session = sessionsOf(chatId);
+  const chat = sessionsOf(chatId);
   try {
     switch (cb.scope) {
-      case "res":
-        await api.answerCallbackQuery(callbackId);
-        await selectAnime(chatId, cb.index);
+      case "res": {
+        const results = chat.novabox?.searchResults ?? [];
+        const chosen = results[cb.index];
+        if (chosen) {
+          await api.answerCallbackQuery(callbackId);
+          await selectAnime(chatId, chat, { title: chosen.title, url: chosen.url });
+        } else {
+          await api.answerCallbackQuery(callbackId, "Résultat expiré — refais ta recherche");
+        }
         return;
+      }
       case "lang":
         await api.answerCallbackQuery(callbackId, `→ ${cb.lang}`);
-        await selectLang(chatId, cb.lang);
+        await switchLang(chatId, chat, cb.lang);
         return;
       case "sez":
         await api.answerCallbackQuery(callbackId);
-        await selectSeason(chatId, cb.index);
+        await selectSeason(chatId, chat, cb.index);
         return;
       case "pg":
         await api.answerCallbackQuery(callbackId);
-        await showEpisodeGrid(chatId, cb.page, messageId);
+        await showEpisodeGrid(chatId, chat, cb.page, messageId);
         return;
       case "ep": {
         const ep = cb.episode;
-        if (session.selected.has(ep)) {
-          session.selected.delete(ep);
+        if (chat.selected.has(ep)) {
+          chat.selected.delete(ep);
           await api.answerCallbackQuery(callbackId, `E${ep} retiré`);
         } else {
-          session.selected.add(ep);
+          chat.selected.add(ep);
           await api.answerCallbackQuery(callbackId, `E${ep} sélectionné ✓`);
         }
-        await showEpisodeGrid(chatId, Math.floor((ep - 1) / 30), messageId);
+        await showEpisodeGrid(chatId, chat, Math.floor((ep - 1) / 30), messageId);
         return;
       }
-      case "all": {
-        for (let ep = 1; ep <= session.total; ep++) session.selected.add(ep);
-        await api.answerCallbackQuery(callbackId, `${session.total} épisodes sélectionnés`);
-        await showEpisodeGrid(chatId, 0, messageId);
+      case "all":
+        for (let ep = 1; ep <= chat.total; ep++) chat.selected.add(ep);
+        await api.answerCallbackQuery(callbackId, `${chat.total} épisodes sélectionnés`);
+        await showEpisodeGrid(chatId, chat, 0, messageId);
         return;
-      }
       case "clr":
-        session.selected.clear();
+        chat.selected.clear();
         await api.answerCallbackQuery(callbackId, "Sélection vidée");
-        await showEpisodeGrid(chatId, 0, messageId);
+        await showEpisodeGrid(chatId, chat, 0, messageId);
         return;
       case "rng":
-        session.awaitRange = true;
+        chat.awaitRange = true;
         await api.answerCallbackQuery(callbackId, "Envoie la plage");
         await api.sendMessage(chatId, "🔢 Envoie la plage (ex : <b>1-12</b> ou <b>1,3,5-8</b>) :");
         return;
       case "go":
         await api.answerCallbackQuery(callbackId);
-        await showQualityScreen(chatId, messageId);
+        await showQualityScreen(chatId, chat, messageId);
         return;
       case "dl":
-        await api.answerCallbackQuery(callbackId, "Batch lancé");
-        await startBatch(chatId, cb.quality);
-        await flushBatchLinks(chatId);
+        await api.answerCallbackQuery(callbackId, "Lot lancé");
+        await startBatch(chatId, chat, cb.quality);
         return;
       case "back":
         await api.answerCallbackQuery(callbackId);
         if (cb.to === "res") {
-          if (session.results.length > 1) await startSearch(chatId, session.query || "anime");
+          if ((chat.novabox?.searchResults ?? []).length > 1) await startSearch(chatId, chat.novabox?.userSearchQuery || "anime");
           else await showMenu(chatId, messageId);
-        } else if (cb.to === "lang") {
-          session.lang = undefined;
-          await showLangScreen(chatId, messageId);
-        } else if (cb.to === "sez") {
-          await showSeasons(chatId);
-        } else if (cb.to === "grid") {
-          await showEpisodeGrid(chatId, 0, messageId);
+        } else if (cb.to === "lang" || cb.to === "sez") {
+          await showSeasons(chatId, chat);
+        } else {
+          await showEpisodeGrid(chatId, chat, 0, messageId);
         }
         return;
       case "menu":
@@ -826,46 +727,49 @@ async function processUpdate(update: TgUpdate): Promise<void> {
       update.callback_query.data,
       update.callback_query.id,
     );
-    // Après chaque action, si un batch vient de se vider → boutons des liens.
-    await flushBatchLinks(chatId);
   }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// HTTP interne (santé + file + fichiers /d/<token>)
-// ⬇️ = Content-Disposition attachment (VRAI téléchargement — terrain 13/12 :
-// le bouton menait à un player), ▶️ = lecture en ligne (streaming range).
+// HTTP interne : santé, file (dashboard) et COFFRE /api/media/download/<token>
+// (portage du handler Nebula : TTL glissant, page de garde navigateur,
+// ?dl=1 fichier brut, ?inline=true lecture, requêtes Range)
 // ─────────────────────────────────────────────────────────────────────────────
 
-function landingPage(record: { filename: string; sizeBytes: number }): string {
+function landingPage(record: { filename: string; sizeBytes: number; mimeType: string }): string {
   const sizeMB = (record.sizeBytes / 1048576).toFixed(1).replace(".", ",");
   const safe = String(record.filename).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  return `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${safe} — nv</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b0b0c;color:#f4f4f5;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}.card{background:#141416;border:1px solid #26262a;border-radius:14px;padding:36px;max-width:520px;width:100%;text-align:center}h1{color:#a2e3cb;font-size:20px;word-break:break-all;margin:0 0 6px}.meta{color:#a1a1aa;font-size:14px;margin-bottom:26px}a.btn{display:block;padding:14px;border-radius:10px;text-decoration:none;font-weight:600;font-size:16px;background:#a2e3cb;color:#0b0b0c}a.play{display:block;margin-top:12px;padding:12px;border-radius:10px;text-decoration:none;font-weight:600;background:#1e1e22;color:#a2e3cb;border:1px solid #26262a}</style></head><body><div class="card"><div style="font-size:44px">🎬</div><h1>${safe}</h1><p class="meta">${sizeMB} Mo · lien temporaire</p><a class="btn" href="?dl=1">⬇️ Télécharger</a><a class="play" href="?play=1">▶️ Lire en ligne</a></div></body></html>`;
+  const isVideo = String(record.mimeType || "").startsWith("video/");
+  const playBtn = isVideo ? `<a class="play" href="?inline=true">▶️ Lire dans le navigateur</a>` : "";
+  return `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${safe} — nv</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b0b0c;color:#f4f4f5;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}.card{background:#141416;border:1px solid #26262a;border-radius:14px;padding:36px;max-width:520px;width:100%;text-align:center}h1{color:#a2e3cb;font-size:20px;word-break:break-all;margin:0 0 6px}.meta{color:#a1a1aa;font-size:14px;margin-bottom:26px}a.btn{display:block;padding:14px;border-radius:10px;text-decoration:none;font-weight:600;font-size:16px;background:#a2e3cb;color:#0b0b0c}a.play{display:block;margin-top:12px;padding:12px;border-radius:10px;text-decoration:none;font-weight:600;background:#1e1e22;color:#a2e3cb;border:1px solid #26262a}</style></head><body><div class="card"><div style="font-size:44px">🎬</div><h1>${safe}</h1><p class="meta">${sizeMB} Mo · lien temporaire (30 min glissantes)</p><a class="btn" href="?dl=1">⬇️ Télécharger</a>${playBtn}</div></body></html>`;
 }
 
-/** filename robuste pour Content-Disposition (ASCII + UTF-8 extended). */
 function contentDisposition(filename: string): string {
   const ascii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
-function serveFile(token: string, req: http.IncomingMessage, res: http.ServerResponse): void {
-  const record = links.touch(token);
+function serveToken(token: string, req: http.IncomingMessage, res: http.ServerResponse): void {
+  const record = getTempDownload(token); // expire → nettoyage immédiat + null
   if (!record || !fs.existsSync(record.filePath)) {
     res.writeHead(410, { "content-type": "text/html; charset=utf-8" });
     res.end("<h1>⏳ Lien expiré</h1><p>Demande un nouveau téléchargement au bot.</p>");
     return;
   }
+  // 8.83 : chaque téléchargement (GET/HEAD, ranges inclus) relance le TTL.
+  touchTempDownload(token);
+
   const url = new URL(req.url || "/", "http://local");
   const wantsDownload = url.searchParams.get("dl") !== null;
-  const wantsPlay = url.searchParams.get("play") !== null;
+  const wantsInline = url.searchParams.get("inline") !== null;
   const wantsLanding =
-    req.method === "GET" && !wantsDownload && !wantsPlay && !req.headers.range && String(req.headers.accept || "").includes("text/html");
+    req.method === "GET" && !wantsDownload && !wantsInline && !req.headers.range && String(req.headers.accept || "").includes("text/html");
   if (wantsLanding) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(landingPage(record));
     return;
   }
+
   let fileSize = record.sizeBytes;
   try {
     fileSize = fs.statSync(record.filePath).size;
@@ -873,7 +777,6 @@ function serveFile(token: string, req: http.IncomingMessage, res: http.ServerRes
   res.setHeader("Accept-Ranges", "bytes");
   res.setHeader("Content-Type", record.mimeType || "video/mp4");
   res.setHeader("Cache-Control", "private, no-cache, no-store, must-revalidate");
-  // ⬇️ force le téléchargement (attachment) — ▶️ et streaming restent inline.
   if (wantsDownload) res.setHeader("Content-Disposition", contentDisposition(record.filename));
   const range = req.headers.range;
   if (range) {
@@ -903,24 +806,44 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url || "/", "http://local");
   if (url.pathname === "/api/health") {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(
-      JSON.stringify({ status: "ok", app: "nv-bot", pid: process.pid, uptimeSeconds: Math.floor(process.uptime()) }),
-    );
+    res.end(JSON.stringify({ status: "ok", app: "nv-bot", pid: process.pid, uptimeSeconds: Math.floor(process.uptime()) }));
     return;
   }
   if (url.pathname === "/api/downloads") {
+    // Format dashboard : current/queued/recent/links (les jobs réels novabox).
+    const jobs = nvRecentJobs();
+    const running = jobs.find((j) => j.status === "downloading" || j.status === "packaging") ?? null;
+    const current = running
+      ? (() => {
+          const ep = running.episodes.find((e) => e.status === "downloading") ?? running.episodes.find((e) => e.status === "pending");
+          return ep
+            ? { id: `${running.id}:${ep.epNum}`, label: `${running.animeTitle} — E${ep.epNum}`, state: "running", percent: ep.progressPercent }
+            : null;
+        })()
+      : null;
+    const queued = running
+      ? running.episodes.filter((e) => e.status === "pending").map((e) => ({ id: `${running.id}:${e.epNum}`, label: `E${e.epNum}`, state: "queued" as const, percent: 0 }))
+      : [];
+    const recent = jobs.map((j) => ({
+      id: j.id,
+      label: `${j.animeTitle} — ${j.season} (${j.totalEpisodes} ép.)`,
+      state: j.status === "completed" ? "done" : j.status === "failed" ? "failed" : "running",
+      percent: Math.round((j.episodes.filter((e) => e.status === "completed").length / Math.max(1, j.totalEpisodes)) * 100),
+    }));
     res.writeHead(200, { "content-type": "application/json" });
     res.end(
       JSON.stringify({
-        ...queue.list(),
-        links: links.list().map((l) => ({ filename: l.filename, expiresAt: l.expiresAt, downloadCount: l.downloadCount })),
+        current,
+        queued,
+        recent,
+        links: listTempRecords().map((l) => ({ filename: l.filename, expiresAt: l.expiresAt, downloadCount: l.downloadCount })),
       }),
     );
     return;
   }
   const media = /^\/(?:d|api\/media\/download)\/([0-9a-f]{16,64})$/.exec(url.pathname);
   if (media) {
-    serveFile(media[1], req, res);
+    serveToken(media[1], req, res);
     return;
   }
   res.writeHead(404, { "content-type": "application/json" });
@@ -932,13 +855,11 @@ server.listen(env.mediaPort, "127.0.0.1", () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Boucle de polling (owner uniquement)
+// Boucle de polling (owner uniquement) — « ça ne crash jamais » :
+// erreurs non capturées loggées, getMe en boucle (jamais d'exit).
 // ─────────────────────────────────────────────────────────────────────────────
 
 let stopping = false;
-// « ça ne crash jamais » (owner 13/12, parité bot WhatsApp) : toute erreur
-// non capturée est LOGGÉE et le bot continue. Le superviseur reste le filet
-// de sécurité ultime (exit → relance), mais on ne meurt plus d'un accident.
 process.on("uncaughtException", (err) => {
   log(`erreur non capturée (ignorée, le bot continue) : ${err?.message || err}`);
 });
@@ -953,11 +874,6 @@ process.on("SIGTERM", () => {
   setTimeout(() => process.exit(0), 3000).unref();
 });
 
-/**
- * getMe en boucle : une micro-coupure réseau ne doit JAMAIS tuer le bot
- * (terrain 13/12 : exit(1) sur un getMe passager → plantage visible).
- * Comportement du bot WhatsApp : on retente, indéfiniment, en décalant.
- */
 async function connectForever(): Promise<void> {
   let delay = 3000;
   while (!stopping) {
@@ -974,8 +890,7 @@ async function connectForever(): Promise<void> {
 
 async function main(): Promise<void> {
   await connectForever();
-  log(`mode lien : ${env.publicUrl ? env.publicUrl : "envoi direct seul (liens pour les gros fichiers)"}`);
-  // P2 : commandes visibles au « / » + menu ☰ (owner 13/12).
+  log(`mode lien : ${env.publicUrl ? env.publicUrl : "envoi direct seul (< 45 Mo)"}`);
   await api.setMyCommands(BOT_COMMANDS);
   log(`commandes enregistrées (${BOT_COMMANDS.length})`);
   while (!stopping) {

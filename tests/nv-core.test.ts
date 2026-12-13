@@ -122,14 +122,28 @@ describe("nv — env (parser + masquage dashboard)", () => {
 });
 
 describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
-  it("panneauAnime → saisons avec langue structurelle", async () => {
-    const { parseSeasonsFromHtml } = await import("../nv/src/pipeline.js");
-    const html = `panneauAnime("Saison 1", "saison1/vostfr"); panneauAnime("Saison 2", "saison2/vf"); panneauAnime("Nom", "url");`;
-    const seasons = parseSeasonsFromHtml("https://anime-sama.example/anime/tougen-anki/", html);
-    expect(seasons).toHaveLength(2);
-    expect(seasons[0]).toMatchObject({ name: "Saison 1", subPath: "saison1/vostfr", language: "VOSTFR" });
-    expect(seasons[1]).toMatchObject({ name: "Saison 2", subPath: "saison2/vf", language: "VF" });
-    expect(seasons[0].url).toBe("https://anime-sama.example/anime/tougen-anki/saison1/vostfr/");
+  it("langue structurelle des sous-chemins sama (le VRAI parseur novobox)", async () => {
+    const { samaSubPathLanguage } = await import("../nv/src/pipeline.js");
+    expect(samaSubPathLanguage("saison1/vostfr")).toBe("VOSTFR");
+    expect(samaSubPathLanguage("saison2/vf")).toBe("VF");
+    expect(samaSubPathLanguage("saison1")).toBeNull();
+  });
+
+  it("policy de langue novobox : VF demandée → VF sinon VOSTFR + note honnête", async () => {
+    const { applyLanguagePolicy } = await import("../nv/src/pipeline.js");
+    const seasons = [
+      { name: "S1", subPath: "saison1/vostfr", url: "u1", language: "VOSTFR" as const },
+      { name: "S2", subPath: "saison2/vostfr", url: "u2", language: "VOSTFR" as const },
+    ];
+    const vf = applyLanguagePolicy(seasons, "VF", "as");
+    expect(vf.status).toBe("ok");
+    if (vf.status === "ok") {
+      expect(vf.language).toBe("VOSTFR"); // honnête : pas de VF → VOSTFR + header
+      expect(vf.header).toBeTruthy();
+    }
+    const vostfr = applyLanguagePolicy(seasons, "VOSTFR", "as");
+    expect(vostfr.status).toBe("ok");
+    if (vostfr.status === "ok") expect(vostfr.seasons).toHaveLength(2);
   });
 
   it("sous-chemin frère (9.23) : vf↔vostfr, et descendant direct", async () => {
@@ -148,16 +162,12 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     expect(samaSeasonPageLooksReal("")).toBe(false);
   });
 
-  it("miroirs d'un épisode : position dans chaque liste", async () => {
-    const { mirrorsForEpisode } = await import("../nv/src/pipeline.js");
-    const lists: Record<number, string[]> = {
-      1: ["u1-1", "u1-2", "u1-3"],
-      2: ["", "u2-2"],
-    };
-    expect(mirrorsForEpisode(lists, 2)).toEqual(["u1-2", "u2-2"]);
-    expect(mirrorsForEpisode(lists, 1)).toEqual(["u1-1"]);
-    expect(mirrorsForEpisode(lists, 3)).toEqual(["u1-3"]);
-    expect(mirrorsForEpisode(lists, 9)).toEqual([]);
+  it("miroirs d'un épisode : tiroirs langue (splitMirrorsByLanguage novabox)", async () => {
+    const { splitMirrorsByLanguage } = await import("../nv/src/pipeline.js");
+    const lists: Record<number, string[]> = { 1: ["u1-1", "u1-2"], 2: ["", "u2-2"] };
+    // sama (sans étiquettes) : tout en primary — position = épisode.
+    expect(splitMirrorsByLanguage(lists, undefined, 1, "VF")).toEqual({ primary: ["u1-2", "u2-2"], secondary: [] });
+    expect(splitMirrorsByLanguage(lists, undefined, 0, "VF")).toEqual({ primary: ["u1-1"], secondary: [] });
   });
 
   it("P2 — plage d'épisodes : 1-12 / listes / bornes / refus franc", async () => {
@@ -214,30 +224,37 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     });
   });
 
-  it("P2b — parité « ça ne crash jamais » (retour owner 13/12)", async () => {
+  it("P3 — « TOUT novabox » (décision owner 13/12) : imports du vrai système, zéro ré-écriture", async () => {
     const botSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "bot.ts"), "utf-8");
-    // getMe passager : boucle de reconnexion, JAMAIS exit (l'exit tuait le bot
-    // sur une micro-coupure réseau — le crash signalé).
+    const pipelineSrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "pipeline.ts"), "utf-8");
+    const deliverySrc = fs.readFileSync(path.join(repoRootDir, "nv", "src", "delivery.ts"), "utf-8");
+    // Le pipeline nv EST novabox (ré-exports du bot WhatsApp, pas une copie).
+    expect(pipelineSrc).toContain('from "../../src/bot/commands/novabox.js"');
+    // Livraison : les VRAIS modules Nebula (coffre, jobs, gardes, honnêteté).
+    expect(deliverySrc).toContain('from "../../src/bot/tempDownloadManager.js"');
+    expect(deliverySrc).toContain('from "../../src/bot/batchDownloadManager.js"');
+    expect(deliverySrc).toContain('from "../../src/bot/diskClaims.js"');
+    expect(deliverySrc).toContain('from "../../src/bot/services/batchRecap.js"');
+    expect(deliverySrc).toContain('from "../../src/bot/services/mediaReuseStore.js"');
+    expect(deliverySrc).toContain('from "../../src/bot/services/memoryGuard.js"');
+    // Wiring novabox + policy de langue (applyLanguagePolicy), pas de maison.
+    expect(botSrc).toContain("wireSessionSeasons");
+    expect(botSrc).toContain("applyLanguagePolicy");
+    // « ça ne crash jamais » : getMe en boucle, erreurs loggées sans mourir.
     expect(botSrc).toContain("connectForever");
-    expect(botSrc).not.toContain("getMe a échoué");
-    // Erreurs non capturées : loggées, le bot continue.
     expect(botSrc).toContain("uncaughtException");
-    expect(botSrc).toContain("unhandledRejection");
-    // Plus de gros upload Telegram : limite contrôlée AVANT la lecture du
-    // fichier (novobox n'upload jamais — lien direct).
-    expect(botSrc).toContain("45 * 1048576");
-    // Garde RAM avant chaque épisode (audit novobox 8.50 : OOM-killer).
-    expect(botSrc).toContain("os.freemem()");
-    // Langue : jamais de sonde silencieuse au chargement (gel 10×8 s) —
-    // écran langue immédiat, sonde au clic comme le bot WhatsApp.
-    expect(botSrc).not.toContain("sonde des sous-chemins frères…");
-    expect(botSrc).toContain("showLangScreen");
+    // Liens livrés IMMÉDIATEMENT, épisode par épisode (onEpisode).
+    expect(botSrc).toContain("onEpisode");
+    expect(deliverySrc).toContain("registerTempDownload");
   });
 
-  it("nom de fichier : nettoyé et formaté", async () => {
-    const { buildEpisodeFilename } = await import("../nv/src/pipeline.js");
-    const name = buildEpisodeFilename("Tougen Anki", "VF", "480P", "S01", 21);
-    expect(name).toBe("Tougen_Anki_VF_480P_S01_E21.mp4");
-    expect(buildEpisodeFilename('Bad/Name:*?"', "VF", "480P", "S01", 3)).not.toMatch(/[/\\:*?"<>]/);
+  it("nom de fichier : nettoyé et formaté (le VRAI buildEpisodeFilename novabox)", async () => {
+    const { nvEpisodeFilename, buildEpisodeFilename } = await import("../nv/src/pipeline.js");
+    expect(nvEpisodeFilename("Tougen Anki", "VF", "480P", 1, 21)).toBe("Tougen_Anki_VF_480P_S01_E21.mp4");
+    expect(nvEpisodeFilename("Tougen Anki", "VF", "480P", "S01", 21)).toBe("Tougen_Anki_VF_480P_S01_E21.mp4");
+    expect(nvEpisodeFilename('Bad/Name:*?"', "VF", "480P", 1, 3)).not.toMatch(/[/\\:*?"<>]/);
+    // Signature novabox inchangée (5 chaînes).
+    expect(buildEpisodeFilename("A", "VF", "480P", "S01", "E03")).toBe("A_VF_480P_S01_E03.mp4");
+    expect(buildEpisodeFilename("Tougen Anki", "VF", "480P", "S01", "E03")).toBe("Tougen_Anki_VF_480P_S01_E03.mp4");
   });
 });

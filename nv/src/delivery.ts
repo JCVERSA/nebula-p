@@ -1,0 +1,381 @@
+/**
+ * nv — LIVRAISON : portage du CŒUR DU BATCH NOVABOX (bot WhatsApp Nebula),
+ * exactement ses mécanismes, sans l'UI WhatsApp :
+ *
+ *   - jobs suivis (batchDownloadManager) : progression par épisode, échec
+ *     isolé, états terminaux ;
+ *   - garde-fou disque GLOBAL inter-bots (diskClaims 8.78/8.81) : le batch
+ *     réclame son besoin RÉEL estimé dans un dossier partagé ;
+ *   - garde mémoire (memoryGuard 8.50/9.18uuu/vvv) : cgroup-aware, pauses ;
+ *   - quota d'octets du lot (NEBULA_NOVABOX_MAX_BATCH_MB) : un épisode
+ *     téléchargé est JAMAIS détruit, seuls les NOUVEAUX lancements cessent ;
+ *   - honnêteté qualité (batchRecap 9.18xxx) : la seule vérité est le FICHIER
+ *     (taille + hauteur ffprobe) — étiquette corrigée si la source a menti ;
+ *   - cache de réutilisation (mediaReuseStore 9.15) : hard link, zéro octet ;
+ *   - coffre de livraison (tempDownloadManager 8.83/9.18uuu/yyy) : TTL
+ *     glissant, sidecars persistés (les liens survivent à un crash), plafond
+ *     2 Go, repli noCopy quand le coffre est plein.
+ *
+ * Chaque épisode livré remonte IMMÉDIATEMENT via onEpisode (le bot Telegram
+ * envoie le lien tout de suite — terrain 13/12 : les liens n'arrivaient jamais).
+ */
+
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { downloadWithAllMirrorsFallback } from "../../src/bot/services/animeStreamExtractor.js";
+import { probeVideoInfo } from "../../src/bot/services/mediaToolkit.js";
+import { enforceMemoryHeadroom } from "../../src/bot/services/memoryGuard.js";
+import { animeReuseKey, lookupMediaReuse, storeMediaReuse } from "../../src/bot/services/mediaReuseStore.js";
+import { fastLaneMismatch } from "../../src/bot/services/batchRecap.js";
+import {
+  createBatchJob,
+  updateEpisodeProgress,
+  updateJobStatus,
+  getAllBatchJobs,
+} from "../../src/bot/batchDownloadManager.js";
+import { acquireDiskClaim, availableForNewClaims } from "../../src/bot/diskClaims.js";
+import {
+  cleanupExpiredZipFiles,
+  getTempStorageStats,
+  listTempRecords,
+  loadPersistedTempRegistry,
+  normalizePublicBaseUrl,
+  purgeStartupOrphans,
+  purgeTempRecords,
+  registerTempDownload,
+  sweepExpiredDownloads,
+  updateServerBaseUrl,
+  wouldExceedTempQuota,
+} from "../../src/bot/tempDownloadManager.js";
+import { estimateBatchNeedMB, nvEpisodeFilename, splitMirrorsByLanguage } from "./pipeline.js";
+
+export type NvEpisodeOutcome =
+  | {
+      kind: "link";
+      epNum: number;
+      filename: string;
+      downloadUrl: string;
+      sizeMB: number;
+      expiresAt: number;
+      fromCache: boolean;
+      honestLabel?: string;
+    }
+  | { kind: "fail"; epNum: number; error: string }
+  | { kind: "deferred"; epNum: number; reason: string };
+
+export interface NvBatchParams {
+  animeTitle: string;
+  seasonName: string;
+  seasonTag: string;
+  lang: string;
+  resolution: string;
+  episodeNumbers: number[];
+  episodes: Record<number, string[]>;
+  labels?: Record<number, { host: string; language: string }>;
+}
+
+export interface NvBatchDeps {
+  /** Téléchargeur (injectable pour les tests) — défaut : le vrai novabox. */
+  download?: (
+    mirrors: string[],
+    resolution: string,
+    localPath: string,
+    timeoutMs: number,
+    onProgress: (pct: number) => void,
+  ) => Promise<{ success: boolean; hostName: string }>;
+  /** Sonde vidéo (injectable) — défaut : ffprobe réel. */
+  probe?: (filePath: string) => Promise<{ height: number | null }>;
+  onEpisode?: (outcome: NvEpisodeOutcome) => void;
+  onProgress?: (epNum: number, pct: number) => void;
+}
+
+const MAX_BATCH_TOTAL_MB = Math.max(1, Number(process.env.NEBULA_NOVABOX_MAX_BATCH_MB || 2048));
+
+/** Boot du système de livraison (une fois, au démarrage du bot). */
+export function initNvDelivery(publicBaseUrl: string): void {
+  updateServerBaseUrl(normalizePublicBaseUrl(publicBaseUrl));
+  loadPersistedTempRegistry(); // 9.18uuu : les liens livrés survivent aux crash
+  purgeStartupOrphans();
+  sweepExpiredDownloads();
+  const timer = setInterval(() => sweepExpiredDownloads(), 60_000);
+  timer.unref?.();
+}
+
+/** Purge owner : coffre + ZIP périmés (comme .purge du bot WhatsApp). */
+export function nvPurge(): { deletedCount: number; freedMB: number } {
+  const tokens = listTempRecords().map((r) => r.token);
+  const result = purgeTempRecords(tokens);
+  const zip = cleanupExpiredZipFiles();
+  const freedMB = (result.deletedBytes + zip.freedBytes) / 1048576;
+  return { deletedCount: result.deletedCount + zip.cleanedFiles, freedMB: Math.round(freedMB * 10) / 10 };
+}
+
+export function nvDeliveryStats(): { totalMB: number; links: number } {
+  const stats = getTempStorageStats();
+  return { totalMB: stats.totalMB, links: listTempRecords().length };
+}
+
+export function nvRecentJobs() {
+  return getAllBatchJobs().slice(-5).reverse();
+}
+
+/** Rejette le batch si l'espace disque global ne peut pas l'accueillir (8.78). */
+export function nvDiskGuard(
+  jobId: string,
+  episodeNumbers: number[],
+  perEpisodeMB: number,
+): { ok: true } | { ok: false; error: string; maxFits: number } {
+  const needMB = estimateBatchNeedMB(perEpisodeMB, episodeNumbers.length);
+  const claim = acquireDiskClaim(jobId, needMB * 1024 * 1024);
+  if (claim.ok) return { ok: true };
+  const availableBytes = availableForNewClaims();
+  const perEpisodeNeedMB = estimateBatchNeedMB(perEpisodeMB, 1);
+  const maxFits = availableBytes === null ? 0 : Math.floor(availableBytes / (perEpisodeNeedMB * 1024 * 1024));
+  return { ok: false, error: claim.error || "Garde disque : réclamation refusée.", maxFits };
+}
+
+/**
+ * UN épisode — portage exact du worker novabox (chemin identique, mêmes
+ * décisions aux mêmes endroits) : cache → tiers de miroirs → honnêteté
+ * qualité → cache de réutilisation → coffre (+ noCopy si plein).
+ */
+export async function runNvEpisode(
+  params: NvBatchParams,
+  epNum: number,
+  jobId: string,
+  deps: NvBatchDeps = {},
+): Promise<NvEpisodeOutcome> {
+  const download =
+    deps.download ??
+    (async (mirrors, resolution, localPath, timeoutMs, onProgress) =>
+      downloadWithAllMirrorsFallback(mirrors, resolution, localPath, timeoutMs, onProgress));
+  const probe = deps.probe ?? probeVideoInfo;
+  const epIndex = epNum - 1;
+  const { animeTitle, seasonTag, lang, resolution } = params;
+
+  // 9.15 : cache de réutilisation — lien physique, livraison instantanée.
+  const reuseKey = animeReuseKey(animeTitle, seasonTag, epNum, lang, resolution);
+  try {
+    const cached = lookupMediaReuse(reuseKey);
+    if (cached) {
+      let filename = nvEpisodeFilename(animeTitle, lang, resolution, seasonTag, epNum);
+      let honestLabel: string | undefined;
+      try {
+        const probedCache = await probe(cached.filePath);
+        const realCache = fastLaneMismatch(resolution, cached.bytes, probedCache.height);
+        if (realCache) {
+          filename = nvEpisodeFilename(animeTitle, lang, realCache, seasonTag, epNum);
+          honestLabel = realCache;
+        }
+      } catch {}
+      const rec = registerTempDownload(cached.filePath, filename, { noCopy: true, jobId });
+      updateEpisodeProgress(jobId, epNum, {
+        status: "completed",
+        progressPercent: 100,
+        sizeMB: rec.sizeMB,
+        downloadUrl: rec.downloadUrl,
+      });
+      return {
+        kind: "link",
+        epNum,
+        filename,
+        downloadUrl: rec.downloadUrl,
+        sizeMB: rec.sizeMB,
+        expiresAt: rec.expiresAt,
+        fromCache: true,
+        honestLabel,
+      };
+    }
+  } catch {} // quota de records → chemin normal (comme novabox)
+
+  updateEpisodeProgress(jobId, epNum, { status: "downloading", progressPercent: 35 });
+
+  // Téléchargement : tiers langue-puis-autre (splitMirrorsByLanguage), succès
+  // = fichier existant > 1000 octets — exactement novobox.
+  const filename = nvEpisodeFilename(animeTitle, lang, resolution, seasonTag, epNum);
+  const localPath = path.join(os.tmpdir(), `nv_${Date.now()}_${epNum}_${filename}`);
+  const { primary, secondary } = splitMirrorsByLanguage(params.episodes, params.labels, epIndex, lang);
+  let success = false;
+  let lastError = "Stream unavailable";
+  for (const tier of [primary, secondary]) {
+    if (success || tier.length === 0) continue;
+    try {
+      const result = await download(tier, resolution, localPath, 240_000, (pct) =>
+        deps.onProgress?.(epNum, pct),
+      );
+      if (result.success && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+        success = true;
+      } else if (!result.success) {
+        lastError = result.hostName ? `miroirs ${result.hostName} indisponibles` : "Stream unavailable";
+      }
+    } catch (e: any) {
+      lastError = String(e?.message || e);
+    }
+  }
+
+  if (!success) {
+    if (fs.existsSync(localPath)) {
+      try { fs.unlinkSync(localPath); } catch {}
+    }
+    updateEpisodeProgress(jobId, epNum, { status: "failed", progressPercent: 0, error: lastError });
+    return { kind: "fail", epNum, error: lastError };
+  }
+
+  // 9.18xxx : honnêteté qualité — la seule vérité est le fichier (taille +
+  // hauteur ffprobe). Terrain 18/10 : « 480P » livrés à 710-725 Mo (flux
+  // 1080P sous variante mal étiquetée) — on corrige l'étiquette du lien.
+  let finalFilename = filename;
+  let honestLabel: string | undefined;
+  try {
+    const stSize = fs.statSync(localPath).size;
+    if (fastLaneMismatch(resolution, stSize, null)) {
+      const probedFast = await probe(localPath);
+      const real = fastLaneMismatch(resolution, stSize, probedFast.height);
+      if (real) {
+        finalFilename = nvEpisodeFilename(animeTitle, lang, real, seasonTag, epNum);
+        honestLabel = real;
+        console.warn(
+          `[nv] Qualité réelle E${String(epNum).padStart(2, "0")} : ${real} (demandé ${resolution}, ${Math.round(
+            stSize / 1e6,
+          )} Mo) — étiquette corrigée honnêtement.`,
+        );
+      }
+    }
+  } catch {}
+
+  // 9.15 : le fichier entre au cache de réutilisation (lien physique).
+  try { storeMediaReuse(reuseKey, localPath, finalFilename); } catch {}
+
+  // 9.18yyy : coffre plein → lien noCopy depuis le cache (zéro octet de
+  // coffre), sinon livraison classique (moveFile : le staging est consommé).
+  const episodeBytes = fs.statSync(localPath).size;
+  let tempDownload: ReturnType<typeof registerTempDownload> | null = null;
+  if (wouldExceedTempQuota(episodeBytes)) {
+    const cachedNow = lookupMediaReuse(reuseKey);
+    if (cachedNow) {
+      try {
+        tempDownload = registerTempDownload(cachedNow.filePath, finalFilename, { noCopy: true, jobId });
+        console.warn(`[nv] 🗄️ Coffre de livraison plein — ép. ${epNum} servi sans copie depuis le cache.`);
+      } catch {}
+    }
+  }
+  if (!tempDownload) {
+    try {
+      tempDownload = registerTempDownload(localPath, finalFilename, { moveFile: true, jobId });
+    } catch (err: any) {
+      // Différé honnête — jamais « refusé par la source » (9.18yyy).
+      if (fs.existsSync(localPath)) {
+        try { fs.unlinkSync(localPath); } catch {}
+      }
+      return { kind: "deferred", epNum, reason: String(err?.message || err) };
+    }
+  }
+
+  updateEpisodeProgress(jobId, epNum, {
+    status: "completed",
+    progressPercent: 100,
+    sizeMB: tempDownload.sizeMB,
+    downloadUrl: tempDownload.downloadUrl,
+  });
+  return {
+    kind: "link",
+    epNum,
+    filename: finalFilename,
+    downloadUrl: tempDownload.downloadUrl,
+    sizeMB: tempDownload.sizeMB,
+    expiresAt: tempDownload.expiresAt,
+    fromCache: false,
+    honestLabel,
+  };
+}
+
+/**
+ * LE BATCH — portage de la boucle novabox : SÉQUENTIEL par défaut
+ * (concurrency 1, audit 8.12 : 2 épisodes en parallèle OOM-tuaient le bot),
+ * garde mémoire AVANT chaque épisode, quota du lot (jamais détruire un épisode
+ * téléchargé), liens livrés AU FIL DE L'EAU via onEpisode.
+ */
+export async function runNvBatch(params: NvBatchParams, deps: NvBatchDeps = {}): Promise<{
+  jobId: string;
+  diskGuard: { ok: true } | { ok: false; error: string; maxFits: number };
+  links: { epNum: number; downloadUrl: string; sizeMB: number; filename: string; expiresAt: number }[];
+  failed: number[];
+  deferred: { epNum: number; reason: string }[];
+  qualityLies: { epNum: number; real: string; sizeMB: number }[];
+  totalMB: number;
+}> {
+  const batchJob = createBatchJob({
+    animeTitle: params.animeTitle,
+    season: params.seasonName,
+    resolution: params.resolution,
+    language: params.lang,
+    totalEpisodes: params.episodeNumbers.length,
+    episodeNumbers: params.episodeNumbers,
+  });
+  updateJobStatus(batchJob.id, "downloading", `Traitement de ${params.episodeNumbers.length} épisode(s)`);
+
+  // Garde disque 8.78/8.81 : besoin RÉEL estimé (75 Mo/ép par défaut).
+  const diskGuard = nvDiskGuard(batchJob.id, params.episodeNumbers, 75);
+  if (!diskGuard.ok) {
+    updateJobStatus(batchJob.id, "failed", "Disk guard refused this batch", diskGuard.error);
+    return { jobId: batchJob.id, diskGuard, links: [], failed: [], deferred: [], qualityLies: [], totalMB: 0 };
+  }
+
+  const links: { epNum: number; downloadUrl: string; sizeMB: number; filename: string; expiresAt: number }[] = [];
+  const failed: number[] = [];
+  const deferred: { epNum: number; reason: string }[] = [];
+  const qualityLies: { epNum: number; real: string; sizeMB: number }[] = [];
+  let totalMB = 0;
+  let quotaExceeded = false;
+
+  for (const epNum of params.episodeNumbers) {
+    // 8.50/9.18uuu : garde mémoire cgroup-aware AVANT de lancer un pipeline.
+    const level = await enforceMemoryHeadroom(`nv batch E${String(epNum).padStart(2, "0")}`);
+    if (level === "critical") {
+      deferred.push({ epNum, reason: "Pression RAM critique — réessaie dans quelques minutes" });
+      continue;
+    }
+    // 9.18aaaa : le quota borne le lancement de NOUVEAUX épisodes.
+    if (quotaExceeded) {
+      deferred.push({ epNum, reason: `Quota du lot atteint (${MAX_BATCH_TOTAL_MB} Mo)` });
+      continue;
+    }
+
+    const outcome = await runNvEpisode(params, epNum, batchJob.id, deps);
+    if (outcome.kind === "link") {
+      links.push({
+        epNum: outcome.epNum,
+        downloadUrl: outcome.downloadUrl,
+        sizeMB: outcome.sizeMB,
+        filename: outcome.filename,
+        expiresAt: outcome.expiresAt,
+      });
+      totalMB += outcome.sizeMB;
+      if (totalMB > MAX_BATCH_TOTAL_MB) quotaExceeded = true;
+      if (outcome.honestLabel) {
+        qualityLies.push({ epNum: outcome.epNum, real: outcome.honestLabel, sizeMB: Math.round(outcome.sizeMB) });
+      }
+    } else if (outcome.kind === "fail") {
+      failed.push(outcome.epNum);
+    } else {
+      deferred.push({ epNum, reason: outcome.reason });
+    }
+    deps.onEpisode?.(outcome);
+    // 8.51 : un épisode consomme ~2× sa taille en buffers — rendre la main
+    // au kernel entre les épisodes.
+    await enforceMemoryHeadroom(`nv batch E${String(epNum).padStart(2, "0")} done`);
+  }
+
+  updateJobStatus(
+    batchJob.id,
+    links.length > 0 ? "completed" : "failed",
+    deferred.length > 0
+      ? `Lot prêt (partiel — ${deferred.length} différé(s))`
+      : links.length > 0
+        ? "Batch download ready"
+        : "No streams could be resolved",
+  );
+
+  return { jobId: batchJob.id, diskGuard, links, failed, deferred, qualityLies, totalMB };
+}

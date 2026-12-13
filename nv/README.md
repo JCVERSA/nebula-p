@@ -128,8 +128,14 @@ nom de l'anime → résultats (avec infos) → saisons → grille d'épisodes
 - file sérialisée : un seul téléchargement à la fois (RAM partagée avec
   Nebula) ;
 - crash du bot → relance auto (backoff 5 s → 60 s), le dashboard reste debout ;
-- **parité novabox « ça ne crash jamais »** : erreurs non capturées loggées
-  sans tuer le bot, getMe en boucle (jamais d'exit sur une micro-coupure),
-  garde RAM avant chaque épisode (audit 8.50), aucun upload Telegram de gros
-  fichier (limite contrôlée avant lecture, lien direct sinon), téléchargement
-  en tiroirs langue-puis-autre exactement comme le bot WhatsApp.
+- **TOUT le système novabox du bot WhatsApp est réutilisé TEL QUEL**
+  (décision owner 13/12) : `nv/src/pipeline.ts` ne fait que ré-exporter
+  `novabox.ts` et les services Nebula ; la livraison
+  (`nv/src/delivery.ts`) est le cœur du batch novobox — jobs
+  (batchDownloadManager), garde disque inter-bots (diskClaims), garde
+  mémoire cgroup (memoryGuard), honnêteté qualité ffprobe (batchRecap),
+  cache de réutilisation 24 h (mediaReuseStore), coffre de livraison 2 Go
+  avec TTL glissant et sidecars persistés (tempDownloadManager) — les liens
+  survivent même à un crash. Chaque épisode est livré dès qu'il est prêt ;
+  l'étiquette qualité est vérifiée sur le fichier livré (corrigée si la
+  source ment) ; getMe en boucle et erreurs loggées : ça ne crash jamais.
