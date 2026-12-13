@@ -658,9 +658,16 @@ export class BotSupervisor {
           validateStatus: () => true,
           maxContentLength: Infinity,
         });
-        if (upstream.status === 404) {
+        // 9.27e (terrain 13/12 : « les liens du 2e bot disent toujours
+        // "expiré" ») — 404 OU 410 = ce moteur ne connaît pas ce jeton (le
+        // moteur réel répond 410 « Download Link Expired » pour un jeton
+        // inconnu) → sonder le moteur suivant. Avant : le 410 du bot par
+        // défaut (sondé en premier) était traité comme une réponse FINALE et
+        // servi tel quel — le moteur PROPRIÉTAIRE du jeton n'était jamais
+        // interrogé, donc seuls les liens du bot 1 fonctionnaient.
+        if (upstream.status === 404 || upstream.status === 410) {
           (upstream.data as any)?.destroy?.();
-          continue; // Ce moteur ne connaît pas ce jeton.
+          continue; // Ce moteur ne connaît pas (ou plus) ce jeton.
         }
         res.status(upstream.status);
         for (const name of ["content-type", "content-length", "content-disposition", "cache-control"]) {
