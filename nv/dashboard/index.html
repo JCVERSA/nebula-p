@@ -1,302 +1,1187 @@
 <!DOCTYPE html>
 <html lang="fr">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>nv — bot anime Telegram</title>
-  <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0b0c; color: #f4f4f5; margin: 0; padding: 24px; }
-    .wrap { max-width: 880px; margin: 0 auto; }
-    h1 { font-size: 20px; margin: 0 0 4px; display: flex; align-items: center; gap: 10px; }
-    h1 .logo { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(135deg, #22d3ee, #a78bfa); display: inline-flex; align-items: center; justify-content: center; font-weight: 800; color: #0b0b0c; font-size: 16px; }
-    .sub { color: #a1a1aa; font-size: 13px; margin-bottom: 18px; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
-    .tab { padding: 8px 16px; border-radius: 10px; border: 1px solid #26262a; background: #141416; color: #a1a1aa; font-weight: 600; font-size: 13px; cursor: pointer; }
-    .tab.active { border-color: #22d3ee55; background: #22d3ee14; color: #67e8f9; }
-    .card { background: #141416; border: 1px solid #26262a; border-radius: 14px; padding: 18px; margin-bottom: 14px; }
-    .card h2 { font-size: 14px; margin: 0 0 10px; color: #e4e4e7; text-transform: uppercase; letter-spacing: .05em; }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    .chip { border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; border: 1px solid #26262a; background: #1b1b1e; color: #a1a1aa; }
-    .chip.ok { border-color: #34d39944; background: #34d39914; color: #6ee7b7; }
-    .chip.warn { border-color: #fbbf2444; background: #fbbf2414; color: #fcd34d; }
-    .chip.bad { border-color: #f8717144; background: #f8717114; color: #fca5a5; }
-    button { padding: 9px 16px; border-radius: 10px; border: 1px solid #26262a; background: #1b1b1e; color: #e4e4e7; font-weight: 600; font-size: 13px; cursor: pointer; }
-    button:hover { background: #232326; }
-    button:disabled { opacity: .45; cursor: not-allowed; }
-    button.primary { border-color: #22d3ee55; background: #22d3ee1a; color: #67e8f9; }
-    button.danger { border-color: #f8717144; background: #f8717114; color: #fca5a5; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
-    .stat { background: #1b1b1e; border: 1px solid #26262a; border-radius: 10px; padding: 10px 12px; }
-    .stat .v { font-size: 20px; font-weight: 700; }
-    .stat .l { font-size: 11px; color: #71717a; text-transform: uppercase; letter-spacing: .05em; }
-    label { display: block; font-size: 12px; color: #a1a1aa; margin: 10px 0 4px; font-weight: 600; }
-    input { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid #26262a; background: #0e0e10; color: #f4f4f5; font-size: 13px; font-family: ui-monospace, monospace; }
-    input:focus { outline: none; border-color: #22d3ee66; }
-    .hint { font-size: 11px; color: #71717a; margin-top: 4px; }
-    #logs { background: #0e0e10; border: 1px solid #26262a; border-radius: 10px; padding: 12px; font-family: ui-monospace, monospace; font-size: 12px; height: 320px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; color: #cbd5e1; }
-    .dl { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; border-bottom: 1px solid #1f1f23; font-size: 13px; }
-    .dl:last-child { border-bottom: none; }
-    .dl .name { font-family: ui-monospace, monospace; font-size: 12px; color: #e4e4e7; word-break: break-all; }
-    .bar { height: 6px; border-radius: 4px; background: #26262a; overflow: hidden; margin-top: 6px; }
-    .bar > div { height: 100%; background: linear-gradient(90deg, #22d3ee, #a78bfa); transition: width .4s; }
-    #login { max-width: 380px; margin: 12vh auto; }
-    .error { color: #fca5a5; font-size: 13px; margin-top: 10px; }
-    .muted { color: #71717a; font-size: 12px; }
-    a { color: #67e8f9; }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#0B0912">
+<title>NV — Console d'administration</title>
+<style>
+  /* ─────────────────────────────────────────────────────────────────
+     NV Console — panneau d'administration (refonte 9.48)
+     Identité : obsidienne #0B0912 · surfaces #1C1728 · violet #8B5CF6
+     · cyan #69E5EA · vert/orange/rouge = états système réels.
+     Fichier UNIQUE, zéro dépendance, rendu DOM sûr (textContent).
+     ───────────────────────────────────────────────────────────────── */
+  :root {
+    color-scheme: dark;
+    --bg: #0B0912;
+    --surface: #1C1728;
+    --surface-2: #241D33;
+    --surface-3: #2C2340;
+    --border: #2A2338;
+    --border-strong: #3A2F52;
+    --text: #F0EAF2;
+    --text-muted: #9C93B3;
+    --text-faint: #6B6280;
+    --primary: #8B5CF6;
+    --primary-soft: rgba(139, 92, 246, 0.14);
+    --primary-border: rgba(139, 92, 246, 0.38);
+    --accent: #69E5EA;
+    --accent-soft: rgba(105, 229, 234, 0.12);
+    --ok: #34D399;
+    --ok-soft: rgba(52, 211, 153, 0.13);
+    --warn: #F5A25B;
+    --warn-soft: rgba(245, 162, 91, 0.13);
+    --bad: #F87171;
+    --bad-soft: rgba(248, 113, 113, 0.13);
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    --radius: 10px;
+    --radius-lg: 14px;
+    --side-w: 236px;
+    --side-w-min: 72px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection { background: rgba(139, 92, 246, 0.35); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #2E2642; border-radius: 8px; border: 2px solid var(--bg); }
+  ::-webkit-scrollbar-track { background: transparent; }
+  button { font-family: inherit; }
+  a { color: var(--accent); text-decoration: none; }
+
+  /* ── Écran de connexion ─────────────────────────────────────────── */
+  .login-wrap {
+    min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 24px;
+    background:
+      radial-gradient(1100px 500px at 70% -10%, rgba(139, 92, 246, 0.07), transparent 60%),
+      radial-gradient(900px 420px at 10% 110%, rgba(105, 229, 234, 0.05), transparent 60%),
+      var(--bg);
+  }
+  .login-card {
+    width: 100%; max-width: 400px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 32px 28px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  }
+  .login-card .brand-row { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+  .login-card h1 { font-size: 17px; margin: 0; letter-spacing: .01em; }
+  .login-card .sub { color: var(--text-muted); font-size: 12.5px; margin: 2px 0 0; }
+  .login-note { color: var(--text-faint); font-size: 12px; margin: 14px 0 0; }
+  .login-err { color: var(--bad); font-size: 13px; margin-top: 12px; min-height: 18px; }
+
+  .mark {
+    width: 38px; height: 38px; flex: none;
+    border-radius: 11px;
+    background: linear-gradient(135deg, #8B5CF6 0%, #69E5EA 130%);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #14101F; font-weight: 800; font-size: 15px; letter-spacing: .02em;
+    user-select: none;
+  }
+  .mark.small { width: 30px; height: 30px; border-radius: 9px; font-size: 12px; }
+
+  /* ── Structure applicative ──────────────────────────────────────── */
+  .app { display: flex; min-height: 100vh; }
+  .sidebar {
+    width: var(--side-w);
+    flex: none;
+    background: #120E1B;
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    position: sticky; top: 0;
+    height: 100vh;
+    transition: width .18s ease;
+    z-index: 40;
+    overflow: hidden;
+  }
+  .app.collapsed .sidebar { width: var(--side-w-min); }
+  .side-brand {
+    display: flex; align-items: center; gap: 11px;
+    padding: 18px 16px 14px;
+    border-bottom: 1px solid var(--border);
+    min-height: 68px;
+  }
+  .side-brand .name { white-space: nowrap; overflow: hidden; }
+  .side-brand .name b { font-size: 15px; letter-spacing: .02em; }
+  .side-brand .name span { display: block; color: var(--text-faint); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+  .app.collapsed .side-brand { padding: 18px 0 14px; justify-content: center; }
+  .app.collapsed .side-brand .name { display: none; }
+
+  .side-toggle {
+    margin: 10px 12px 2px;
+    align-self: flex-start;
+    width: 30px; height: 30px;
+    display: flex; align-items: center; justify-content: center;
+    background: transparent; border: 1px solid transparent; border-radius: 8px;
+    color: var(--text-faint); cursor: pointer;
+  }
+  .side-toggle:hover { color: var(--text); background: var(--surface-2); }
+  .app.collapsed .side-toggle { align-self: center; margin: 10px 0 2px; }
+  .app.collapsed .side-toggle svg { transform: rotate(180deg); }
+
+  .side-nav { flex: 1; overflow-y: auto; padding: 8px 10px 12px; }
+  .nav-group { margin-top: 14px; }
+  .nav-group:first-child { margin-top: 4px; }
+  .nav-group-label {
+    font-size: 10.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--text-faint);
+    padding: 0 10px; margin-bottom: 4px;
+    white-space: nowrap; overflow: hidden;
+  }
+  .app.collapsed .nav-group-label { opacity: 0; height: 14px; padding: 0; }
+  .nav-item {
+    display: flex; align-items: center; gap: 11px;
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    color: var(--text-muted);
+    cursor: pointer;
+    position: relative;
+    white-space: nowrap;
+    border: 1px solid transparent;
+    margin-bottom: 2px;
+  }
+  .nav-item:hover { color: var(--text); background: var(--surface-2); }
+  .nav-item.active {
+    color: var(--text);
+    background: var(--primary-soft);
+    border-color: var(--primary-border);
+  }
+  .nav-item.active::before {
+    content: ""; position: absolute; left: -10px; top: 8px; bottom: 8px;
+    width: 3px; border-radius: 3px; background: var(--primary);
+  }
+  .nav-item svg { flex: none; opacity: .85; }
+  .nav-item .lbl { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .nav-item .count {
+    margin-left: auto;
+    background: var(--surface-3); color: var(--text-muted);
+    font-family: var(--mono); font-size: 11px;
+    border-radius: 999px; padding: 1px 8px;
+  }
+  .app.collapsed .nav-item { justify-content: center; padding: 10px 0; }
+  .app.collapsed .nav-item .lbl, .app.collapsed .nav-item .count { display: none; }
+  .app.collapsed .nav-item.active::before { left: -4px; }
+
+  /* Infobulles en mode compact */
+  .app.collapsed .nav-item::after {
+    content: attr(data-tip);
+    position: absolute; left: calc(100% + 12px); top: 50%;
+    transform: translateY(-50%) scale(.96);
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    font-size: 12px; font-weight: 600;
+    padding: 5px 10px; border-radius: 8px;
+    white-space: nowrap;
+    opacity: 0; pointer-events: none;
+    transition: opacity .12s ease, transform .12s ease;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  }
+  .app.collapsed .nav-item:hover::after { opacity: 1; transform: translateY(-50%) scale(1); }
+
+  .side-foot {
+    border-top: 1px solid var(--border);
+    padding: 12px 14px;
+    display: flex; align-items: center; gap: 9px;
+    color: var(--text-faint); font-size: 11.5px;
+    white-space: nowrap; overflow: hidden;
+  }
+  .side-foot .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex: none; }
+  .side-foot .dot.ok { background: var(--ok); }
+  .side-foot .dot.bad { background: var(--bad); }
+  .side-foot .dot.warn { background: var(--warn); }
+  .app.collapsed .side-foot { justify-content: center; padding: 12px 0; }
+  .app.collapsed .side-foot .txt { display: none; }
+
+  /* ── Zone principale / en-tête ──────────────────────────────────── */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 22px;
+    background: rgba(11, 9, 18, 0.86);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+    min-height: 62px;
+  }
+  .topbar .burger { display: none; }
+  .title-block { min-width: 0; flex: 1; }
+  .crumb { color: var(--text-faint); font-size: 11.5px; letter-spacing: .05em; text-transform: uppercase; }
+  .crumb b { color: var(--primary); font-weight: 700; }
+  #viewTitle { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: .01em; }
+  .top-actions { display: flex; align-items: center; gap: 10px; flex: none; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    border-radius: 999px; padding: 4px 12px;
+    font-size: 12px; font-weight: 700;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .pill.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: var(--ok-soft); }
+  .pill.warn { color: var(--warn); border-color: rgba(245, 162, 91, 0.35); background: var(--warn-soft); }
+  .pill.bad { color: var(--bad); border-color: rgba(248, 113, 113, 0.35); background: var(--bad-soft); }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13px; font-weight: 600;
+    cursor: pointer;
+    transition: background .12s ease, border-color .12s ease;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--surface-3); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .btn.primary { border-color: var(--primary-border); background: var(--primary-soft); color: #C4B0F9; }
+  .btn.primary:hover { background: rgba(139, 92, 246, 0.22); }
+  .btn.danger { border-color: rgba(248, 113, 113, 0.35); background: var(--bad-soft); color: var(--bad); }
+  .btn.danger:hover { background: rgba(248, 113, 113, 0.2); }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
+  .btn.ghost:hover { color: var(--text); background: var(--surface-2); }
+  .btn.icon { padding: 8px; }
+  .btn.sm { padding: 5px 10px; font-size: 12px; }
+
+  /* ── Contenu ────────────────────────────────────────────────────── */
+  .content { padding: 22px; max-width: 1160px; width: 100%; margin: 0 auto; }
+  .view { display: none; }
+  .view.on { display: block; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+  .card-head h2 {
+    margin: 0; font-size: 13px; font-weight: 700;
+    letter-spacing: .06em; text-transform: uppercase; color: var(--text);
+  }
+  .card-head .spacer { flex: 1; }
+  .card-note { color: var(--text-faint); font-size: 12px; margin: 4px 0 0; }
+  .card-note.margin { margin: 10px 0 0; }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  .stat {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    min-width: 0;
+  }
+  .stat .l {
+    font-size: 10.5px; font-weight: 700; letter-spacing: .09em;
+    text-transform: uppercase; color: var(--text-faint);
+    margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .stat .v { font-size: 20px; font-weight: 700; font-family: var(--mono); }
+  .stat .v small { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+  .stat .s { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; }
+  .stat .v.ok { color: var(--ok); }
+  .stat .v.bad { color: var(--bad); }
+  .stat .v.warn { color: var(--warn); }
+  .stat .v.accent { color: var(--accent); }
+
+  .meter { height: 5px; border-radius: 4px; background: #2A2338; overflow: hidden; margin-top: 9px; }
+  .meter > div { height: 100%; border-radius: 4px; background: var(--primary); transition: width .4s ease; }
+  .meter.ok > div { background: var(--ok); }
+  .meter.warn > div { background: var(--warn); }
+  .meter.bad > div { background: var(--bad); }
+
+  .list { display: flex; flex-direction: column; }
+  .list-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 4px;
+    border-bottom: 1px solid #221B31;
+  }
+  .list-row:last-child { border-bottom: none; }
+  .list-row .grow { flex: 1; min-width: 0; }
+  .name-mono {
+    font-family: var(--mono); font-size: 12.5px; color: var(--text);
+    word-break: break-all; line-height: 1.45;
+  }
+  .muted { color: var(--text-muted); }
+  .faint { color: var(--text-faint); }
+  .empty { color: var(--text-faint); font-size: 13px; padding: 10px 2px; }
+
+  .tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    border-radius: 999px; padding: 3px 10px;
+    font-size: 11.5px; font-weight: 700;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-muted);
+    white-space: nowrap; flex: none;
+  }
+  .tag.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: var(--ok-soft); }
+  .tag.warn { color: var(--warn); border-color: rgba(245, 162, 91, 0.35); background: var(--warn-soft); }
+  .tag.bad { color: var(--bad); border-color: rgba(248, 113, 113, 0.35); background: var(--bad-soft); }
+  .tag.accent { color: var(--accent); border-color: rgba(105, 229, 234, 0.3); background: var(--accent-soft); }
+
+  .bar { height: 6px; border-radius: 5px; background: #2A2338; overflow: hidden; margin-top: 7px; }
+  .bar > div { height: 100%; border-radius: 5px; background: linear-gradient(90deg, #8B5CF6, #69E5EA); transition: width .4s ease; }
+
+  .action-row { display: flex; flex-wrap: wrap; gap: 10px; }
+
+  .config-flags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+
+  /* ── Formulaire d'environnement ─────────────────────────────────── */
+  .env-group { margin-bottom: 22px; }
+  .env-group > h3 {
+    font-size: 11.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase;
+    color: var(--primary); margin: 0 0 10px;
+    padding-bottom: 8px; border-bottom: 1px solid var(--border);
+  }
+  .env-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  .field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text); margin-bottom: 5px; }
+  .field .desc { font-size: 11.5px; color: var(--text-faint); margin: 6px 0 0; line-height: 1.45; }
+  .field input, .field select {
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border-strong);
+    background: #120E1B;
+    color: var(--text);
+    font-size: 13px;
+    font-family: var(--mono);
+  }
+  .field input:focus, .field select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.18); }
+  .field select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%), linear-gradient(135deg, var(--text-muted) 50%, transparent 50%); background-position: calc(100% - 18px) 55%, calc(100% - 13px) 55%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 34px; }
+  .env-msg { margin-top: 12px; font-size: 13px; min-height: 18px; }
+  .env-msg.ok { color: var(--ok); }
+  .env-msg.bad { color: var(--bad); }
+  .kbd { font-family: var(--mono); font-size: 11.5px; color: var(--accent); background: var(--accent-soft); border: 1px solid rgba(105, 229, 234, 0.25); border-radius: 5px; padding: 1px 6px; }
+
+  /* ── Journaux ───────────────────────────────────────────────────── */
+  .logs-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .logs-tools select {
+    padding: 6px 10px; border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: #120E1B; color: var(--text);
+    font-family: var(--mono); font-size: 12px;
+  }
+  .logs-tools .follow {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 12.5px; color: var(--text-muted); cursor: pointer; user-select: none;
+  }
+  .logs-tools .follow input { accent-color: var(--primary); }
+  .logbox {
+    background: #0D0A16;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.65;
+    height: 460px;
+    overflow-y: auto;
+    color: #C9C2DA;
+  }
+  .log-line { white-space: pre-wrap; word-break: break-all; }
+  .log-line.err { color: var(--bad); }
+  .log-line.warn { color: var(--warn); }
+  .log-line.ok { color: var(--ok); }
+
+  /* ── Toast ──────────────────────────────────────────────────────── */
+  .toast {
+    position: fixed; right: 18px; bottom: 18px; z-index: 90;
+    max-width: 380px;
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--primary);
+    border-radius: var(--radius);
+    padding: 12px 16px;
+    font-size: 13px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+    opacity: 0; transform: translateY(8px);
+    transition: opacity .18s ease, transform .18s ease;
+    pointer-events: none;
+  }
+  .toast.on { opacity: 1; transform: none; }
+  .toast.ok { border-left-color: var(--ok); }
+  .toast.bad { border-left-color: var(--bad); }
+
+  /* ── Mobile / responsive ────────────────────────────────────────── */
+  .backdrop { display: none; position: fixed; inset: 0; background: rgba(5, 4, 9, 0.6); z-index: 35; }
+  @media (max-width: 1024px) {
+    .app:not(.drawer-open) { --side-w: var(--side-w-min); }
+    .app:not(.drawer-open) .side-toggle { display: none; }
+  }
+  @media (max-width: 768px) {
+    .app .sidebar {
+      position: fixed; left: 0; top: 0; bottom: 0;
+      transform: translateX(-100%);
+      transition: transform .2s ease;
+      width: var(--side-w) !important;
+      box-shadow: 0 0 60px rgba(0, 0, 0, 0.55);
+    }
+    .app:not(.drawer-open) .sidebar { width: var(--side-w) !important; }
+    .app.drawer-open .sidebar { transform: none; }
+    .app.drawer-open .side-brand .name,
+    .app.drawer-open .nav-item .lbl,
+    .app.drawer-open .nav-group-label,
+    .app.drawer-open .nav-item .count,
+    .app.drawer-open .side-foot .txt { display: block; }
+    .app.drawer-open .nav-item { justify-content: flex-start; padding: 8px 10px; }
+    .app.drawer-open .side-brand { padding: 18px 16px 14px; justify-content: flex-start; }
+    .app.drawer-open .side-toggle { display: none; }
+    .app.drawer-open .nav-item::after { display: none; }
+    .app.drawer-open .backdrop { display: block; }
+    .topbar { padding: 12px 14px; gap: 10px; }
+    .topbar .burger { display: inline-flex; }
+    .content { padding: 14px; }
+    .logbox { height: 380px; }
+    .stat .v { font-size: 17px; }
+    #viewTitle { font-size: 16px; }
+    .topbar .pill .lbl-full { display: none; }
+  }
+</style>
 </head>
 <body>
-  <div class="wrap">
-    <h1><span class="logo">nv</span> nv — bot anime Telegram <span id="botChip" class="chip">…</span></h1>
-    <p class="sub">Projet séparé · bot privé · pipeline NOVABOX (Nebula)</p>
 
-    <div id="login" class="card" style="display:none">
-      <h2>Jeton du dashboard</h2>
-      <input id="token" type="password" placeholder="NV_TOKEN (nv/.env)" autocomplete="off">
-      <div class="row" style="margin-top:12px"><button class="primary" id="loginBtn">Se connecter</button></div>
-      <div class="error" id="loginErr"></div>
-    </div>
-
-    <div id="main" style="display:none">
-      <div class="tabs">
-        <div class="tab active" data-tab="dl">⬇️ Téléchargements</div>
-        <div class="tab" data-tab="sys">⚙️ Système</div>
-      </div>
-
-      <div id="tab-dl">
-        <div class="card">
-          <h2>File d'attente (1 à la fois)</h2>
-          <div id="queue"><p class="muted">Chargement…</p></div>
-        </div>
-        <div class="card">
-          <h2>Liens actifs (TTL 30 min glissant)</h2>
-          <div id="links"><p class="muted">—</p></div>
-        </div>
-      </div>
-
-      <div id="tab-sys" style="display:none">
-        <div class="card">
-          <h2>Contrôle du bot</h2>
-          <div class="row">
-            <button id="btnStart" class="primary">▶ Démarrer</button>
-            <button id="btnStop" class="danger">■ Arrêter</button>
-            <button id="btnRestart">⟳ Redémarrer</button>
-            <button id="btnUpdate" class="primary">⤓ Update (git + build)</button>
-          </div>
-          <p class="hint">Update : git fetch/reset + build esbuild (~30 s, bot arrêté pendant l'opération, zéro installation).</p>
-        </div>
-
-        <div class="card">
-          <h2>Environnement (nv/.env)</h2>
-          <form id="envForm"></form>
-          <div class="row" style="margin-top:12px">
-            <button type="submit" form="envForm" class="primary">💾 Enregistrer (+ redémarrage auto)</button>
-          </div>
-          <p class="error" id="envMsg"></p>
-        </div>
-
-        <div class="card">
-          <h2>Métriques</h2>
-          <div class="grid" id="metrics"><p class="muted">Chargement…</p></div>
-        </div>
-
-        <div class="card">
-          <h2>Logs en direct</h2>
-          <div id="logs">—</div>
-        </div>
+<!-- ═══ Connexion ═══════════════════════════════════════════════════ -->
+<div id="loginView" class="login-wrap" hidden>
+  <div class="login-card">
+    <div class="brand-row">
+      <div class="mark" aria-hidden="true">nv</div>
+      <div>
+        <h1>NV Control</h1>
+        <p class="sub">Console d'administration</p>
       </div>
     </div>
+    <form id="loginForm">
+      <div class="field">
+        <label for="tokenInput">Jeton du tableau de bord</label>
+        <input id="tokenInput" type="password" placeholder="NV_TOKEN (nv/.env)" autocomplete="off" autofocus>
+        <p class="desc">Session HttpOnly · la valeur ne quitte jamais cet envoi.</p>
+      </div>
+      <div class="action-row" style="margin-top:14px">
+        <button type="submit" class="btn primary" id="loginBtn" style="width:100%; justify-content:center">Se connecter</button>
+      </div>
+    </form>
+    <div id="loginErr" class="login-err"></div>
   </div>
+</div>
+
+<!-- ═══ Application ═════════════════════════════════════════════════ -->
+<div id="app" class="app" hidden>
+  <div class="backdrop" id="backdrop"></div>
+
+  <aside class="sidebar" aria-label="Navigation principale">
+    <div class="side-brand">
+      <div class="mark small" aria-hidden="true">nv</div>
+      <div class="name"><b>NV Control</b><span>Superviseur</span></div>
+    </div>
+    <button class="side-toggle" id="sideToggle" title="Replier la barre" aria-label="Replier ou déplier la navigation">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <nav class="side-nav" id="sideNav">
+      <div class="nav-group">
+        <div class="nav-group-label">Pilotage</div>
+        <a class="nav-item active" data-view="overview" data-tip="Vue d'ensemble" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span class="lbl">Vue d'ensemble</span>
+        </a>
+        <a class="nav-item" data-view="downloads" data-tip="Téléchargements" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+          <span class="lbl">Téléchargements</span>
+          <span class="count" id="navDlCount" hidden>0</span>
+        </a>
+        <a class="nav-item" data-view="links" data-tip="Liens temporaires" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <span class="lbl">Liens temporaires</span>
+          <span class="count" id="navLinkCount" hidden>0</span>
+        </a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-label">Exploitation</div>
+        <a class="nav-item" data-view="env" data-tip="Environnement" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <span class="lbl">Environnement</span>
+        </a>
+        <a class="nav-item" data-view="metrics" data-tip="Métriques système" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span class="lbl">Métriques système</span>
+        </a>
+        <a class="nav-item" data-view="logs" data-tip="Journaux" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>
+          <span class="lbl">Journaux</span>
+        </a>
+      </div>
+    </nav>
+    <div class="side-foot">
+      <span class="dot" id="footDot"></span>
+      <span class="txt" id="footTxt">nv · superviseur</span>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="btn ghost icon burger" id="burger" aria-label="Ouvrir la navigation">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <div class="title-block">
+        <div class="crumb"><b>nv</b> / <span id="crumbTxt">Vue d'ensemble</span></div>
+        <h1 id="viewTitle">Vue d'ensemble</h1>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost icon" id="refreshBtn" title="Rafraîchir" aria-label="Rafraîchir les données">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+        <span class="pill" id="botPill"><span class="dot"></span><span class="lbl-full" id="botPillTxt">…</span></span>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- Vue d'ensemble -->
+      <section class="view on" id="view-overview" aria-label="Vue d'ensemble">
+        <div class="stats" id="ovStats" style="margin-bottom:16px">
+          <div class="stat"><div class="l">État du bot</div><div class="v" id="ovState">—</div><div class="s" id="ovStateSub">superviseur en ligne</div></div>
+          <div class="stat"><div class="l">Uptime du bot</div><div class="v" id="ovUptime">—</div><div class="s" id="ovPid">PID —</div></div>
+          <div class="stat"><div class="l">Redémarrages</div><div class="v" id="ovRestarts">—</div><div class="s">depuis le boot superviseur</div></div>
+          <div class="stat"><div class="l">Téléchargement</div><div class="v" id="ovDl">—</div><div class="s" id="ovDlSub">file vide</div></div>
+          <div class="stat"><div class="l">Liens actifs</div><div class="v" id="ovLinks">—</div><div class="s">TTL 30 min glissant</div></div>
+          <div class="stat"><div class="l">RAM hôte libre</div><div class="v" id="ovHostMem">—</div><div class="s" id="ovHostMemSub">—</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Contrôle du bot</h2><span class="pill" id="ovBotPill"><span class="dot"></span><span id="ovBotPillTxt">…</span></span></div>
+          <div class="action-row">
+            <button class="btn primary" id="btnStart">▶ Démarrer</button>
+            <button class="btn" id="btnRestart">⟳ Redémarrer</button>
+            <button class="btn danger" id="btnStop">■ Arrêter</button>
+            <button class="btn" id="btnUpdate">⤓ Update (git + build)</button>
+          </div>
+          <p class="card-note margin">Update : git fetch/reset + build esbuild (~30 s, bot arrêté pendant l'opération, zéro installation).</p>
+          <div class="config-flags" id="ovConfig"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Jobs récents</h2><span class="faint" style="font-size:12px">6 derniers</span></div>
+          <div class="list" id="ovRecent"><div class="empty">Chargement…</div></div>
+        </div>
+      </section>
+
+      <!-- Téléchargements -->
+      <section class="view" id="view-downloads" aria-label="Téléchargements">
+        <div class="card">
+          <div class="card-head"><h2>Téléchargement en cours</h2><span class="pill" id="dlCurrentPill"><span class="dot"></span><span id="dlCurrentTxt">inactif</span></span></div>
+          <div id="dlCurrent"><div class="empty">Aucun téléchargement actif — demande un animé sur Telegram.</div></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>File d'attente</h2><span class="faint" style="font-size:12px">1 à la fois</span></div>
+          <div id="dlQueue"><div class="empty">—</div></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Jobs récents</h2></div>
+          <div class="list" id="dlRecent"><div class="empty">Chargement…</div></div>
+        </div>
+      </section>
+
+      <!-- Liens temporaires -->
+      <section class="view" id="view-links" aria-label="Liens temporaires">
+        <div class="card">
+          <div class="card-head">
+            <h2>Liens actifs</h2>
+            <span class="spacer"></span>
+            <span class="tag accent" id="linksCount">0</span>
+          </div>
+          <p class="card-note">TTL 30 min glissant (chaque téléchargement repousse l'échéance). Les liens expirés sont purgés côté serveur.</p>
+          <div class="list" id="linksList" style="margin-top:10px"><div class="empty">—</div></div>
+        </div>
+      </section>
+
+      <!-- Environnement -->
+      <section class="view" id="view-env" aria-label="Environnement">
+        <div class="card">
+          <div class="card-head">
+            <h2>Configuration (nv/.env)</h2>
+            <span class="spacer"></span>
+            <span class="faint" style="font-size:12px">écriture 0600 · liste blanche stricte</span>
+          </div>
+          <form id="envForm" autocomplete="off"></form>
+          <div class="action-row" style="margin-top:14px">
+            <button type="submit" form="envForm" class="btn primary" id="envSave">💾 Enregistrer</button>
+          </div>
+          <p class="card-note margin">L'enregistrement redémarre automatiquement le bot. Un secret laissé vide (ou <span class="kbd">••••••••</span>) reste inchangé.</p>
+          <div class="env-msg" id="envMsg"></div>
+        </div>
+      </section>
+
+      <!-- Métriques -->
+      <section class="view" id="view-metrics" aria-label="Métriques système">
+        <div class="stats" id="metricsTiles">
+          <div class="stat"><div class="l">RAM superviseur</div><div class="v" id="mRss">—</div><div class="meter"><div id="mRssBar" style="width:0%"></div></div></div>
+          <div class="stat"><div class="l">Heap utilisé</div><div class="v" id="mHeap">—</div><div class="meter"><div id="mHeapBar" style="width:0%"></div></div></div>
+          <div class="stat"><div class="l">RAM hôte</div><div class="v" id="mHost">—</div><div class="meter"><div id="mHostBar" style="width:0%"></div></div><div class="s" id="mHostSub">—</div></div>
+          <div class="stat"><div class="l">Charge (1 min)</div><div class="v" id="mLoad">—</div><div class="s">loadavg hôte</div></div>
+          <div class="stat"><div class="l">PID superviseur</div><div class="v" id="mPid">—</div><div class="s">processus dashboard</div></div>
+          <div class="stat"><div class="l">Redémarrages bot</div><div class="v" id="mRestarts">—</div><div class="s">crash + actions manuelles</div></div>
+        </div>
+      </section>
+
+      <!-- Journaux -->
+      <section class="view" id="view-logs" aria-label="Journaux">
+        <div class="card">
+          <div class="card-head">
+            <h2>Journaux en direct</h2>
+            <span class="spacer"></span>
+            <span class="faint" style="font-size:12px" id="logsStamp">—</span>
+          </div>
+          <div class="logs-tools">
+            <label class="follow"><input type="checkbox" id="logsFollow" checked> Suivre (défilement auto)</label>
+            <select id="logsTail" aria-label="Nombre de lignes">
+              <option value="60">60 lignes</option>
+              <option value="120" selected>120 lignes</option>
+              <option value="200">200 lignes</option>
+              <option value="300">300 lignes</option>
+            </select>
+            <button class="btn sm" id="logsRefresh">Rafraîchir</button>
+          </div>
+          <div class="logbox" id="logBox" tabindex="0"><div class="log-line faint">—</div></div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
-  const $ = (s) => document.querySelector(s);
-  const api = async (path, opts = {}) => {
-    const res = await fetch(path, { credentials: "same-origin", ...opts });
-    if (res.status === 401) { showLogin(); throw new Error("401"); }
-    return res;
+"use strict";
+(function () {
+  /* ═══ Utilitaires DOM — rendu SÛR : jamais d'innerHTML pour des valeurs
+     venant de l'API (noms de fichiers, libellés, lignes de journal).
+     Tout passe par createElement + textContent. ═════════════════════ */
+  var $ = function (sel) { return document.querySelector(sel); };
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function setTxt(sel, v) { var n = $(sel); if (n) n.textContent = v; }
+  function pct(v) { var n = Number(v); return (isFinite(n) && n > 0) ? Math.min(100, Math.round(n)) : 0; }
+
+  /* ═══ API — 401 → retour au login ; erreurs réseau non fatales ═════ */
+  var authed = false;
+  function api(path, opts) {
+    return fetch(path, Object.assign({ credentials: "same-origin" }, opts || {})).then(function (res) {
+      if (res.status === 401) { showLogin(); throw new Error("401"); }
+      return res;
+    });
+  }
+
+  /* ═══ Toast ═══════════════════════════════════════════════════════ */
+  var toastTimer = null;
+  function toast(msg, kind) {
+    var t = $("#toast");
+    t.textContent = msg;
+    t.className = "toast on " + (kind || "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.className = "toast " + (kind || ""); }, 4200);
+  }
+
+  /* ═══ Vues / navigation ═══════════════════════════════════════════ */
+  var VIEWS = {
+    overview: "Vue d'ensemble",
+    downloads: "Téléchargements",
+    links: "Liens temporaires",
+    env: "Environnement",
+    metrics: "Métriques système",
+    logs: "Journaux"
   };
+  var currentView = "overview";
+  function showView(name) {
+    if (!VIEWS[name]) return;
+    currentView = name;
+    document.querySelectorAll(".view").forEach(function (v) { v.classList.remove("on"); });
+    var section = $("#view-" + name);
+    if (section) section.classList.add("on");
+    document.querySelectorAll(".nav-item").forEach(function (a) {
+      var on = a.getAttribute("data-view") === name;
+      a.classList.toggle("active", on);
+      if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    });
+    $("#viewTitle").textContent = VIEWS[name];
+    $("#crumbTxt").textContent = VIEWS[name];
+    closeDrawer();
+    if (name === "env" && !envLoaded) loadEnv();
+    if (name === "logs") refreshLogs(true);
+    if (name === "metrics") refreshMetrics();
+    if (name === "downloads" || name === "links" || name === "overview") refreshStatus();
+  }
+  document.querySelectorAll(".nav-item").forEach(function (a) {
+    var go = function () { showView(a.getAttribute("data-view")); };
+    a.addEventListener("click", go);
+    a.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+  });
 
-  let timer = null;
+  /* Barre latérale : repliage (persisté), tiroir mobile */
+  var SIDE_KEY = "nv-side-collapsed";
+  try { if (localStorage.getItem(SIDE_KEY) === "1") $("#app").classList.add("collapsed"); } catch (e) {}
+  $("#sideToggle").addEventListener("click", function () {
+    var app = $("#app");
+    app.classList.toggle("collapsed");
+    try { localStorage.setItem(SIDE_KEY, app.classList.contains("collapsed") ? "1" : "0"); } catch (e) {}
+  });
+  function closeDrawer() { $("#app").classList.remove("drawer-open"); }
+  $("#burger").addEventListener("click", function () { $("#app").classList.toggle("drawer-open"); });
+  $("#backdrop").addEventListener("click", closeDrawer);
 
+  /* ═══ Formatage ═══════════════════════════════════════════════════ */
+  function fmtDur(s) {
+    s = Number(s) || 0;
+    if (s <= 0) return "—";
+    var d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    if (d > 0) return d + "j " + h + "h";
+    if (h > 0) return h + "h " + String(m).padStart(2, "0") + "m";
+    return m + "m " + String(s % 60).padStart(2, "0") + "s";
+  }
+  function fmtRel(ts) {
+    var ms = Number(ts) - Date.now();
+    if (!isFinite(ms)) return "—";
+    if (ms <= 0) return "expiré";
+    var min = Math.floor(ms / 60000);
+    if (min < 1) return "< 1 min";
+    if (min < 60) return min + " min";
+    return Math.floor(min / 60) + "h " + (min % 60) + "m";
+  }
+  function fmtClock(ts) {
+    var d = new Date(Number(ts));
+    return isNaN(d.getTime()) ? "—" : d.toLocaleTimeString("fr-FR");
+  }
+
+  /* ═══ État bot (en-tête + vue d'ensemble + téléchargements) ══════ */
+  var BOT_STATES = {
+    running: { cls: "ok", pill: "ok", txt: "En ligne" },
+    stopped: { cls: "bad", pill: "bad", txt: "Arrêté" },
+    starting: { cls: "warn", pill: "warn", txt: "Démarrage" },
+    updating: { cls: "warn", pill: "warn", txt: "Mise à jour" }
+  };
+  var lastStatusJson = "";
+  function setPill(sel, txt, cls) {
+    var p = $(sel); if (!p) return;
+    p.className = "pill " + (cls || "");
+    var span = p.querySelector("span:last-child");
+    if (span) span.textContent = txt;
+    else p.appendChild(el("span", null, txt));
+  }
+  function renderBotState(state) {
+    var meta = BOT_STATES[state] || { cls: "warn", pill: "warn", txt: state || "—" };
+    setPill("#botPill", meta.txt, meta.pill);
+    var v = $("#ovState");
+    if (v) { v.textContent = meta.txt; v.className = "v " + meta.cls; }
+    var fd = $("#footDot");
+    if (fd) fd.className = "dot " + meta.cls;
+    var op = $("#ovBotPill");
+    if (op) { op.className = "pill " + meta.pill; $("#ovBotPillTxt").textContent = meta.txt; }
+  }
+  function jobRow(item) {
+    var row = el("div", "list-row");
+    var grow = el("div", "grow");
+    grow.appendChild(el("div", "name-mono", item.label || item.id || "?"));
+    if (item.state !== "done" && item.state !== "failed" && item.percent > 0) {
+      var bar = el("div", "bar");
+      var fill = el("div"); fill.style.width = pct(item.percent) + "%";
+      bar.appendChild(fill); grow.appendChild(bar);
+    }
+    row.appendChild(grow);
+    var tag = item.state === "done" ? el("span", "tag ok", "✓ terminé")
+      : item.state === "failed" ? el("span", "tag bad", "✗ échec")
+      : el("span", "tag warn", item.percent + "%");
+    row.appendChild(tag);
+    return row;
+  }
+  function renderStatus(data) {
+    renderBotState(data.bot && data.bot.state);
+    var b = data.bot || {};
+    setTxt("#ovUptime", fmtDur(b.uptimeSeconds));
+    setTxt("#ovPid", "PID " + (b.pid != null ? b.pid : "—"));
+    setTxt("#ovRestarts", b.restarts != null ? b.restarts : "—");
+
+    var d = data.downloads;
+    var links = (d && d.links) ? d.links : [];
+    setTxt("#ovLinks", String(links.length));
+    var cur = d && d.current;
+    if (cur) {
+      setTxt("#ovDl", cur.percent + "%");
+      setTxt("#ovDlSub", "en cours : " + (cur.label || "—"));
+    } else {
+      setTxt("#ovDl", "—");
+      var q = (d && d.queued) ? d.queued.length : 0;
+      setTxt("#ovDlSub", q > 0 ? q + " en file" : "file vide");
+    }
+
+    /* Compteur navigation */
+    var nq = $("#navDlCount");
+    if (nq) {
+      var n = (d && d.queued ? d.queued.length : 0) + (cur ? 1 : 0);
+      nq.hidden = n === 0; nq.textContent = String(n);
+    }
+    var nl = $("#navLinkCount");
+    if (nl) { nl.hidden = links.length === 0; nl.textContent = String(links.length); }
+
+    /* Indicateurs de configuration */
+    var cfg = $("#ovConfig");
+    if (cfg && b.configured) {
+      clear(cfg);
+      var c = b.configured;
+      cfg.appendChild(el("span", "tag " + (c.telegram === "✓" ? "ok" : "bad"), "Telegram " + (c.telegram === "✓" ? "configuré" : "manquant")));
+      cfg.appendChild(el("span", "tag " + (c.ownerId === "✓" ? "ok" : "bad"), "Owner " + (c.ownerId === "✓" ? "configuré" : "manquant")));
+      cfg.appendChild(el("span", "tag " + (c.publicUrl ? "accent" : "warn"), c.publicUrl ? "Liens : URL publique" : "Liens : envoi direct"));
+    }
+
+    /* Jobs récents (vue d'ensemble : 6) */
+    var recent = (d && d.recent) ? d.recent.slice(0, 6) : [];
+    var ov = $("#ovRecent");
+    if (ov) {
+      clear(ov);
+      if (!d) ov.appendChild(el("div", "empty", "Bot arrêté — aucune activité."));
+      else if (recent.length === 0) ov.appendChild(el("div", "empty", "Aucun job récent — demande un animé sur Telegram."));
+      else recent.forEach(function (j) { ov.appendChild(jobRow(j)); });
+    }
+
+    /* Vue téléchargements */
+    var curBox = $("#dlCurrent");
+    if (curBox) {
+      clear(curBox);
+      if (cur) {
+        var head = el("div", "list-row");
+        var g = el("div", "grow");
+        g.appendChild(el("div", "name-mono", cur.label || "—"));
+        var bar = el("div", "bar");
+        var fill = el("div"); fill.style.width = pct(cur.percent) + "%";
+        bar.appendChild(fill); g.appendChild(bar);
+        head.appendChild(g);
+        head.appendChild(el("span", "tag warn", cur.percent + "%"));
+        curBox.appendChild(head);
+        setPill("#dlCurrentPill", "actif", "warn");
+      } else {
+        curBox.appendChild(el("div", "empty", "Aucun téléchargement actif — demande un animé sur Telegram."));
+        setPill("#dlCurrentPill", "inactif", "");
+      }
+    }
+    var qBox = $("#dlQueue");
+    if (qBox) {
+      clear(qBox);
+      var items = (d && d.queued) ? d.queued : [];
+      if (!d || items.length === 0) qBox.appendChild(el("div", "empty", "—"));
+      else items.forEach(function (it) {
+        var row = el("div", "list-row");
+        row.appendChild(el("div", "name-mono grow", it.label || "—"));
+        row.appendChild(el("span", "tag", "en file"));
+        qBox.appendChild(row);
+      });
+    }
+    var dR = $("#dlRecent");
+    if (dR) {
+      clear(dR);
+      var all = (d && d.recent) ? d.recent : [];
+      if (!d) dR.appendChild(el("div", "empty", "Bot arrêté."));
+      else if (all.length === 0) dR.appendChild(el("div", "empty", "Aucun job."));
+      else all.forEach(function (j) { dR.appendChild(jobRow(j)); });
+    }
+
+    /* Vue liens */
+    var lBox = $("#linksList");
+    if (lBox) {
+      clear(lBox);
+      setTxt("#linksCount", String(links.length) + " actif(s)");
+      if (links.length === 0) lBox.appendChild(el("div", "empty", "—"));
+      else links.slice().sort(function (a, b2) { return (a.expiresAt || 0) - (b2.expiresAt || 0); }).forEach(function (L) {
+        var row = el("div", "list-row");
+        row.appendChild(el("div", "name-mono grow", L.filename || "—"));
+        row.appendChild(el("span", "tag", (L.downloadCount || 0) + " dl"));
+        var ms = Number(L.expiresAt) - Date.now();
+        row.appendChild(el("span", "tag " + (ms <= 0 ? "bad" : ms < 300000 ? "warn" : "ok"), fmtRel(L.expiresAt) + " · " + fmtClock(L.expiresAt)));
+        lBox.appendChild(row);
+      });
+    }
+  }
+  function refreshStatus() {
+    return api("/api/status").then(function (r) { return r.ok ? r.json() : null; }).then(function (data) {
+      if (!data) return;
+      var j = JSON.stringify(data);
+      if (j !== lastStatusJson) { lastStatusJson = j; renderStatus(data); }
+    }).catch(function (e) { if (String(e && e.message) !== "401") console.warn("status:", e); });
+  }
+
+  /* ═══ Métriques ═══════════════════════════════════════════════════ */
+  function fmtMB(v) { return Number(v) || 0; }
+  function refreshMetrics() {
+    return api("/api/metrics").then(function (r) { return r.ok ? r.json() : null; }).then(function (m) {
+      if (!m) return;
+      var s = m.supervisor || {}, h = m.host || {};
+      setTxt("#mRss", fmtMB(s.rssMB) + " Mo");
+      var rss = fmtMB(s.rssMB);
+      var rssBar = $("#mRssBar"); if (rssBar) { rssBar.style.width = Math.min(100, (rss / 512) * 100) + "%"; }
+      setTxt("#mHeap", fmtMB(s.heapMB) + " Mo");
+      var heap = fmtMB(s.heapMB);
+      var heapBar = $("#mHeapBar"); if (heapBar) { heapBar.style.width = Math.min(100, (heap / 256) * 100) + "%"; }
+      var tot = fmtMB(h.totalMB), free = fmtMB(h.freeMB);
+      setTxt("#mHost", (tot - free) + " / " + tot + " Mo");
+      var hostBar = $("#mHostBar");
+      if (hostBar) { var used = tot > 0 ? Math.min(100, Math.round(((tot - free) / tot) * 100)) : 0; hostBar.style.width = used + "%"; hostBar.parentNode.className = "meter " + (used > 85 ? "bad" : used > 65 ? "warn" : "ok"); }
+      setTxt("#mHostSub", free + " Mo libres (" + (tot > 0 ? Math.round((free / tot) * 100) : 0) + "%)");
+      setTxt("#mLoad", h.loadavg1 != null ? String(h.loadavg1) : "—");
+      setTxt("#mPid", s.pid != null ? String(s.pid) : "—");
+      setTxt("#mRestarts", m.botRestarts != null ? String(m.botRestarts) : "—");
+      /* Vue d'ensemble : rappel RAM hôte */
+      setTxt("#ovHostMem", free + " Mo");
+      setTxt("#ovHostMemSub", "sur " + tot + " Mo au total");
+    }).catch(function (e) { if (String(e && e.message) !== "401") console.warn("metrics:", e); });
+  }
+
+  /* ═══ Journaux ════════════════════════════════════════════════════ */
+  function lineClass(t) {
+    if (/error|erreur|échec|indisponible|✗|❌|429|403|502|failed/i.test(t)) return "log-line err";
+    if (/warn|⚠|gelé|ignorée|invalide/i.test(t)) return "log-line warn";
+    if (/terminé|succeeded|prêt|restauré|✓/i.test(t)) return "log-line ok";
+    return "log-line";
+  }
+  var lastLogsJson = "";
+  function refreshLogs(force) {
+    if (currentView !== "logs" && !force) return Promise.resolve();
+    var tail = $("#logsTail").value || "120";
+    return api("/api/logs?tail=" + encodeURIComponent(tail)).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d) return;
+      var j = JSON.stringify(d);
+      if (!force && j === lastLogsJson) return;
+      lastLogsJson = j;
+      var box = $("#logBox");
+      var follow = $("#logsFollow").checked;
+      var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      clear(box);
+      var lines = (d.lines || []);
+      if (lines.length === 0) box.appendChild(el("div", "log-line faint", "—"));
+      else lines.forEach(function (t) { box.appendChild(el("div", lineClass(t), t)); });
+      if (follow || nearBottom) box.scrollTop = box.scrollHeight;
+      $("#logsStamp").textContent = "maj " + new Date().toLocaleTimeString("fr-FR") + " · " + lines.length + " ligne(s)";
+    }).catch(function (e) { if (String(e && e.message) !== "401") console.warn("logs:", e); });
+  }
+  $("#logsRefresh").addEventListener("click", function () { refreshLogs(true); });
+  $("#logsTail").addEventListener("change", function () { refreshLogs(true); });
+
+  /* ═══ Environnement ═══════════════════════════════════════════════ */
+  var envLoaded = false;
+  var ENV_META = {
+    NV_TELEGRAM_TOKEN: { g: "Connexion Telegram", label: "Jeton du bot Telegram", desc: "Format 123456789:AAE… (@BotFather). Secret : vide = inchangé.", type: "password", secret: true },
+    NV_OWNER_ID: { g: "Connexion Telegram", label: "Id Telegram du propriétaire", desc: "Id numérique (@userinfobot) — le bot est privé : seul ce compte est servi.", type: "text" },
+    NV_TOKEN: { g: "Tableau de bord", label: "Jeton du dashboard", desc: "Celui utilisé pour cette connexion. Secret : vide = inchangé.", type: "password", secret: true },
+    NV_PORT: { g: "Tableau de bord", label: "Port public du dashboard", desc: "Port HTTP du superviseur (défaut 3002).", type: "text" },
+    NV_PUBLIC_URL: { g: "Tableau de bord", label: "URL publique des liens", desc: "Ex. https://nv.tondomaine — vide = envoi direct des fichiers < 50 Mo.", type: "text" },
+    NV_UPDATE_BRANCH: { g: "Tableau de bord", label: "Branche git (nv update)", desc: "Vide = branche courante, sinon main.", type: "text" },
+    NV_MEDIA_PORT: { g: "Comportement du bot", label: "Port interne du bot", desc: "Bot enfant en 127.0.0.1 (défaut 3003) — liens médias.", type: "text" },
+    NV_DEFAULT_QUALITY: { g: "Comportement du bot", label: "Qualité proposée en premier", desc: "Défaut 480P.", type: "text" },
+    NV_DEFAULT_LANG: { g: "Comportement du bot", label: "Langue par défaut", desc: "VF ou VOSTFR (défaut VF).", type: "select", options: [{ v: "VF", t: "VF" }, { v: "VOSTFR", t: "VOSTFR" }] },
+    NV_SAMA_DISABLED: { g: "Sources animé", label: "Catalogue par défaut (as)", desc: "Couper ce catalogue (kill-switch).", type: "select", options: [{ v: "", t: "Activé (défaut)" }, { v: "1", t: "Désactivé (1)" }] },
+    NV_VOIRANIME_DISABLED: { g: "Sources animé", label: "Catalogue va (voiranime)", desc: "Couper ce catalogue (kill-switch).", type: "select", options: [{ v: "", t: "Activé (défaut)" }, { v: "1", t: "Désactivé (1)" }] },
+    NEBULA_DEFAULT_ANIME_SOURCE: { g: "Sources animé", label: "Catalogue sans drapeau", desc: "as (anime-sama), va (voiranime) ou jt — vide = as. Le drapeau tapé « va … » reste prioritaire.", type: "select", options: [{ v: "", t: "as — défaut" }, { v: "as", t: "as" }, { v: "va", t: "va" }, { v: "jt", t: "jt" }] },
+    NEBULA_ANIME_PROXY: { g: "Sources animé", label: "Proxy sortant animé", desc: "http://… ou socks5://… — parade aux blocs IP 403 (optionnel).", type: "text" }
+  };
+  function loadEnv() {
+    return api("/api/env").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d || !d.env) return;
+      var form = $("#envForm");
+      clear(form);
+      var groups = {};
+      Object.keys(d.env).forEach(function (key) {
+        var meta = ENV_META[key] || { g: "Divers", label: key, desc: "", type: "text" };
+        if (!groups[meta.g]) { groups[meta.g] = el("div", "env-group"); groups[meta.g].appendChild(el("h3", null, meta.g)); }
+        var info = d.env[key];
+        var field = el("div", "field");
+        var lab = el("label", null, meta.label + (meta.secret ? " — secret" : ""));
+        lab.setAttribute("for", "env-" + key);
+        field.appendChild(lab);
+        var input;
+        if (meta.type === "select") {
+          input = el("select");
+          (meta.options || []).forEach(function (o) {
+            var opt = el("option", null, o.t);
+            opt.value = o.v;
+            input.appendChild(opt);
+          });
+          input.value = String(info.value || "");
+        } else {
+          input = el("input");
+          input.type = meta.type === "password" ? "password" : "text";
+          input.name = key;
+          input.id = "env-" + key;
+          input.autocomplete = "off";
+          if (info.secret) {
+            input.value = "";
+            input.placeholder = info.value ? "•••••••• (inchangé — laisse vide)" : "non réglé — saisis la valeur";
+          } else {
+            input.value = String(info.value || "");
+            input.placeholder = "non réglé";
+          }
+        }
+        input.name = key;
+        input.id = "env-" + key;
+        field.appendChild(input);
+        if (meta.desc) field.appendChild(el("p", "desc", meta.desc));
+        groups[meta.g].appendChild(field);
+      });
+      Object.keys(groups).forEach(function (g) { form.appendChild(groups[g]); });
+      envLoaded = true;
+    }).catch(function (e) { if (String(e && e.message) !== "401") console.warn("env:", e); });
+  }
+  function validateEnv(payload) {
+    var tok = String(payload.NV_TELEGRAM_TOKEN || "").trim();
+    if (tok && !/^[•·]+$/.test(tok) && !/^[0-9]+:[A-Za-z0-9_-]{30,}$/.test(tok)) {
+      return "NV_TELEGRAM_TOKEN invalide — format 123456789:AAE… (vide = inchangé).";
+    }
+    var owner = String(payload.NV_OWNER_ID || "").trim();
+    if (owner && !/^[0-9]+$/.test(owner)) return "NV_OWNER_ID doit être l'id numérique Telegram.";
+    ["NV_PORT", "NV_MEDIA_PORT"].forEach(function (k) {
+      var v = String(payload[k] || "").trim();
+      if (v && !/^[0-9]+$/.test(v)) { throw new Error(k + " doit être un numéro de port."); }
+    });
+    var lang = String(payload.NV_DEFAULT_LANG || "").trim();
+    if (lang && lang !== "VF" && lang !== "VOSTFR") return "NV_DEFAULT_LANG doit valoir VF ou VOSTFR.";
+    var src = String(payload.NEBULA_DEFAULT_ANIME_SOURCE || "").trim();
+    if (src && !/^(as|va|jt)$/.test(src)) return "NEBULA_DEFAULT_ANIME_SOURCE doit valoir as, va ou jt.";
+    return null;
+  }
+  $("#envForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var msg = $("#envMsg");
+    msg.textContent = ""; msg.className = "env-msg";
+    var payload = {};
+    e.target.querySelectorAll("input, select").forEach(function (input) { payload[input.name] = input.value; });
+    var err;
+    try { err = validateEnv(payload); } catch (v) { err = v.message; }
+    if (err) { msg.textContent = "⚠ " + err; msg.className = "env-msg bad"; return; }
+    var btn = $("#envSave");
+    btn.disabled = true;
+    api("/api/env", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; });
+      })
+      .then(function (res) {
+        msg.textContent = res.ok ? (res.d.message || "Enregistré.") : "⚠ " + (res.d.error || ("HTTP " + res.status));
+        msg.className = "env-msg " + (res.ok ? "ok" : "bad");
+        if (res.ok) { toast(res.d.message || "Environnement enregistré — bot redémarré.", "ok"); loadEnv(); refreshStatus(); refreshMetrics(); }
+      })
+      .catch(function () { msg.textContent = "⚠ Requête invalide."; msg.className = "env-msg bad"; })
+      .finally(function () { btn.disabled = false; });
+  });
+
+  /* ═══ Actions bot ═════════════════════════════════════════════════ */
+  function action(path, btn, confirmMsg) {
+    if (confirmMsg && !window.confirm(confirmMsg)) return;
+    btn.disabled = true;
+    api(path, { method: "POST" })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (res.ok) { toast(res.d.message || "Action effectuée.", "ok"); refreshStatus(); refreshMetrics(); refreshLogs(true); }
+        else toast("⚠ " + ((res.d && res.d.error) || "Action refusée."), "bad");
+      })
+      .catch(function () { toast("⚠ Action impossible (réseau).", "bad"); })
+      .finally(function () { btn.disabled = false; });
+  }
+  $("#btnStart").addEventListener("click", function (e) { action("/api/bot/start", e.currentTarget); });
+  $("#btnStop").addEventListener("click", function (e) { action("/api/bot/stop", e.currentTarget, "Arrêter le bot ?"); });
+  $("#btnRestart").addEventListener("click", function (e) { action("/api/bot/restart", e.currentTarget, "Redémarrer le bot ?"); });
+  $("#btnUpdate").addEventListener("click", function (e) {
+    action("/api/system/update", e.currentTarget, "Mettre à jour (git fetch/reset + build ~30 s, bot arrêté pendant l'opération) ?");
+  });
+
+  /* ═══ Rafraîchissement / polling ══════════════════════════════════ */
+  $("#refreshBtn").addEventListener("click", function () {
+    lastStatusJson = ""; lastLogsJson = "";
+    refreshStatus(); refreshMetrics();
+    if (currentView === "logs") refreshLogs(true);
+    if (currentView === "env") loadEnv();
+  });
+
+  var POLL_MS = 5000, METRICS_MS = 15000;
+  var pollTimer = null, inFlight = false, lastMetricsAt = 0;
+  function tick() {
+    if (!authed || inFlight || document.hidden) return;
+    inFlight = true;
+    var jobs = [refreshStatus()];
+    if (Date.now() - lastMetricsAt > METRICS_MS || currentView === "metrics") { lastMetricsAt = Date.now(); jobs.push(refreshMetrics()); }
+    if (currentView === "logs") jobs.push(refreshLogs(false));
+    Promise.all(jobs).catch(function () {}).finally(function () { inFlight = false; });
+  }
+  function startPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(tick, POLL_MS);
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && authed) tick();
+  });
+
+  /* ═══ Connexion / démarrage ═══════════════════════════════════════ */
   function showLogin() {
-    $("#login").style.display = "block";
-    $("#main").style.display = "none";
-    if (timer) clearInterval(timer), timer = null;
+    authed = false;
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    $("#loginView").hidden = false;
+    $("#app").hidden = true;
   }
-  function showMain() {
-    $("#login").style.display = "none";
-    $("#main").style.display = "block";
+  function showApp() {
+    $("#loginView").hidden = true;
+    $("#app").hidden = false;
   }
-
-  async function login() {
-    const err = $("#loginErr");
+  function boot() {
+    authed = true;
+    showApp();
+    refreshStatus();
+    refreshMetrics();
+    lastMetricsAt = Date.now();
+    startPolling();
+  }
+  $("#loginForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var err = $("#loginErr");
     err.textContent = "";
-    const res = await fetch("/api/auth/login", {
+    var btn = $("#loginBtn");
+    btn.disabled = true;
+    fetch("/api/auth/login", {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: $("#token").value.trim() }),
-    });
-    if (!res.ok) { err.textContent = "Jeton invalide."; return; }
-    showMain(); boot();
-  }
-  $("#loginBtn").onclick = login;
-  $("#token").addEventListener("keydown", (e) => e.key === "Enter" && login());
-
-  document.querySelectorAll(".tab").forEach((tab) => {
-    tab.onclick = () => {
-      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-      tab.classList.add("active");
-      const which = tab.dataset.tab;
-      $("#tab-dl").style.display = which === "dl" ? "block" : "none";
-      $("#tab-sys").style.display = which === "sys" ? "block" : "none";
-    };
+      body: JSON.stringify({ token: $("#tokenInput").value.trim() })
+    }).then(function (r) {
+      if (r.status === 429) throw new Error("Trop de tentatives — réessaie dans une minute.");
+      if (!r.ok) throw new Error("Jeton invalide.");
+      $("#tokenInput").value = "";
+      boot();
+    }).catch(function (ex) {
+      err.textContent = ex && ex.message ? ex.message : "Connexion impossible.";
+    }).finally(function () { btn.disabled = false; });
   });
 
-  const LABELS = {
-    NV_TELEGRAM_TOKEN: "Jeton Telegram (@BotFather)", NV_OWNER_ID: "Ton id Telegram (@userinfobot)",
-    NV_TOKEN: "Jeton du dashboard", NV_PORT: "Port public", NV_MEDIA_PORT: "Port interne bot",
-    NV_PUBLIC_URL: "URL publique des liens", NV_DEFAULT_QUALITY: "Qualité par défaut",
-    NV_SAMA_DISABLED: "anime-sama désactivé (1/0)", NV_VOIRANIME_DISABLED: "voiranime désactivé (1/0)",
-    NEBULA_ANIME_PROXY: "Proxy anime (optionnel)",
-  };
-
-  async function loadEnv() {
-    const res = await api("/api/env");
-    if (!res.ok) return;
-    const { env } = await res.json();
-    const form = $("#envForm");
-    form.innerHTML = "";
-    for (const [key, meta] of Object.entries(env)) {
-      const label = document.createElement("label");
-      label.textContent = `${LABELS[key] || key}${meta.secret ? " (secret — vide = inchangé)" : ""}`;
-      form.appendChild(label);
-      const input = document.createElement("input");
-      input.name = key; input.dataset.secret = meta.secret ? "1" : "0";
-      if (meta.secret) {
-        input.type = "password";
-        // 9.31 : JAMAIS pré-rempli du masque — la soumission du formulaire
-        // réécrivait « •••••••• » dans nv/.env et corrompait le token.
-        input.value = "";
-        input.placeholder = meta.value ? "•••••••• (inchangé — laisse vide)" : "non réglé — saisis la valeur";
-      } else {
-        input.value = meta.value;
-      }
-      form.appendChild(input);
-    }
-  }
-
-  $("#envForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const msg = $("#envMsg");
-    msg.textContent = "";
-    const payload = {};
-    for (const input of e.target.querySelectorAll("input")) {
-      payload[input.name] = input.value;
-    }
-    const res = await api("/api/env", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    msg.textContent = res.ok ? (data.message || "Enregistré.") : (data.error || `HTTP ${res.status}`);
-    if (res.ok) loadEnv();
-  });
-
-  async function action(path, btn) {
-    btn.disabled = true;
-    try {
-      const res = await api(path, { method: "POST" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) alert(data.error || `HTTP ${res.status}`);
-    } finally {
-      btn.disabled = false;
-      refresh();
-    }
-  }
-  $("#btnStart").onclick = (e) => action("/api/bot/start", e.target);
-  $("#btnStop").onclick = (e) => action("/api/bot/stop", e.target);
-  $("#btnRestart").onclick = (e) => action("/api/bot/restart", e.target);
-  $("#btnUpdate").onclick = (e) => {
-    if (!confirm("Mettre à jour (git fetch/reset + build ~30 s, bot arrêté pendant) ?")) return;
-    action("/api/system/update", e.target);
-  };
-
-  function fmtUptime(s) {
-    if (!s || s <= 0) return "—";
-    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-    return h > 0 ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
-  }
-
-  async function refresh() {
-    try {
-      const res = await api("/api/status");
-      if (!res.ok) return;
-      const data = await res.json();
-      const chip = $("#botChip");
-      const state = data.bot.state;
-      chip.textContent = state === "running" ? "● en ligne" : state === "stopped" ? "■ arrêté" : state === "updating" ? "⤓ update…" : "⟳ " + state;
-      chip.className = "chip " + (state === "running" ? "ok" : state === "stopped" ? "bad" : "warn");
-
-      const q = $("#queue");
-      const d = data.downloads;
-      if (!d) { q.innerHTML = '<p class="muted">Bot arrêté.</p>'; }
-      else {
-        let html = "";
-        if (d.current) {
-          const c = d.current;
-          html += `<div class="dl"><div style="flex:1"><div class="name">${c.label}</div><div class="bar"><div style="width:${c.percent}%"></div></div></div><div class="chip warn">${c.percent}%</div></div>`;
-        }
-        for (const item of d.queued || []) {
-          html += `<div class="dl"><div class="name">${item.label}</div><div class="chip">en file</div></div>`;
-        }
-        for (const item of (d.recent || []).slice(-6).reverse()) {
-          const cls = item.state === "done" ? "ok" : "bad";
-          const txt = item.state === "done" ? "✓ terminé" : "✗ échec";
-          html += `<div class="dl"><div class="name">${item.label}</div><div class="chip ${cls}">${txt}</div></div>`;
-        }
-        q.innerHTML = html || '<p class="muted">Rien pour l\'instant — demande un anime sur Telegram.</p>';
-      }
-
-      const l = $("#links");
-      if (d && d.links && d.links.length) {
-        l.innerHTML = d.links.map((x) => `<div class="dl"><div class="name">${x.filename}</div><div class="chip ok">${x.downloadCount} dl · exp. ${new Date(x.expiresAt).toLocaleTimeString()}</div></div>`).join("");
-      } else {
-        l.innerHTML = '<p class="muted">—</p>';
-      }
-    } catch {}
-  }
-
-  async function refreshSys() {
-    try {
-      const [rm, rl] = await Promise.all([api("/api/metrics"), api("/api/logs?tail=200")]);
-      if (rm.ok) {
-        const m = await rm.json();
-        $("#metrics").innerHTML = `
-          <div class="stat"><div class="v">${m.supervisor.rssMB} Mo</div><div class="l">RAM superviseur</div></div>
-          <div class="stat"><div class="v">${m.supervisor.heapMB} Mo</div><div class="l">Heap</div></div>
-          <div class="stat"><div class="v">${m.host.freeMB} Mo</div><div class="l">RAM libre (hôte)</div></div>
-          <div class="stat"><div class="v">${m.botRestarts}</div><div class="l">Redémarrages bot</div></div>`;
-      }
-      if (rl.ok) {
-        const { lines } = await rl.json();
-        const box = $("#logs");
-        box.textContent = lines.join("\n") || "—";
-        box.scrollTop = box.scrollHeight;
-      }
-    } catch {}
-  }
-
-  function boot() {
-    refresh(); loadEnv();
-    if (timer) clearInterval(timer);
-    timer = setInterval(() => { refresh(); refreshSys(); }, 4000);
-  }
-
-  // Session déjà valide ? → directement le dashboard.
-  fetch("/api/status", { credentials: "same-origin" }).then((r) => {
-    if (r.ok) { showMain(); boot(); } else showLogin();
+  /* Session déjà valide ? → dashboard direct */
+  fetch("/api/status", { credentials: "same-origin" }).then(function (r) {
+    if (r.ok) boot(); else showLogin();
   }).catch(showLogin);
+})();
 </script>
 </body>
 </html>

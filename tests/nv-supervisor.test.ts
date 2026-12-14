@@ -85,7 +85,8 @@ describe("nv — superviseur : auth + surface HTTP", () => {
     const page = await request("GET", "/");
     expect(page.status).toBe(200);
     expect(page.headers["content-type"]).toContain("text/html");
-    expect(page.body).toContain("nv — bot anime Telegram");
+    expect(page.body).toContain("NV Control"); // 9.48 : nouvelle console (page unique, login intégré)
+    expect(page.body).toContain("loginForm"); // le formulaire de connexion vit DANS la page
     // Pas de secret dans la page servie.
     expect(page.body).not.toContain("test-nv-token");
   });
