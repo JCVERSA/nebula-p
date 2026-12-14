@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ─────────────────────────────────────────────────────────────────
-// moviebox-audit.mjs · v1.1 — audit MovieBox depuis une IP acceptée
+// moviebox-audit.mjs · v1.4 — audit MovieBox depuis une IP acceptée
 // (typiquement votre IP maison : le 403 régional ne s'y produit pas).
 //
 // Implémente EXACTEMENT le protocole client du service
@@ -99,6 +99,13 @@ async function call(method, pathQuery, body) {
         await login();
         continue;
       }
+      // 5xx : relance unique après 400 ms — le comportement EXACT du service
+      // (client.rs : « upstream 5xx, retrying once »). Sans ça, l'audit compte
+      // comme échec des transitoires que la vraie intégration survit.
+      if (res.status >= 500 && attempt < 2) {
+        await new Promise((r2) => setTimeout(r2, 400));
+        continue;
+      }
       throw new Error(`HTTP ${res.status} ${method} ${pathQuery} : ${text.slice(0, 200)}`);
     }
     if (json && json.code != null && json.code !== 0) {
@@ -129,7 +136,7 @@ const wrn = (t) => { WARN++; line(`  ${C.wrn}⚠ ${t}${C.off}`); };
 const inf = (t) => line(`  · ${t}`);
 const flush = () => writeFileSync("moviebox-audit-report.txt", REPORT.join("\n") + "\n");
 
-line(`moviebox-audit.mjs v1.1 — ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`);
+line(`moviebox-audit.mjs v1.4 — ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`);
 line(`cible : ${BASE} — éligibilité comme source NV (depuis CETTE machine)`);
 
 // ── 1. Guest login ───────────────────────────────────────────────
@@ -146,7 +153,8 @@ try {
 // ── 2. Couverture animé ──────────────────────────────────────────
 hdr(`2 · Couverture animé (${TITLES.join(", ")})`);
 async function searchAnime(q) {
-  const env = await call("POST", `${BFF}/subject-api/search/v2`, { page: 1, perPage: 40, keyword: q, type: 0 });
+  // perPage 20 MAX en dur côté upstream : LIMIT_EXCEED « Up to 20 » constaté terrain 14/12.
+  const env = await call("POST", `${BFF}/subject-api/search/v2`, { page: 1, perPage: 20, keyword: q, type: 0 });
   const results = env?.data?.results || env?.data?.list || [];
   const subs = [];
   for (const r of results) for (const s of r.subjects || r.items || []) subs.push(s);
@@ -231,25 +239,32 @@ function playable(u, duration) {
   try { const host = new URL(u).hostname; return !host.includes("macdn.aoneroom.com") && [...HOSTS].some((s) => host === s || host.endsWith("." + s)) && !(duration > 0 && duration < 120); }
   catch { return false; }
 }
+// Chaîne EXACTE de routes.rs real_streams() : first-by-subject → data.ugcVideoId
+// → ugc/video/download → data.items[].resources[] ; repli collection via
+// data.belongToCollection.collectionId → ugc/collection/download-list.
 async function resolveStreams(ids) {
   const out = [];
   for (const id of ids.slice(0, 3)) {
     let items = [];
     let via = "";
+    let ugc = "";
+    let coll = "";
     try {
       const f = await call("GET", `${BFF}/ugc/video/first-by-subject?subjectId=${id}`);
-      const cid = f?.data?.collectionId || f?.data?.collection_id;
-      if (cid) {
-        const dl = await call("GET", `${BFF}/ugc/collection/download-list?collectionId=${cid}&page=1&perPage=20`);
+      const data = f?.data || {};
+      ugc = data.ugcVideoId || "";
+      coll = data.belongToCollection?.collectionId || "";
+      if (ugc && ugc !== "0") {
+        const dl = await call("GET", `${BFF}/ugc/video/download?ugcVideoId=${ugc}`);
         items = dl?.data?.items || [];
-        via = `collection ${cid}`;
+        via = `ugc/video/download (ugc ${ugc})`;
       }
     } catch (e) { void e; }
-    if (!items.length) {
+    if (!items.length && coll) {
       try {
-        const rr = await call("GET", `${BFF}/subject-api/resource?subjectId=${id}&page=1&perPage=20`);
-        items = rr?.data?.list || [];
-        via = "repli subject-api/resource";
+        const dl = await call("GET", `${BFF}/ugc/collection/download-list?collectionId=${coll}&page=1&perPage=20`);
+        items = dl?.data?.items || [];
+        via = `collection ${coll}`;
       } catch (e) { void e; }
     }
     let nRes = 0;
@@ -262,7 +277,8 @@ async function resolveStreams(ids) {
         out.push({ url: rr.url, res: Number(rr.resolutions) || 0, ep: it.epTitle || "", id });
       }
     }
-    inf(`  sujet ${id} : ${items.length} items · ${nRes} ressources · ${nOk} jouables · via ${via || "rien"}`);
+    if (!via) via = "aucune source UGC (sujet sans flux — comportement réel du service)";
+    inf(`  sujet ${id} : ${items.length} items · ${nRes} ressources · ${nOk} jouables · via ${via}`);
   }
   return out.sort((a, b) => b.res - a.res);
 }
@@ -271,7 +287,7 @@ const firstId = FOUND[firstT];
 const candIds = [firstId, ...(CANDIDATES[firstT] || []).map((x) => String(x.subjectId))].filter((v, i, a) => v && a.indexOf(v) === i);
 let streams = [];
 try { streams = await resolveStreams(candIds); } catch (e) { bad(`résolution des flux : ${e.message.slice(0, 120)}`); }
-const firstStream = streams[0] || null;
+let firstStream = streams[0] || null;
 if (!firstStream) {
   bad(`aucun flux jouable pour « ${firstT} » (filtre anti-leurres : aucun resource.url valide)`);
 } else {
@@ -303,8 +319,29 @@ const NITER = WATCH ? 60 : 5, SLEEP = WATCH ? 60 : 10;
 inf(`${NITER} itérations espacées de ${SLEEP}s (login + recherche + flux)…`);
 let errs = 0;
 for (let i = 1; i <= NITER; i++) {
-  try { await searchAnime("one piece"); } catch { errs++; }
-  if (firstStream) { try { const r = await fetch(firstStream.url, { headers: { range: "bytes=0-1023", "user-agent": UA } }); if (r.status >= 400) errs++; await r.body?.cancel?.().catch(() => {}); } catch { errs++; } }
+  try { await searchAnime("one piece"); }
+  catch (e) { errs++; inf(`  ⚠ itération ${i} — recherche : ${e.message.slice(0, 110)}`); }
+  if (firstStream) {
+    try {
+      const r = await fetch(firstStream.url, { headers: { range: "bytes=0-1023", "user-agent": UA } });
+      if (r.status >= 400) throw new Error(`HTTP ${r.status}`);
+      await r.body?.cancel?.().catch(() => {});
+    } catch (e) {
+      // URL signée possiblement périmée → re-résolution, comme le service
+      // (« signed urls expire in about an hour; re-request to refresh »).
+      let fixed = false;
+      try {
+        const fresh = (await resolveStreams(candIds))[0];
+        if (fresh) {
+          firstStream = fresh;
+          const r2 = await fetch(fresh.url, { headers: { range: "bytes=0-1023", "user-agent": UA } });
+          await r2.body?.cancel?.().catch(() => {});
+          if (r2.status < 400) { fixed = true; inf(`  · itération ${i} — flux rafraîchi (nouvelle URL signée OK)`); }
+        }
+      } catch (e2) { void e2; }
+      if (!fixed) { errs++; inf(`  ⚠ itération ${i} — flux : ${e.message.slice(0, 110)} (refresh échoué aussi)`); }
+    }
+  }
   if (i < NITER) await new Promise((r) => setTimeout(r, SLEEP * 1000));
   if (i % Math.max(1, Math.floor(NITER / 5)) === 0) inf(`  … ${i}/${NITER} (${errs} erreurs)`);
 }
