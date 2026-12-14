@@ -102,6 +102,26 @@ describe("nv — superviseur : auth + surface HTTP", () => {
     }
   });
 
+  it("9.50 : page de lot /b/<id> proxyfiée vers le bot (503 bot arrêté) — chemin ÉTROIT", async () => {
+    // Bot arrêté (NV_NO_BOT=1) : la route publique /b/ est bien proxyfiée
+    // (503 « bot arrêté », pas 404) — comme les liens médias.
+    const page = await request("GET", "/b/0123456789abcdef0123456789abcdef");
+    expect(page.status).toBe(503);
+    expect(JSON.parse(page.body).error).toContain("arrêté");
+
+    // Étroitesse : /batch/ (préfixe non autorisé) n'est PAS proxyfié → 404,
+    // et /b/../api/status (traversée) est normalisé par l'URL parser → 401
+    // (API protégée), jamais servi sans session via le proxy public.
+    // Étroitesse : /batch/ (préfixe non autorisé) n'est PAS proxyfié —
+    // il tombe dans le fail-closed (401/404), jamais 503 « bot arrêté ».
+    const notProxied = await request("GET", "/batch/0123456789abcdef");
+    expect([401, 404]).toContain(notProxied.status);
+    expect(notProxied.status).not.toBe(503);
+    const traversal = await request("GET", "/b/%2e%2e/api/status");
+    expect([401, 404]).toContain(traversal.status);
+    expect(traversal.status).not.toBe(503);
+  });
+
   it("mauvais jeton → 401 ; bon jeton → cookie de session fonctionnel", async () => {
     const bad = await request("POST", "/api/auth/login", JSON.stringify({ token: "faux" }));
     expect(bad.status).toBe(401);

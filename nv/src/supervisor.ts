@@ -342,7 +342,10 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   // Liens médias publics (clicables sans session, comme Nebula).
-  if (/^\/(?:d|api\/media\/download)\//.test(pathname)) {
+  // 9.50 : + les pages de LOT (/b/<id32hex>) — chemin ÉTROIT (préfixe /b/
+  // uniquement ; le bot valide l'id en 32 hex et revalide chaque épisode ;
+  // aucune API protégée n'est exposée par ce proxy).
+  if (/^\/(?:d|api\/media\/download|b)\//.test(pathname)) {
     proxyToBot(req, res);
     return;
   }

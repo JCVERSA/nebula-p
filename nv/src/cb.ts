@@ -56,6 +56,9 @@ export type NvCallback =
   | { scope: "histopen"; index: number }
   | { scope: "histsearch"; index: number }
   | { scope: "histdel"; index: number }
+  // 9.50 (Fast Track) : liens individuels d'un lot de l'historique.
+  | { scope: "histdl"; index: number } // ouvrir les liens d'un lot terminé
+  | { scope: "histdlpage"; index: number; page: number } // pagination des épisodes
   | { scope: "histclear" } // confirmation
   | { scope: "histclear!" } // GO
   | { scope: "profile" } // 👤 Mon profil
@@ -148,6 +151,10 @@ export function encodeCb(cb: NvCallback): string {
       return `Hq|${cb.index}`;
     case "histdel":
       return `Hx|${cb.index}`;
+    case "histdl":
+      return `HD|${cb.index}`;
+    case "histdlpage":
+      return `HP|${cb.index}|${cb.page}`;
     case "histclear":
       return "HC";
     case "histclear!":
@@ -256,6 +263,12 @@ export function decodeCb(data: string): NvCallback | null {
       return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histsearch", index: Number(parts[1]) } : null;
     case "Hx":
       return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histdel", index: Number(parts[1]) } : null;
+    case "HD":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histdl", index: Number(parts[1]) } : null;
+    case "HP":
+      return parts.length === 3 && /^\d+$/.test(parts[1]) && /^\d+$/.test(parts[2])
+        ? { scope: "histdlpage", index: Number(parts[1]), page: Number(parts[2]) }
+        : null;
     case "HC":
       return { scope: "histclear" };
     case "HX":

@@ -74,6 +74,7 @@ import {
   listFavorites,
   clearHistory,
   deleteHistoryItem,
+  listDownloadHistory,
   listHistory,
   recordDownload,
   recordSearch,
@@ -84,6 +85,19 @@ import {
   type HistoryTab,
 } from "./personal.js";
 import { fetchAnimePoster } from "./poster.js";
+import { parseDirectRequest, type DirectRequest } from "./directdl.js";
+import {
+  batchPageNotFoundHtml,
+  batchPageUrl,
+  buildBatchManifest,
+  episodeUrl,
+  getBatchManifest,
+  pruneBatchManifests,
+  renderBatchPage,
+  saveBatchManifest,
+  shouldSendBatchPage,
+  tokenOf,
+} from "./batchpages.js";
 
 /**
  * nv — BOT ENFANT (process séparé lancé par le superviseur).
@@ -384,11 +398,208 @@ async function startSearch(chatId: number, query: string): Promise<void> {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 9.50 (Fast Track — Feature A) : téléchargement DIRECT en texte libre
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Titre normalisé pour la comparaison (casse, accents, ponctuation). */
+const normTitle = (t: string): string =>
+  String(t || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+/**
+ * Demande directe — résolution par les MÊMES mécanismes que le parcours
+ * interactif : recherche réelle, câblage des saisons (wireSessionSeasons),
+ * sélection de saison (selectSeason : chargement + grille), lancement
+ * (startBatch : file, gardes, livraison, historique, page de lot).
+ * Ambiguïtés → écrans EXISTANTS + note (jamais de choix silencieux).
+ */
+async function runDirectDownload(chatId: number, chat: NvChatSession, direct: DirectRequest): Promise<void> {
+  if (chat.batchInFlight) {
+    await api.sendMessage(
+      chatId,
+      `${NV_MARK} ⏳ <b>Un lot est déjà en cours</b>\nAttends sa fin — les épisodes déjà livrés restent actifs.`,
+    );
+    return;
+  }
+  // Drapeau de catalogue en tête (« va Black Clover S1 EP106 ») — même règle
+  // que la recherche (8.69/9.42 : mono-source, bascule manuelle).
+  const { source, rest } = parseLeadingSourceFlag(direct.title);
+  const title = truncate(rest, 60);
+  const probeText =
+    `${NV_MARK} ⚡ <b>Téléchargement direct</b>\n🔎 « ${esc(title)} » · ${direct.season ? `S${direct.season} · ` : ""}` +
+    `E${direct.episode}${direct.quality ? ` · ${direct.quality}` : ""}${direct.lang ? ` · ${direct.lang}` : ""} — recherche…`;
+  // L'écran vivant devient la sonde (comme startSearch — un seul message).
+  if (chat.screen?.kind === "photo") {
+    const m = await api.sendMessage(chatId, probeText);
+    await api.deleteMessage(chatId, chat.screen.messageId);
+    chat.screen = { messageId: m.message_id, kind: "text" };
+  } else if (chat.screen?.messageId) {
+    const ok = await api.editMessageText(chatId, chat.screen.messageId, probeText, inlineKeyboard([closeRow]));
+    if (!ok) {
+      const m = await api.sendMessage(chatId, probeText);
+      chat.screen = { messageId: m.message_id, kind: "text" };
+    }
+  } else {
+    const m = await api.sendMessage(chatId, probeText);
+    chat.screen = { messageId: m.message_id, kind: "text" };
+  }
+  const probeId = chat.screen.messageId;
+
+  let results: Awaited<ReturnType<typeof searchAnime>>;
+  try {
+    results = await searchAnime(title, source);
+  } catch (e: any) {
+    await editScreen(
+      chatId,
+      chat,
+      probeId,
+      `${NV_MARK} ❌ Recherche impossible\n<i>${esc(truncate(String(e?.message || e), 120))}</i>\nRéessaie, ou navigue normalement (envoie juste le titre).`,
+      [[{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }]],
+    );
+    return;
+  }
+  if (results.length === 0) {
+    const altHint = source === "as" ? "\n💡 Autre catalogue : retape avec « va » devant le titre." : "";
+    await editScreen(
+      chatId,
+      chat,
+      probeId,
+      `${NV_MARK} ⚡ <b>« ${esc(title)} »</b> — 0 titre\nVérifie l'orthographe ou essaie le <i>titre romaji</i>.${altHint}`,
+      [],
+    );
+    return;
+  }
+
+  // Résolution de l'animé : correspondance nette du titre → direct ; sinon
+  // les résultats EXISTANTS + note (l'owner choisit, ensuite il reprend la
+  // sélection d'épisode à la grille — jamais de choix silencieux).
+  const wanted = normTitle(direct.title);
+  const strong = results.filter((r) => {
+    const n = normTitle(r.title);
+    return n === wanted || n.replace(/\s/g, "").startsWith(wanted.replace(/\s/g, ""));
+  });
+  const chosen =
+    strong.length === 1 ? strong[0] : results.length === 1 ? results[0] : undefined;
+
+  if (!chosen) {
+    chat.novabox = {
+      ...newNovaboxSession("", ""),
+      userSearchQuery: direct.title,
+      searchResults: results.map((r) => ({
+        title: r.title,
+        subtitle: r.subtitle,
+        url: r.url,
+        language: r.language ?? undefined,
+        slug: r.slug,
+      })),
+    };
+    const shown = Math.min(results.length, MAX_RESULT_BUTTONS);
+    const buttons: TgButton[] = [];
+    for (let i = 0; i < shown; i++) {
+      buttons.push({ text: truncate(`${i + 1} ▸ ${results[i].title}`, 34), callback_data: encodeCb({ scope: "res", index: i }) });
+    }
+    const rows: TgButton[][] = [];
+    for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+    await editScreen(
+      chatId,
+      chat,
+      probeId,
+      `${NV_MARK} ⚡ <b>« ${esc(title)} »</b> — ${results.length} titres proches\n<i>Plusieurs correspondent — choisis le bon, puis sélectionne E${direct.episode} à la grille :</i>`,
+      rows,
+    );
+    return;
+  }
+
+  // Animé identifié → câblage complet (saisons, affiche, historique) puis
+  // résolution saison/épisode/qualité sans écrans.
+  await selectAnime(chatId, chat, chosen, direct.lang ?? rtConfig.defaultLang, direct);
+}
+
+/**
+ * Suite de la demande directe, APRÈS le câblage de la session (fiche
+ * affichée) : saison → épisode → qualité → startBatch (le lot réel, avec
+ * toutes ses protections). Chaque ambiguïté retombe sur l'écran existant.
+ */
+async function continueDirectDownload(chatId: number, chat: NvChatSession, direct: DirectRequest): Promise<void> {
+  const novabox = chat.novabox;
+  if (!novabox) return;
+  const seasons = (novabox.seasons ?? []) as PolicySeason[];
+  if (seasons.length === 0) {
+    await api.sendMessage(chatId, `${NV_MARK} ❌ Aucune saison trouvée pour ce titre.`);
+    return;
+  }
+
+  // Saison : demandée → correspondance nette ; absente → unique sinon choix.
+  let seasonIndex = -1;
+  if (direct.season != null) {
+    seasonIndex = seasons.findIndex((x) => Number(String(x.name).match(/\d+/)?.[0] ?? -1) === direct.season);
+    if (seasonIndex < 0) {
+      await api.sendMessage(
+        chatId,
+        `${NV_MARK} ⚠️ Saison ${direct.season} introuvable — saisons réelles ci-dessous. Choisis-la, puis E${direct.episode} à la grille.`,
+      );
+      await showSeasons(chatId, chat);
+      return;
+    }
+  } else if (seasons.length === 1) {
+    seasonIndex = 0;
+  } else {
+    await api.sendMessage(
+      chatId,
+      `${NV_MARK} ℹ️ Ce titre a plusieurs saisons — choisis-la, puis sélectionne E${direct.episode} à la grille (ou retape avec <b>S2</b>).`,
+    );
+    await showSeasons(chatId, chat);
+    return;
+  }
+
+  // Chargement des épisodes + grille (MÊME logique que le parcours interactif
+  // — erreurs honnêtes incluses). La grille reste l'écran de secours.
+  await selectSeason(chatId, chat, seasonIndex);
+  const total = chat.total;
+  if (direct.episode > total || direct.episode < 1) {
+    await api.sendMessage(
+      chatId,
+      `${NV_MARK} ⚠️ E${direct.episode} indisponible — cette saison compte <b>${total}</b> épisode(s). Choisis dans la grille ci-dessus.`,
+    );
+    return;
+  }
+  chat.selected = new Set([direct.episode]);
+
+  // Qualité : demandée → vérifiée contre les flux RÉELS de la source (sonde
+  // 9.24, cache partagé) ; indisponible → annonce + écran qualité existant ;
+  // absente → défaut CONFIGURÉ (env), jamais inventé.
+  if (direct.quality) {
+    const scan = await qualityScanFor(chat, novabox, direct.episode);
+    if (scan.labels.length > 0 && !scan.labels.includes(direct.quality)) {
+      await api.sendMessage(
+        chatId,
+        `${NV_MARK} ⚠️ <b>${direct.quality}</b> indisponible pour cette source — réellement servies : <b>${scan.labels.join(
+          ", ",
+        )}</b>. Choisis :`,
+      );
+      const screenId = chat.screen?.messageId;
+      if (screenId) await showQualityScreen(chatId, chat, screenId);
+      return;
+    }
+    await startBatch(chatId, chat, direct.quality);
+    return;
+  }
+  const defaultQuality = env.defaultQuality === "720P" ? "720P" : "480P";
+  await startBatch(chatId, chat, defaultQuality);
+}
+
 async function selectAnime(
   chatId: number,
   chat: NvChatSession,
   chosen: { title: string; url: string },
   preferLang?: "VF" | "VOSTFR",
+  /** 9.50 : demande directe — après le câblage, on résout saison/épisode/qualité sans écrans. */
+  direct?: DirectRequest,
 ): Promise<void> {
   const novabox = newNovaboxSession(chosen.title, chosen.url);
   novabox.userSearchQuery = chat.novabox?.userSearchQuery; // conservé pour « ⬅️ Résultats »
@@ -464,6 +675,11 @@ async function selectAnime(
         chat.screen = { messageId: photo.message_id, kind: "photo" };
         await api.deleteMessage(chatId, waitId);
       }
+    }
+    // 9.50 : demande directe → résolution automatique (la fiche reste visible).
+    if (direct) {
+      await continueDirectDownload(chatId, chat, direct);
+      return;
     }
     await showSeasons(chatId, chat, result.header ? result.header.replace(/\*/g, "") : undefined);
   } catch (e: any) {
@@ -703,6 +919,27 @@ async function showEpisodeGrid(chatId: number, chat: NvChatSession, page: number
   else await sendScreen(chatId, chat, text, rows);
 }
 
+/**
+ * 9.50 : sonde des qualités réelles AVEC cache de session (10 min) —
+ * factorisée : le flux interactif ET la demande directe partagent le même
+ * cache (une seule sonde réseau pour les deux).
+ */
+async function qualityScanFor(
+  chat: NvChatSession,
+  novabox: AnimeSession,
+  firstEpisode: number,
+  onProbe?: () => Promise<void>,
+): Promise<{ key: string; at: number; labels: string[]; sizesMB: Record<string, number>; hosts: string[] }> {
+  const cacheKey = `${novabox.selectedSeason?.name ?? ""}|${novabox.selectedLanguage ?? ""}|${firstEpisode}`;
+  const fresh = chat.qualityScan && chat.qualityScan.key === cacheKey && Date.now() - chat.qualityScan.at < 10 * 60_000;
+  if (fresh && chat.qualityScan) return chat.qualityScan;
+  if (onProbe) await onProbe();
+  const probed = await probeRealQualities(novabox, firstEpisode);
+  const scan = { key: cacheKey, at: Date.now(), ...probed };
+  chat.qualityScan = scan;
+  return scan;
+}
+
 async function showQualityScreen(chatId: number, chat: NvChatSession, messageId: number): Promise<void> {
   const novabox = chat.novabox;
   const sel = Array.from(chat.selected).sort((a, b) => a - b);
@@ -718,15 +955,9 @@ async function showQualityScreen(chatId: number, chat: NvChatSession, messageId:
 
   // 9.24 : les VRAIES résolutions de la source (sondées une fois, cachées
   // 10 min pour la saison/langue/épisode — l'aller-retour ne re-sonde pas).
-  const cacheKey = `${novabox.selectedSeason?.name ?? ""}|${novabox.selectedLanguage ?? ""}|${sel[0]}`;
-  const fresh = chat.qualityScan && chat.qualityScan.key === cacheKey && Date.now() - chat.qualityScan.at < 10 * 60_000;
-  let scan = fresh ? chat.qualityScan : undefined;
-  if (!scan) {
+  const scan = await qualityScanFor(chat, novabox, sel[0], async () => {
     await api.editMessageText(chatId, messageId, `${header}🔎 Inspection des flux réels de la source…`);
-    const probed = await probeRealQualities(novabox, sel[0]);
-    scan = { key: cacheKey, at: Date.now(), ...probed };
-    chat.qualityScan = scan;
-  }
+  });
 
   if (scan.labels.length > 0) {
     // Boutons = les qualités que la source SERT VRAIMENT (terrain 13/12 :
@@ -967,6 +1198,51 @@ async function runBatchTask(
     ]);
   }
   await editScreen(chatId, chat, messageId, lines.join("\n"), recapRows);
+
+  // 9.50 (Feature B) : l'historique porte désormais les RÉFÉRENCES réelles
+  // des épisodes livrés (tokens du coffre — pas de fichier copié, pas d'URL
+  // complète : elle se reconstruit depuis la config publique + le token).
+  const histEps = result.links.map((l) => ({
+    ep: l.epNum,
+    token: tokenOf(l.downloadUrl),
+    filename: l.filename,
+    sizeMB: l.sizeMB,
+    expiresAt: l.expiresAt,
+  }));
+
+  // 9.50 (Feature C) : page de lot — UNIQUEMENT pour un lot multi-épisodes
+  // avec au moins un succès (un épisode isolé a déjà sa fiche de lien
+  // individuelle ; un lot sans succès n'a rien à montrer). Manifeste
+  // persisté : la page survit au redémarrage du bot tant que les liens
+  // vivent ; chaque rendu REVALIDE les tokens (jamais de faux lien).
+  let batchId: string | undefined;
+  if (env.publicUrl && shouldSendBatchPage(sel.length, result.links.length)) {
+    try {
+      const manifest = buildBatchManifest({
+        jobId: result.jobId,
+        chatId,
+        title: params.animeTitle,
+        seasonName: params.seasonName,
+        seasonTag: params.seasonTag,
+        lang: params.lang,
+        quality,
+        links: result.links,
+        failed: result.failed,
+      });
+      pruneBatchManifests(); // borné : 30 lots, purgés 24 h après leur mort
+      // (le manifeste référence les tokens : pas d'URL privée loguée ici)
+      saveBatchManifest(manifest);
+      batchId = manifest.id;
+      await api.sendMessage(
+        chatId,
+        `${NV_MARK} 📦 <b>Tous les épisodes sont prêts !</b>\nUne page rassemble les ${result.links.length} lien(s) du lot :`,
+        inlineKeyboard([[{ text: "🌐 Ouvrir tous les téléchargements", url: batchPageUrl(env.publicUrl, manifest.id) }]]),
+      );
+    } catch (e: any) {
+      log(`page de lot impossible : ${String(e?.message || e)}`); // le lot reste livré
+    }
+  }
+
   recordDownload({
     title: params.animeTitle,
     season: params.seasonName,
@@ -974,7 +1250,11 @@ async function runBatchTask(
     quality,
     episodes: result.links.length,
     at: Date.now(),
-  }); // 9.32 : historique des lots terminés
+    chatId,
+    eps: histEps,
+    failedEps: result.failed,
+    batchId,
+  }); // 9.32/9.50 : historique des lots terminés + références d'épisodes
 
   chat.selected.clear();
   chat.awaitRange = false;
@@ -1687,16 +1967,103 @@ async function showHistory(chatId: number, chat: NvChatSession, tab: HistoryTab,
       ]);
     });
   } else {
-    if (history.downloads.length === 0) lines.push("", "Aucun lot terminé.");
-    else lines.push("", "<i>Lots les plus récents</i>");
-    history.downloads.slice(0, HIST_PER_TAB).forEach((e) => {
+    // 9.50 : liste SCOPÉE au chat (l'accès aux liens est validé côté
+    // serveur, jamais seulement par les boutons) + ouverture des liens.
+    const dls = listDownloadHistory(chatId).slice(0, HIST_PER_TAB);
+    if (dls.length === 0) lines.push("", "Aucun lot terminé.");
+    else lines.push("", "<i>Lots les plus récents — 🔗 ouvre les liens</i>");
+    dls.forEach((e, i) => {
       lines.push(`• ${esc(cut(e.title, 26))} · ${esc(cut(e.season, 14))} · ${langFlag(e.lang)} · ${e.episodes} ép. · ${e.quality}`);
+      rows.push([
+        { text: `🔗 ${truncate(cut(e.title, 24), 26)}`, callback_data: encodeCb({ scope: "histdl", index: i }) },
+      ]);
     });
   }
   if (safeTab !== "dl" && tabs.find((t) => t.id === safeTab)!.count > 0) {
     rows.push([{ text: "🗑 Effacer l'onglet", callback_data: encodeCb({ scope: "histclear" }) }]);
   }
   rows.push([{ text: "⬅️ Bibliothèque", callback_data: encodeCb({ scope: "library" }) }]);
+  const text = lines.join("\n");
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+/**
+ * 9.50 (Fast Track — Feature B) : liens d'un ANCIEN lot, épisode par épisode.
+ * Propriété vérifiée côté SERVEUR (chatId de l'entrée) ; chaque token est
+ * REVALIDÉ au rendu (coffre vivant + fichier présent) : expiré = affiché
+ * expiré, jamais de lien fabriqué. Anciens lots sans références : message
+ * honnête, métadonnées intactes.
+ */
+async function showHistoryDl(
+  chatId: number,
+  chat: NvChatSession,
+  index: number,
+  page: number,
+  messageId?: number,
+): Promise<void> {
+  const entry = listDownloadHistory(chatId)[index];
+  if (!entry) {
+    await api.sendMessage(chatId, "◆ Entrée d'historique expirée.");
+    return;
+  }
+  // Scopage propriété — côté serveur, deviner un index ne suffit pas.
+  if (entry.chatId != null && Number(entry.chatId) !== Number(chatId)) {
+    await api.sendMessage(chatId, "⛔ Ce téléchargement n'est pas accessible depuis ce compte.");
+    return;
+  }
+  const when = new Date(entry.at);
+  const dateStr = `${String(when.getDate()).padStart(2, "0")}/${String(when.getMonth() + 1).padStart(2, "0")} ${String(
+    when.getHours(),
+  ).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")}`;
+  const lines: string[] = [
+    `${NV_MARK} 🔗 <b>Liens du lot</b>`,
+    `<b>${esc(truncate(entry.title, 40))}</b> · ${esc(cut(entry.season, 18))}`,
+    `${langFlag(entry.lang)} · ${entry.quality} · ${entry.episodes} ép. livré(s) · ${dateStr}`,
+  ];
+  const rows: TgButton[][] = [];
+
+  const eps = entry.eps ?? [];
+  if (eps.length === 0) {
+    lines.push("", "🔗 Liens individuels indisponibles pour ce téléchargement ancien.", "<i>Redemande l'épisode au bot pour un lien frais.</i>");
+  } else if (!env.publicUrl) {
+    lines.push("", "⚠️ Liens indisponibles : NV_PUBLIC_URL n'est pas configuré.");
+  } else {
+    // 24 épisodes par écran (2 boutons/rangée), revalidés AU RENDU.
+    const PER_PAGE = 24;
+    const pages = Math.max(1, Math.ceil(eps.length / PER_PAGE));
+    const safePage = Math.max(0, Math.min(page, pages - 1));
+    const slice = eps.slice(safePage * PER_PAGE, safePage * PER_PAGE + PER_PAGE);
+    const expiredList: number[] = [];
+    for (const ref of slice) {
+      const alive = !!getTempDownload(ref.token); // TTL + fichier vérifiés
+      if (!alive) {
+        expiredList.push(ref.ep);
+        continue;
+      }
+      rows.push([
+        { text: `⬇️ E${ref.ep}`, url: episodeUrl(env.publicUrl, ref.token, "dl") },
+        { text: `▶️ E${ref.ep}`, url: episodeUrl(env.publicUrl, ref.token, "inline") },
+      ]);
+    }
+    if (expiredList.length > 0) {
+      lines.push("", `⏳ Expiré(s) : ${expiredList.map((n) => `E${n}`).join(", ")} — redemande-les au bot.`);
+    }
+    if ((entry.failedEps ?? []).length > 0) {
+      lines.push(`❌ Non livré(s) à l'époque : ${(entry.failedEps ?? []).map((n) => `E${n}`).join(", ")}.`);
+    }
+    if (pages > 1) {
+      lines.push("", `<i>Page ${safePage + 1}/${pages} — ${eps.length} lien(s) au total</i>`);
+      const nav: TgButton[] = [];
+      if (safePage > 0) nav.push({ text: "⏪", callback_data: encodeCb({ scope: "histdlpage", index, page: safePage - 1 }) });
+      if (safePage < pages - 1) nav.push({ text: "⏩", callback_data: encodeCb({ scope: "histdlpage", index, page: safePage + 1 }) });
+      if (nav.length > 0) rows.push(nav);
+    }
+  }
+  if (entry.batchId && env.publicUrl) {
+    rows.push([{ text: "🌐 Page du lot (tous les épisodes)", url: batchPageUrl(env.publicUrl, entry.batchId) }]);
+  }
+  rows.push([{ text: "⬅️ Historique", callback_data: encodeCb({ scope: "hist", tab: "dl" }) }]);
   const text = lines.join("\n");
   if (messageId) await editScreen(chatId, chat, messageId, text, rows);
   else await sendScreen(chatId, chat, text, rows);
@@ -1860,6 +2227,16 @@ if (chat.awaitRange) {
     chat.selected = new Set(episodes);
     chat.awaitRange = false;
     await showEpisodeGrid(chatId, chat, 0);
+    return;
+  }
+  // 9.50 (Fast Track — Feature A) : demande DIRECTE (« Black Clover S1 EP106
+  // 480p »). Le parseur est STRICT (marqueur d'épisode obligatoire) : un
+  // message anodin continue de partir en recherche normale. Les états
+  // d'attente (plage, recherche favoris) sont traités AVANT — jamais
+  // interceptés.
+  const direct = parseDirectRequest(trimmed);
+  if (direct) {
+    await runDirectDownload(chatId, chat, direct);
     return;
   }
   await startSearch(chatId, trimmed.slice(0, 80));
@@ -2153,6 +2530,14 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         else await api.sendMessage(chatId, "◆ Recherche expirée.");
         return;
       }
+      case "histdl":
+        await api.answerCallbackQuery(callbackId);
+        await showHistoryDl(chatId, chat, cb.index, 0, messageId);
+        return;
+      case "histdlpage":
+        await api.answerCallbackQuery(callbackId);
+        await showHistoryDl(chatId, chat, cb.index, cb.page, messageId);
+        return;
       case "histdel":
         deleteHistoryItem(chat.histTab ?? "view", cb.index);
         await api.answerCallbackQuery(callbackId, "Supprimé");
@@ -2219,6 +2604,23 @@ function landingPage(record: { filename: string; sizeBytes: number; mimeType: st
 function contentDisposition(filename: string): string {
   const ascii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+/**
+ * 9.50 (Feature C) : page publique d'un LOT — un seul manifeste persisté,
+ * chaque épisode REVALIDÉ au rendu (coffre vivant + fichier présent).
+ * Aucune extension de TTL ici : la page ne touche pas les liens, elle les
+ * liste. Id strictement validé (32 hex) — pas de sondage de chemins.
+ */
+function serveBatchPage(id: string, res: http.ServerResponse): void {
+  const manifest = getBatchManifest(id);
+  if (!manifest) {
+    res.writeHead(404, { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-cache, no-store, must-revalidate" });
+    res.end(batchPageNotFoundHtml());
+    return;
+  }
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-cache, no-store, must-revalidate" });
+  res.end(renderBatchPage(manifest, env.publicUrl));
 }
 
 function serveToken(token: string, req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -2316,6 +2718,13 @@ const server = http.createServer((req, res) => {
   const media = /^\/(?:d|api\/media\/download)\/([0-9a-f]{16,64})$/.exec(url.pathname);
   if (media) {
     serveToken(media[1], req, res);
+    return;
+  }
+  // 9.50 : page de lot (manifeste — jamais un token média, alphanumérique
+  // distinct ; les deux alphabets se recouvrent, les FONCTIONS diffèrent).
+  const batch = /^\/b\/([0-9a-f]{16,64})$/.exec(url.pathname);
+  if (batch) {
+    serveBatchPage(batch[1], res);
     return;
   }
   res.writeHead(404, { "content-type": "application/json" });

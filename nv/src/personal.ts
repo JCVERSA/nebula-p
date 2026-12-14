@@ -31,10 +31,45 @@ export interface FavoriteEntry {
   addedAt: number;
 }
 
+export interface HistoryEpisodeRef {
+  /** Numéro d'épisode dans la saison du lot. */
+  ep: number;
+  /** Token du coffre (tempDownloadManager) — la clé, pas l'URL complète. */
+  token: string;
+  filename: string;
+  sizeMB: number;
+  /** Expiration constatée à la livraison (le coffre reste la vérité). */
+  expiresAt: number;
+}
+
+/**
+ * 9.50 (Fast Track — liens individuels en Historique) : un lot terminé peut
+ * désormais porter ses RÉFÉRENCES d'épisodes (tokens du coffre) + le lien
+ * vers sa page de lot. TOUS les champs sont optionnels : les entrées
+ * anciennes restent valides et affichées (liens marqués indisponibles,
+ * jamais fabriqués).
+ */
+export interface HistoryDownloadEntry {
+  title: string;
+  season: string;
+  lang: string;
+  quality: string;
+  episodes: number;
+  at: number;
+  /** Propriétaire (nouvelles entrées) — les anciennes n'en ont pas. */
+  chatId?: number;
+  /** Identifiant de la page de lot (batchpages), si créée. */
+  batchId?: string;
+  /** Références des épisodes livrés (tokens coffre — pas de fichier copié). */
+  eps?: HistoryEpisodeRef[];
+  /** Épisodes échoués du lot (affichés comme indisponibles). */
+  failedEps?: number[];
+}
+
 export interface HistoryData {
   searches: { q: string; at: number }[];
   views: { chatId: number; title: string; url: string; posterUrl?: string | null; at: number }[];
-  downloads: { title: string; season: string; lang: string; quality: string; episodes: number; at: number }[];
+  downloads: HistoryDownloadEntry[];
 }
 
 export type HistoryTab = "search" | "view" | "dl";
@@ -134,6 +169,16 @@ export function recordDownload(dl: HistoryData["downloads"][number]): void {
   const data = listHistory();
   data.downloads = [{ ...dl, at: Date.now() }, ...data.downloads].slice(0, DOWNLOADS_CAP);
   writeJson(historyFile(), data);
+}
+
+/**
+ * 9.50 : téléchargements d'un chat — SCOPAGE propriétaire côté serveur (une
+ * entrée d'un autre chat n'est JAMAIS retournée, deviner un index ne suffit
+ * pas). Les entrées ANCiENNES (sans chatId) restent visibles : le bot nv est
+ * privé (NV_OWNER_ID unique) donc elles appartiennent de facto à l'owner.
+ */
+export function listDownloadHistory(chatId: number): HistoryDownloadEntry[] {
+  return listHistory().downloads.filter((e) => e.chatId == null || Number(e.chatId) === Number(chatId));
 }
 
 /** Supprime UN élément d'un onglet (index dans la liste courante). */
