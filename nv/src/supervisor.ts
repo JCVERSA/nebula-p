@@ -276,6 +276,11 @@ async function botLiveStatus(): Promise<{ health: any | null; downloads: any | n
       });
     });
   const health = await fetchOne("/api/health");
+  // 9.49 : le bot répond sur son HTTP interne → il est opérationnel.
+  // « running » était déclaré mais jamais assigné : l'état restait
+  // « starting » à vie après le spawn (dashboard : « Démarrage » permanent
+  // alors que santé, PID et uptime prouvent le contraire).
+  if (health && bot.state === "starting") bot.state = "running";
   const downloads = await fetchOne("/api/downloads");
   return { health, downloads };
 }

@@ -781,7 +781,8 @@
     running: { cls: "ok", pill: "ok", txt: "En ligne" },
     stopped: { cls: "bad", pill: "bad", txt: "Arrêté" },
     starting: { cls: "warn", pill: "warn", txt: "Démarrage" },
-    updating: { cls: "warn", pill: "warn", txt: "Mise à jour" }
+    updating: { cls: "warn", pill: "warn", txt: "Mise à jour" },
+    backoff: { cls: "warn", pill: "warn", txt: "Relance auto" }
   };
   var lastStatusJson = "";
   function setPill(sel, txt, cls) {
@@ -791,7 +792,20 @@
     if (span) span.textContent = txt;
     else p.appendChild(el("span", null, txt));
   }
+  var curBotState = "";
+  /* Boutons de contrôle cohérents avec l'état réel (9.49) :
+     « Démarrer » sur un bot lancé = no-op serveur + toast trompeur ;
+     « Arrêter/Redémarrer » sur un bot arrêté n'a pas de sens. */
+  function applyBotButtons() {
+    var s = curBotState;
+    var busy = s === "starting" || s === "updating";
+    var set = function (id, dis) { var b = $(id); if (b) b.disabled = dis; };
+    set("#btnStart", s === "running" || busy);
+    set("#btnStop", s === "stopped" || busy);
+    set("#btnRestart", s === "stopped" || busy);
+  }
   function renderBotState(state) {
+    curBotState = state || "";
     var meta = BOT_STATES[state] || { cls: "warn", pill: "warn", txt: state || "—" };
     setPill("#botPill", meta.txt, meta.pill);
     var v = $("#ovState");
@@ -800,6 +814,7 @@
     if (fd) fd.className = "dot " + meta.cls;
     var op = $("#ovBotPill");
     if (op) { op.className = "pill " + meta.pill; $("#ovBotPillTxt").textContent = meta.txt; }
+    applyBotButtons();
   }
   function jobRow(item) {
     var row = el("div", "list-row");
@@ -1103,7 +1118,7 @@
         else toast("⚠ " + ((res.d && res.d.error) || "Action refusée."), "bad");
       })
       .catch(function () { toast("⚠ Action impossible (réseau).", "bad"); })
-      .finally(function () { btn.disabled = false; });
+      .finally(function () { applyBotButtons(); });
   }
   $("#btnStart").addEventListener("click", function (e) { action("/api/bot/start", e.currentTarget); });
   $("#btnStop").addEventListener("click", function (e) { action("/api/bot/stop", e.currentTarget, "Arrêter le bot ?"); });
