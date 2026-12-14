@@ -181,6 +181,38 @@ export function listDownloadHistory(chatId: number): HistoryDownloadEntry[] {
   return listHistory().downloads.filter((e) => e.chatId == null || Number(e.chatId) === Number(chatId));
 }
 
+// ─── 9.51 (audit B5) : résolution STABLE par horodatage ─────────────────────
+// Les callbacks d'historique référencent l'`at` de l'entrée (horodatage de
+// création, unique) au lieu de sa position : un lot qui se termine ou une
+// recherche qui s'ajoute pendant que l'écran est ouvert ne décale PLUS les
+// clics (l'indice glissait d'une ligne → mauvaise entrée ouverte/supprimée).
+
+/** Recherche par horodatage exact (boutons récents) — pur. */
+export function findSearchByAt(at: number): { q: string } | undefined {
+  return listHistory().searches.find((e) => Number(e.at) === Number(at));
+}
+
+export function findViewByAt(at: number): { title: string; url: string } | undefined {
+  return listHistory().views.find((e) => Number(e.at) === Number(at));
+}
+
+/** Lot d'un chat par horodatage (scopage propriétaire conservé). */
+export function findDownloadByAt(chatId: number, at: number): HistoryDownloadEntry | undefined {
+  return listDownloadHistory(chatId).find((e) => Number(e.at) === Number(at));
+}
+
+/** Supprime UN élément d'un onglet par horodatage (retourne false si absent). */
+export function deleteHistoryByAt(tab: "search" | "view", at: number): boolean {
+  const data = listHistory();
+  const before = tab === "search" ? data.searches.length : data.views.length;
+  if (tab === "search") data.searches = data.searches.filter((e) => Number(e.at) !== Number(at));
+  else data.views = data.views.filter((e) => Number(e.at) !== Number(at));
+  const after = tab === "search" ? data.searches.length : data.views.length;
+  if (after === before) return false;
+  writeJson(historyFile(), data);
+  return true;
+}
+
 /** Supprime UN élément d'un onglet (index dans la liste courante). */
 export function deleteHistoryItem(tab: HistoryTab, index: number): void {
   const data = listHistory();

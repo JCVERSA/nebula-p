@@ -1,5 +1,3 @@
-import http from "http";
-import fs from "fs";
 import {
   TelegramApi,
   TelegramError,
@@ -8,6 +6,7 @@ import {
   hiddenReplyMarkup,
   inlineKeyboard,
   menuReplyMarkup,
+  nextPollDelayMs,
 } from "./tg.js";
 import { isOwnerFrom } from "./access.js";
 import { ensureNvDirs, nvEnvFile } from "./paths.js";
@@ -44,7 +43,7 @@ import {
   nvRecentJobs,
   runNvBatch,
 } from "./delivery.js";
-import { getTempDownload, listTempRecords, touchTempDownload } from "../../src/bot/tempDownloadManager.js";
+import { getLinkTtlMinutes, getTempDownload, listTempRecords, peekTempDownload, touchTempDownload } from "../../src/bot/tempDownloadManager.js";
 import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamExtractor.js";
 import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot } from "./ui.js";
 import { loadSettings, saveSettings, type NvSettings } from "./store.js";
@@ -73,7 +72,11 @@ import {
   formatFromSeasonName,
   listFavorites,
   clearHistory,
+  deleteHistoryByAt,
   deleteHistoryItem,
+  findDownloadByAt,
+  findSearchByAt,
+  findViewByAt,
   listDownloadHistory,
   listHistory,
   recordDownload,
@@ -86,14 +89,13 @@ import {
 } from "./personal.js";
 import { fetchAnimePoster } from "./poster.js";
 import { parseDirectRequest, type DirectRequest } from "./directdl.js";
+import { startBotServer } from "./botserver.js";
 import {
-  batchPageNotFoundHtml,
   batchPageUrl,
   buildBatchManifest,
   episodeUrl,
   getBatchManifest,
   pruneBatchManifests,
-  renderBatchPage,
   saveBatchManifest,
   shouldSendBatchPage,
   tokenOf,
@@ -176,6 +178,8 @@ interface NvChatSession {
   batchInFlight?: boolean;
   /** 9.26 (phase 3) : fiche ouverte via 🎲 Random → bouton « autre pioche ». */
   randomPulse?: boolean;
+  /** 9.51 (audit B9) : livraisons Telegram échouées du lot courant (recap honnête). */
+  deliveryFailures?: number;
   /** Dernières pioches (évite de retomber sur le même animé). */
   lastRandomPicks: string[];
   /** 9.26 (phase 4) : liste de suivis rendue à l'écran (index des boutons). */
@@ -963,8 +967,8 @@ async function showQualityScreen(chatId: number, chat: NvChatSession, messageId:
     // Boutons = les qualités que la source SERT VRAIMENT (terrain 13/12 :
     // « un seul flux 1080P servi » → un seul bouton, étiquette honnête).
     const buttons = scan.labels.map((label) => {
-      const size = scan!.sizesMB[label];
-      const text = scan!.labels.length === 1
+      const size = scan.sizesMB[label];
+      const text = scan.labels.length === 1
         ? `${qualityDot(label)} ${label}${size ? ` · ${fmtMB(size)}` : ""} (seul flux servi)`
         : `${qualityDot(label)} ${label}${size ? ` · ${fmtMB(size)}` : ""}`;
       return { text, callback_data: encodeCb({ scope: "dl", quality: label }) };
@@ -976,7 +980,7 @@ async function showQualityScreen(chatId: number, chat: NvChatSession, messageId:
       scan.labels.length === 1
         ? `Qualité réelle de la source : <b>${scan.labels[0]}</b> — la source ne sert qu'UN flux pour cet épisode.\n<i>L'étiquette du fichier livré sera exacte.</i>`
         : `Qualités réellement servies par la source (sondées) :\n${scan.labels
-            .map((l) => `${qualityDot(l)} <b>${l}</b>${scan!.sizesMB[l] ? ` — ~${fmtMB(scan!.sizesMB[l])}` : ""}`)
+            .map((l) => `${qualityDot(l)} <b>${l}</b>${scan.sizesMB[l] ? ` — ~${fmtMB(scan.sizesMB[l])}` : ""}`)
             .join("\n")}`;
     await editScreen(chatId, chat, messageId, `${header}Quelle qualité ?\n${qualityText}`, rows);
     return;
@@ -1090,6 +1094,7 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
   // fond garde les mêmes mécanismes (job, garde mémoire/disque, livraison au
   // fil de l'eau) ; les envois Telegram restent sérialisés par la file tg.ts.
   chat.batchInFlight = true;
+  chat.deliveryFailures = 0; // 9.51 (audit B9) : compteur du lot courant
   // 9.45 : catalogue DLE — les joueurs des épisodes CHOISIS sont résolus
   // MAINTENANT (une requête API → miroirs par hébergeur, listes 1..3) : le
   // moteur de téléchargement reçoit exactement les mêmes listes de miroirs
@@ -1153,7 +1158,11 @@ async function runBatchTask(
       },
       onEpisode: (outcome) => {
         if (outcome.kind === "link") delivered += 1;
-        void deliverOutcome(chatId, header, messageId, outcome);
+        void deliverOutcome(chatId, header, messageId, outcome).then((sent) => {
+          // 9.51 (audit B9) : un épisode peut être « enregistré » (lien vivant)
+          // sans que son MESSAGE soit parti — compté, affiché honnêtement.
+          if (!sent) chat.deliveryFailures = (chat.deliveryFailures ?? 0) + 1;
+        });
       },
     },
   );
@@ -1186,7 +1195,13 @@ async function runBatchTask(
   if (result.failed.length > 0) {
     lines.push(`❌ Échoués : ${result.failed.map((n) => epTag(n)).join(", ")} — la source les refuse pour le moment.`);
   }
-  lines.push(`🔗 Liens valables 30 min — chaque téléchargement relance le délai.`);
+  // 9.51 (audit B8) : la valeur affichée suit la configuration RÉELLE
+  // (NEBULA_LINK_TTL_MIN, bornée [5, 120] par le coffre) — plus de « 30 min »
+  // figé qui mentait si l'owner avait réglé autre chose.
+  if ((chat.deliveryFailures ?? 0) > 0) {
+    lines.push(`⚠️ ${chat.deliveryFailures} message(s) non envoyé(s) (Telegram) — les épisodes sont PRÊTS : reprends leurs liens depuis l'historique (🔗).`);
+  }
+  lines.push(`🔗 Liens valables ${getLinkTtlMinutes()} min — chaque téléchargement relance le délai.`);
   // 9.32 (phase 7) : relance RÉELLE des échoués (même moteur, mêmes
   // protections). L'annulation/pause n'est pas supportée par le moteur
   // novabox — aucun bouton simulé.
@@ -1283,17 +1298,20 @@ async function deliverOutcome(
   header: string,
   messageId: number,
   outcome: NvEpisodeOutcome,
-): Promise<void> {
+): Promise<boolean> {
+  // 9.51 (audit B9) : rend VRAI si l'épisode est parti, FAUX sinon — le récap
+  // peut enfin distinguer « lien enregistré » de « message réellement reçu ».
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       await deliverOutcomeOnce(chatId, header, messageId, outcome);
-      return;
+      return true;
     } catch (e: any) {
       const tag = outcome.kind === "link" || outcome.kind === "fail" ? epTag(outcome.epNum) : "?";
       log(`livraison ${tag} : tentative ${attempt}/2 échouée — ${String(e?.message || e)}`);
       if (attempt < 2) await new Promise((r) => setTimeout(r, 12_000));
     }
   }
+  return false;
 }
 
 async function deliverOutcomeOnce(
@@ -1809,7 +1827,19 @@ const inlineSearchCache = new Map<string, { at: number; items: InlineAnime[] }>(
 
 /** Deadline douce : rend `fallback` si la promesse traîne (inline = rapide). */
 async function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
-  return Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
+  // 9.51 (audit P-5) : le minuteur est ANNULÉ (avant, il restait armé — et
+  // la promesse perdante continuait de courir pour rien après la course).
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<T>((r) => {
+        timer = setTimeout(() => r(fallback), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -1925,10 +1955,12 @@ const HIST_PER_TAB = 8;
 
 async function showHistory(chatId: number, chat: NvChatSession, tab: HistoryTab, messageId?: number, confirmClear = false): Promise<void> {
   const history = listHistory();
+  // 9.51 (audit F7) : le compteur « Lots » est SCOPÉ au chat comme la
+  // liste (avant : total global ≠ liste affichée).
   const tabs: { id: HistoryTab; label: string; count: number }[] = [
     { id: "search", label: "🔎 Recherches", count: history.searches.length },
     { id: "view", label: "👁 Consultés", count: history.views.length },
-    { id: "dl", label: "⬇️ Lots", count: history.downloads.length },
+    { id: "dl", label: "⬇️ Lots", count: listDownloadHistory(chatId).length },
   ];
   const safeTab = tabs.some((t) => t.id === tab) ? tab : "view";
   chat.histTab = safeTab;
@@ -1938,7 +1970,7 @@ async function showHistory(chatId: number, chat: NvChatSession, tab: HistoryTab,
   if (confirmClear) {
     lines.push("", "🗑 <b>Effacer tout cet onglet ?</b>", "<i>Action immédiate et irréversible.</i>");
     rows.push([
-      { text: "🔴 Effacer", callback_data: encodeCb({ scope: "histclear!" } as never) },
+      { text: "🔴 Effacer", callback_data: encodeCb({ scope: "histclear!" }) },
       { text: "Annuler", callback_data: encodeCb({ scope: "hist", tab: safeTab }) },
     ]);
     rows.push([{ text: "⬅️ Bibliothèque", callback_data: encodeCb({ scope: "library" }) }]);
@@ -1951,19 +1983,21 @@ async function showHistory(chatId: number, chat: NvChatSession, tab: HistoryTab,
   if (safeTab === "search") {
     if (history.searches.length === 0) lines.push("", "Aucune recherche enregistrée.");
     else lines.push("", "<i>↻ relance la recherche · ✖ supprime</i>");
-    history.searches.slice(0, HIST_PER_TAB).forEach((e, i) => {
+    history.searches.slice(0, HIST_PER_TAB).forEach((e) => {
+      // 9.51 (audit B5) : identifiant STABLE (at) — l'ajout d'une recherche
+      // pendant l'affichage ne décale plus les clics.
       rows.push([
-        { text: truncate(`↻ ${e.q}`, 32), callback_data: encodeCb({ scope: "histsearch", index: i }) },
-        { text: "✖", callback_data: encodeCb({ scope: "histdel", index: i }) },
+        { text: truncate(`↻ ${e.q}`, 32), callback_data: encodeCb({ scope: "histsearch", at: e.at }) },
+        { text: "✖", callback_data: encodeCb({ scope: "histdel", tab: "search", at: e.at }) },
       ]);
     });
   } else if (safeTab === "view") {
     if (history.views.length === 0) lines.push("", "Aucun animé consulté.");
     else lines.push("", "<i>▶ ouvre la fiche · ✖ supprime</i>");
-    history.views.slice(0, HIST_PER_TAB).forEach((e, i) => {
+    history.views.slice(0, HIST_PER_TAB).forEach((e) => {
       rows.push([
-        { text: truncate(`▶ ${e.title}`, 32), callback_data: encodeCb({ scope: "histopen", index: i }) },
-        { text: "✖", callback_data: encodeCb({ scope: "histdel", index: i }) },
+        { text: truncate(`▶ ${e.title}`, 32), callback_data: encodeCb({ scope: "histopen", at: e.at }) },
+        { text: "✖", callback_data: encodeCb({ scope: "histdel", tab: "view", at: e.at }) },
       ]);
     });
   } else {
@@ -1972,10 +2006,12 @@ async function showHistory(chatId: number, chat: NvChatSession, tab: HistoryTab,
     const dls = listDownloadHistory(chatId).slice(0, HIST_PER_TAB);
     if (dls.length === 0) lines.push("", "Aucun lot terminé.");
     else lines.push("", "<i>Lots les plus récents — 🔗 ouvre les liens</i>");
-    dls.forEach((e, i) => {
+    dls.forEach((e) => {
       lines.push(`• ${esc(cut(e.title, 26))} · ${esc(cut(e.season, 14))} · ${langFlag(e.lang)} · ${e.episodes} ép. · ${e.quality}`);
+      // 9.51 (audit B5) : un lot qui SE TERMINE pendant l'affichage unshift
+      // les entrées — l'indice glissait vers le MAUVAIS lot ; l'`at` est stable.
       rows.push([
-        { text: `🔗 ${truncate(cut(e.title, 24), 26)}`, callback_data: encodeCb({ scope: "histdl", index: i }) },
+        { text: `🔗 ${truncate(cut(e.title, 24), 26)}`, callback_data: encodeCb({ scope: "histdl", at: e.at }) },
       ]);
     });
   }
@@ -1998,11 +2034,13 @@ async function showHistory(chatId: number, chat: NvChatSession, tab: HistoryTab,
 async function showHistoryDl(
   chatId: number,
   chat: NvChatSession,
-  index: number,
+  /** 9.51 (audit B5) : identifiant stable `at` — ou indice legacy. */
+  ref: { at?: number; index?: number },
   page: number,
   messageId?: number,
 ): Promise<void> {
-  const entry = listDownloadHistory(chatId)[index];
+  const scoped = listDownloadHistory(chatId);
+  const entry = ref.at != null ? findDownloadByAt(chatId, ref.at) : scoped[ref.index ?? -1];
   if (!entry) {
     await api.sendMessage(chatId, "◆ Entrée d'historique expirée.");
     return;
@@ -2036,7 +2074,9 @@ async function showHistoryDl(
     const slice = eps.slice(safePage * PER_PAGE, safePage * PER_PAGE + PER_PAGE);
     const expiredList: number[] = [];
     for (const ref of slice) {
-      const alive = !!getTempDownload(ref.token); // TTL + fichier vérifiés
+      // 9.51 (audit B4) : PEEK (pur) — afficher un état ne compte plus comme
+      // un téléchargement (downloadCount) et ne purge plus le record.
+      const alive = !!peekTempDownload(ref.token); // TTL + fichier vérifiés
       if (!alive) {
         expiredList.push(ref.ep);
         continue;
@@ -2055,8 +2095,8 @@ async function showHistoryDl(
     if (pages > 1) {
       lines.push("", `<i>Page ${safePage + 1}/${pages} — ${eps.length} lien(s) au total</i>`);
       const nav: TgButton[] = [];
-      if (safePage > 0) nav.push({ text: "⏪", callback_data: encodeCb({ scope: "histdlpage", index, page: safePage - 1 }) });
-      if (safePage < pages - 1) nav.push({ text: "⏩", callback_data: encodeCb({ scope: "histdlpage", index, page: safePage + 1 }) });
+      if (safePage > 0) nav.push({ text: "⏪", callback_data: encodeCb({ scope: "histdlpage", at: entry.at, index: ref.index, page: safePage - 1 }) });
+      if (safePage < pages - 1) nav.push({ text: "⏩", callback_data: encodeCb({ scope: "histdlpage", at: entry.at, index: ref.index, page: safePage + 1 }) });
       if (nav.length > 0) rows.push(nav);
     }
   }
@@ -2113,9 +2153,9 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
         return;
       }
       const rows: TgButton[][] = [];
-      const buttons = recent.map((e, i) => ({
+      const buttons = recent.map((e) => ({
         text: truncate(`↻ ${e.q}`, 30),
-        callback_data: encodeCb({ scope: "histsearch", index: i }),
+        callback_data: encodeCb({ scope: "histsearch", at: e.at }),
       }));
       for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
       await sendScreen(chatId, chat, `${NV_MARK} 🔎 <b>Rechercher</b>\n<i>Tes dernières recherches — ou envoie un nouveau titre :</i>`, rows);
@@ -2517,14 +2557,16 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         await showHistory(chatId, chat, cb.tab, messageId);
         return;
       case "histopen": {
-        const entry = listHistory().views[cb.index];
+        // 9.51 (audit B5) : `at` stable si présent, indice legacy sinon (les
+        // VIEUX boutons restent cliquables — dégradation gracieuse).
+        const entry = cb.at != null ? findViewByAt(cb.at) : listHistory().views[cb.index ?? -1];
         await api.answerCallbackQuery(callbackId);
         if (entry) await selectAnime(chatId, chat, { title: entry.title, url: entry.url });
         else await api.sendMessage(chatId, "◆ Entrée d'historique expirée.");
         return;
       }
       case "histsearch": {
-        const entry = listHistory().searches[cb.index];
+        const entry = cb.at != null ? findSearchByAt(cb.at) : listHistory().searches[cb.index ?? -1];
         await api.answerCallbackQuery(callbackId);
         if (entry) await startSearch(chatId, entry.q);
         else await api.sendMessage(chatId, "◆ Recherche expirée.");
@@ -2532,17 +2574,21 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
       }
       case "histdl":
         await api.answerCallbackQuery(callbackId);
-        await showHistoryDl(chatId, chat, cb.index, 0, messageId);
+        await showHistoryDl(chatId, chat, { at: cb.at, index: cb.index }, 0, messageId);
         return;
       case "histdlpage":
         await api.answerCallbackQuery(callbackId);
-        await showHistoryDl(chatId, chat, cb.index, cb.page, messageId);
+        await showHistoryDl(chatId, chat, { at: cb.at, index: cb.index }, cb.page, messageId);
         return;
-      case "histdel":
-        deleteHistoryItem(chat.histTab ?? "view", cb.index);
-        await api.answerCallbackQuery(callbackId, "Supprimé");
+      case "histdel": {
+        const removed =
+          cb.at != null && cb.tab
+            ? deleteHistoryByAt(cb.tab, cb.at)
+            : deleteHistoryItem(chat.histTab ?? "view", cb.index ?? -1);
+        await api.answerCallbackQuery(callbackId, removed ? "Supprimé" : "Déjà supprimé");
         await showHistory(chatId, chat, chat.histTab ?? "view", messageId);
         return;
+      }
       case "histclear":
         await api.answerCallbackQuery(callbackId);
         await showHistory(chatId, chat, chat.histTab ?? "view", messageId, true);
@@ -2591,148 +2637,20 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
 // HTTP interne : santé, file (dashboard) et COFFRE /api/media/download/<token>
 // (portage du handler Nebula : TTL glissant, page de garde navigateur,
 // ?dl=1 fichier brut, ?inline=true lecture, requêtes Range)
+// 9.51 (audit 4.1/4.2) : le serveur vit dans botserver.ts, avec ses
+// dépendances INJECTÉES — il devient testable unitairement (routes /b/,
+// /d/, ranges, landing) sans Telegram ni moteur réel.
 // ─────────────────────────────────────────────────────────────────────────────
 
-function landingPage(record: { filename: string; sizeBytes: number; mimeType: string }): string {
-  const sizeMB = (record.sizeBytes / 1048576).toFixed(1).replace(".", ",");
-  const safe = String(record.filename).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const isVideo = String(record.mimeType || "").startsWith("video/");
-  const playBtn = isVideo ? `<a class="play" href="?inline=true">▶️ Lire dans le navigateur</a>` : "";
-  return `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${safe} — nv</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b0b0c;color:#f4f4f5;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}.card{background:#141416;border:1px solid #26262a;border-radius:14px;padding:36px;max-width:520px;width:100%;text-align:center}h1{color:#a2e3cb;font-size:20px;word-break:break-all;margin:0 0 6px}.meta{color:#a1a1aa;font-size:14px;margin-bottom:26px}a.btn{display:block;padding:14px;border-radius:10px;text-decoration:none;font-weight:600;font-size:16px;background:#a2e3cb;color:#0b0b0c}a.play{display:block;margin-top:12px;padding:12px;border-radius:10px;text-decoration:none;font-weight:600;background:#1e1e22;color:#a2e3cb;border:1px solid #26262a}</style></head><body><div class="card"><div style="font-size:44px">🎬</div><h1>${safe}</h1><p class="meta">${sizeMB} Mo · lien temporaire (30 min glissantes)</p><a class="btn" href="?dl=1">⬇️ Télécharger</a>${playBtn}</div></body></html>`;
-}
-
-function contentDisposition(filename: string): string {
-  const ascii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
-}
-
-/**
- * 9.50 (Feature C) : page publique d'un LOT — un seul manifeste persisté,
- * chaque épisode REVALIDÉ au rendu (coffre vivant + fichier présent).
- * Aucune extension de TTL ici : la page ne touche pas les liens, elle les
- * liste. Id strictement validé (32 hex) — pas de sondage de chemins.
- */
-function serveBatchPage(id: string, res: http.ServerResponse): void {
-  const manifest = getBatchManifest(id);
-  if (!manifest) {
-    res.writeHead(404, { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-cache, no-store, must-revalidate" });
-    res.end(batchPageNotFoundHtml());
-    return;
-  }
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-cache, no-store, must-revalidate" });
-  res.end(renderBatchPage(manifest, env.publicUrl));
-}
-
-function serveToken(token: string, req: http.IncomingMessage, res: http.ServerResponse): void {
-  const record = getTempDownload(token); // expire → nettoyage immédiat + null
-  if (!record || !fs.existsSync(record.filePath)) {
-    res.writeHead(410, { "content-type": "text/html; charset=utf-8" });
-    res.end("<h1>⏳ Lien expiré</h1><p>Demande un nouveau téléchargement au bot.</p>");
-    return;
-  }
-  // 8.83 : chaque téléchargement (GET/HEAD, ranges inclus) relance le TTL.
-  touchTempDownload(token);
-
-  const url = new URL(req.url || "/", "http://local");
-  const wantsDownload = url.searchParams.get("dl") !== null;
-  const wantsInline = url.searchParams.get("inline") !== null;
-  const wantsLanding =
-    req.method === "GET" && !wantsDownload && !wantsInline && !req.headers.range && String(req.headers.accept || "").includes("text/html");
-  if (wantsLanding) {
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(landingPage(record));
-    return;
-  }
-
-  let fileSize = record.sizeBytes;
-  try {
-    fileSize = fs.statSync(record.filePath).size;
-  } catch {}
-  res.setHeader("Accept-Ranges", "bytes");
-  res.setHeader("Content-Type", record.mimeType || "video/mp4");
-  res.setHeader("Cache-Control", "private, no-cache, no-store, must-revalidate");
-  if (wantsDownload) res.setHeader("Content-Disposition", contentDisposition(record.filename));
-  const range = req.headers.range;
-  if (range) {
-    const parts = range.replace("bytes=", "").split("-");
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-    if (isNaN(start) || start >= fileSize || start > end) {
-      res.writeHead(416, { "Content-Range": `bytes */${fileSize}` });
-      res.end();
-      return;
-    }
-    res.writeHead(206, { "Content-Range": `bytes ${start}-${end}/${fileSize}`, "Content-Length": end - start + 1 });
-    fs.createReadStream(record.filePath, { start, end }).pipe(res);
-    return;
-  }
-  res.setHeader("Content-Length", fileSize);
-  if (req.method === "HEAD") {
-    res.writeHead(200);
-    res.end();
-    return;
-  }
-  res.writeHead(200);
-  fs.createReadStream(record.filePath).pipe(res);
-}
-
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url || "/", "http://local");
-  if (url.pathname === "/api/health") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ status: "ok", app: "nv-bot", pid: process.pid, uptimeSeconds: Math.floor(process.uptime()) }));
-    return;
-  }
-  if (url.pathname === "/api/downloads") {
-    // Format dashboard : current/queued/recent/links (les jobs réels novabox).
-    const jobs = nvRecentJobs();
-    const running = jobs.find((j) => j.status === "downloading" || j.status === "packaging") ?? null;
-    const current = running
-      ? (() => {
-          const ep = running.episodes.find((e) => e.status === "downloading") ?? running.episodes.find((e) => e.status === "pending");
-          return ep
-            ? { id: `${running.id}:${ep.epNum}`, label: `${running.animeTitle} — E${ep.epNum}`, state: "running", percent: ep.progressPercent }
-            : null;
-        })()
-      : null;
-    const queued = running
-      ? running.episodes.filter((e) => e.status === "pending").map((e) => ({ id: `${running.id}:${e.epNum}`, label: `E${e.epNum}`, state: "queued" as const, percent: 0 }))
-      : [];
-    const recent = jobs.map((j) => ({
-      id: j.id,
-      label: `${j.animeTitle} — ${j.season} (${j.totalEpisodes} ép.)`,
-      state: j.status === "completed" ? "done" : j.status === "failed" ? "failed" : "running",
-      percent: Math.round((j.episodes.filter((e) => e.status === "completed").length / Math.max(1, j.totalEpisodes)) * 100),
-    }));
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(
-      JSON.stringify({
-        current,
-        queued,
-        recent,
-        links: listTempRecords().map((l) => ({ filename: l.filename, expiresAt: l.expiresAt, downloadCount: l.downloadCount })),
-      }),
-    );
-    return;
-  }
-  const media = /^\/(?:d|api\/media\/download)\/([0-9a-f]{16,64})$/.exec(url.pathname);
-  if (media) {
-    serveToken(media[1], req, res);
-    return;
-  }
-  // 9.50 : page de lot (manifeste — jamais un token média, alphanumérique
-  // distinct ; les deux alphabets se recouvrent, les FONCTIONS diffèrent).
-  const batch = /^\/b\/([0-9a-f]{16,64})$/.exec(url.pathname);
-  if (batch) {
-    serveBatchPage(batch[1], res);
-    return;
-  }
-  res.writeHead(404, { "content-type": "application/json" });
-  res.end(JSON.stringify({ error: "not found" }));
-});
-
-server.listen(env.mediaPort, "127.0.0.1", () => {
-  log(`HTTP interne prêt sur 127.0.0.1:${env.mediaPort}`);
+const server = startBotServer({
+  mediaPort: env.mediaPort,
+  publicUrl: env.publicUrl,
+  getTempDownload,
+  touchTempDownload,
+  getBatchManifest,
+  recentJobs: nvRecentJobs,
+  listTempRecords,
+  log,
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2810,8 +2728,32 @@ async function main(): Promise<void> {
   setTimeout(() => void watchlistTick(), WATCH_FIRST_TICK_MS).unref();
   setInterval(() => void watchlistTick(), WATCH_TICK_MS);
   log(`suivis : ${listWatch().length} animé(s) sous surveillance (vérification toutes les 30 min)`);
+  // 9.51 (audit B1 — P1.A) : backoff sur échecs de polling CONSÉCUTIFS.
+  // Avant : pollUpdates avalait toute erreur → la boucle tournait à vide en
+  // rafale (réseau coupé = une requête HTTPS par tour) SANS une ligne de log.
+  // Maintenant : cause loggée (1er échec puis 1 fois sur 10), pause
+  // exponentielle 3 s → 60 s, rétablissement annoncé. L'ordre des updates et
+  // la gestion d'offset restent dans pollUpdates, inchangés — un échec
+  // passager n'arrête JAMAIS le bot.
+  let pollFails = 0;
   while (!stopping) {
-    const updates = await api.pollUpdates(25);
+    let updates: TgUpdate[] | null = null;
+    try {
+      updates = await api.pollUpdates(25);
+    } catch (e: any) {
+      updates = null;
+      pollFails += 1;
+      const delay = nextPollDelayMs(pollFails);
+      if (pollFails === 1 || pollFails % 10 === 0) {
+        log(`getUpdates échec n°${pollFails} — ${truncate(String(e?.message || e), 90)} (pause ${Math.round(delay / 1000)} s)`);
+      }
+      await new Promise((r) => setTimeout(r, delay));
+      continue;
+    }
+    if (pollFails > 0) {
+      log(`getUpdates rétabli après ${pollFails} échec(s) consécutif(s)`);
+      pollFails = 0;
+    }
     for (const update of updates) {
       dispatchUpdate(update);
     }
@@ -2892,6 +2834,9 @@ function isDuplicateLaunch(chatId: number, data: string): boolean {
   return Boolean(last && last.data === data && now - last.at < 1200);
 }
 
+let nonOwnerSeen = 0;
+let nonOwnerLastLogAt = 0;
+
 function dispatchUpdate(update: TgUpdate): void {
   if (update.inline_query) {
     const q = update.inline_query;
@@ -2903,7 +2848,18 @@ function dispatchUpdate(update: TgUpdate): void {
   const fromId = update.message?.from?.id ?? update.callback_query?.from?.id;
   const chatId = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
   if (!isOwnerFrom(fromId, env.ownerId) || chatId == null) {
-    if (fromId != null) log(`ignoré (non-owner ${fromId})`);
+    // 9.51 (audit P-4) : un bot public est scanné en continu — une ligne par
+    // update faisait tourner le ring buffer (600 lignes) en quelques minutes
+    // et noyait les VRAIES lignes. Compteur + fenêtre 60 s.
+    if (fromId != null) {
+      nonOwnerSeen += 1;
+      const now = Date.now();
+      if (now - nonOwnerLastLogAt > 60_000) {
+        log(`ignoré : ${nonOwnerSeen} update(s) non-owner en 60 s (bot privé)`);
+        nonOwnerSeen = 0;
+        nonOwnerLastLogAt = now;
+      }
+    }
     return;
   }
   if (update.callback_query?.data) {

@@ -53,12 +53,15 @@ export type NvCallback =
   | { scope: "favset"; key: "lang" | "format" | "sort"; value: string }
   | { scope: "favsearch" } // chercher DANS les favoris
   | { scope: "hist"; tab: "search" | "view" | "dl" }
-  | { scope: "histopen"; index: number }
-  | { scope: "histsearch"; index: number }
-  | { scope: "histdel"; index: number }
+  // 9.51 (audit B5) : identifiant STABLE = `at` de l'entrée (horodatage,
+  // ~1,7e12) ; `index` ne reste décodable que pour les VIEUX boutons déjà
+  // en circulation (valeur < 1000 = indice legacy). Un des deux est défini.
+  | { scope: "histopen"; at?: number; index?: number }
+  | { scope: "histsearch"; at?: number; index?: number }
+  | { scope: "histdel"; tab?: "search" | "view"; at?: number; index?: number }
   // 9.50 (Fast Track) : liens individuels d'un lot de l'historique.
-  | { scope: "histdl"; index: number } // ouvrir les liens d'un lot terminé
-  | { scope: "histdlpage"; index: number; page: number } // pagination des épisodes
+  | { scope: "histdl"; at?: number; index?: number } // ouvrir les liens d'un lot terminé
+  | { scope: "histdlpage"; at?: number; index?: number; page: number } // pagination des épisodes
   | { scope: "histclear" } // confirmation
   | { scope: "histclear!" } // GO
   | { scope: "profile" } // 👤 Mon profil
@@ -146,15 +149,16 @@ export function encodeCb(cb: NvCallback): string {
     case "hist":
       return `H|${cb.tab === "search" ? "s" : cb.tab === "view" ? "v" : "d"}`;
     case "histopen":
-      return `Ho|${cb.index}`;
+      return `Ho|${cb.at ?? cb.index}`;
     case "histsearch":
-      return `Hq|${cb.index}`;
+      return `Hq|${cb.at ?? cb.index}`;
     case "histdel":
-      return `Hx|${cb.index}`;
+      // Nouveau : onglet + horodatage (3 morceaux). Legacy : indice seul.
+      return cb.at != null && cb.tab ? `Hx|${cb.tab === "search" ? "s" : "v"}|${cb.at}` : `Hx|${cb.index}`;
     case "histdl":
-      return `HD|${cb.index}`;
+      return `HD|${cb.at ?? cb.index}`;
     case "histdlpage":
-      return `HP|${cb.index}|${cb.page}`;
+      return `HP|${cb.at ?? cb.index}|${cb.page}`;
     case "histclear":
       return "HC";
     case "histclear!":
@@ -167,6 +171,9 @@ export function encodeCb(cb: NvCallback): string {
       return "R2";
   }
 }
+
+/** 9.51 : seuil distinguant un horodatage (≥ 1e12) d'un indice legacy (< 1000). */
+const AT_MARK = 1e12;
 
 export function decodeCb(data: string): NvCallback | null {
   const parts = String(data || "").split("|");
@@ -257,18 +264,40 @@ export function decodeCb(data: string): NvCallback | null {
       return parts[1] === "s" || parts[1] === "v" || parts[1] === "d"
         ? { scope: "hist", tab: parts[1] === "s" ? "search" : parts[1] === "v" ? "view" : "dl" }
         : { scope: "hist", tab: "view" };
+    // 9.51 (audit B5) : un nombre ≥ AT_MARK (horodatage ~1,7e12) = identifiant
+    // STABLE ; en dessous = indice legacy des boutons d'avant le fix. Les
+    // VIEUX écrans restent cliquables (dégradation gracieuse).
     case "Ho":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histopen", index: Number(parts[1]) } : null;
+      if (parts.length === 2 && /^\d+$/.test(parts[1])) {
+        const n = Number(parts[1]);
+        return n >= AT_MARK ? { scope: "histopen", at: n } : { scope: "histopen", index: n };
+      }
+      return null;
     case "Hq":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histsearch", index: Number(parts[1]) } : null;
+      if (parts.length === 2 && /^\d+$/.test(parts[1])) {
+        const n = Number(parts[1]);
+        return n >= AT_MARK ? { scope: "histsearch", at: n } : { scope: "histsearch", index: n };
+      }
+      return null;
     case "Hx":
+      if (parts.length === 3 && /^[sv]$/.test(parts[1]) && /^\d+$/.test(parts[2])) {
+        return { scope: "histdel", tab: parts[1] === "s" ? "search" : "view", at: Number(parts[2]) };
+      }
       return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histdel", index: Number(parts[1]) } : null;
     case "HD":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histdl", index: Number(parts[1]) } : null;
+      if (parts.length === 2 && /^\d+$/.test(parts[1])) {
+        const n = Number(parts[1]);
+        return n >= AT_MARK ? { scope: "histdl", at: n } : { scope: "histdl", index: n };
+      }
+      return null;
     case "HP":
-      return parts.length === 3 && /^\d+$/.test(parts[1]) && /^\d+$/.test(parts[2])
-        ? { scope: "histdlpage", index: Number(parts[1]), page: Number(parts[2]) }
-        : null;
+      if (parts.length === 3 && /^\d+$/.test(parts[1]) && /^\d+$/.test(parts[2])) {
+        const n = Number(parts[1]);
+        return n >= AT_MARK
+          ? { scope: "histdlpage", at: n, page: Number(parts[2]) }
+          : { scope: "histdlpage", index: n, page: Number(parts[2]) };
+      }
+      return null;
     case "HC":
       return { scope: "histclear" };
     case "HX":

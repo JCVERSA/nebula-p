@@ -250,10 +250,29 @@ cmd_update() {
     ref="$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
     case "$ref" in HEAD|"") ref="main";; esac
   fi
-  ( cd "$APP_DIR" && git fetch origin "$ref" && git reset --hard "FETCH_HEAD" ) \
-    || die "git fetch/reset impossible (branche : $ref)"
+  # 9.51 (audit P1.C) : les modifs locales sont STASHÉES avant le reset,
+  # restaurées après le build — un update ne détruit plus le travail non
+  # commité (conflit au pop : le stash est CONSERVÉ, jamais perdu).
+  local stashed=0
+  if [ -n "$(git -C "$APP_DIR" status --porcelain 2>/dev/null | head -n 20)" ]; then
+    warn "modifs locales détectées — mise de côté (git stash)"
+    git -C "$APP_DIR" stash push -u -m "nv-update $(date -u +%FT%TZ)" >/dev/null 2>&1 \
+      && stashed=1 \
+      || die "git stash impossible — update annulé (modifs locales protégées)"
+  fi
+  if ! ( cd "$APP_DIR" && git fetch origin "$ref" && git reset --hard "FETCH_HEAD" ); then
+    [ "$stashed" = "1" ] && git -C "$APP_DIR" stash pop >/dev/null 2>&1
+    die "git fetch/reset impossible (branche : $ref)"
+  fi
   ok "code à jour ($(git -C "$APP_DIR" log -1 --format='%h'), branche $ref)"
-  build_nv
+  if ! build_nv; then
+    [ "$stashed" = "1" ] && git -C "$APP_DIR" stash pop >/dev/null 2>&1
+    die "build échoué"
+  fi
+  if [ "$stashed" = "1" ]; then
+    git -C "$APP_DIR" stash pop >/dev/null 2>&1 \
+      || warn "CONFLIT au restaurage : modifs CONSERVÉES dans git stash (git stash list)"
+  fi
   cmd_start
 }
 

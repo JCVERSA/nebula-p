@@ -60,6 +60,36 @@ export function inlineKeyboard(rows: TgButton[][]): { inline_keyboard: TgButton[
  * un message de LIEN pouvait être perdu sur un lot (flood Telegram).
  * Parse PUR du délai annoncé par Telegram (secondes → ms), borné [1 s, 20 s].
  */
+/**
+ * 9.51 (audit B1 — P1.A) : délai de pause après N échecs de polling
+ * CONSÉCUTIFS. Exponentiel 3 s → 60 s, plafonné — un réseau coupé ne produit
+ * plus une requête par tour de boucle. Pur et testé.
+ */
+export function nextPollDelayMs(consecutiveFailures: number): number {
+  const fails = Math.max(1, Math.floor(consecutiveFailures));
+  return Math.min(3000 * 2 ** Math.min(fails - 1, 5), 60_000);
+}
+
+/**
+ * 9.51 (audit B2 — P1.B) : fetch avec délai d'annulation — pur et injectable
+ * (fetchImpl) pour les tests. Un socket noir ne peut plus geler un appel à
+ * vie ; l'annulation rejette (AbortError), l'appelant décide.
+ */
+export async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function parseRetryAfterMs(description: string): number {
   const m = /retry after (\d+)/i.exec(String(description || ""));
   const sec = m ? parseInt(m[1], 10) : 3;
@@ -113,6 +143,8 @@ export class TelegramApi {
   private sendChain: Promise<unknown> = Promise.resolve();
   private lastSendAt = 0;
   private static readonly SEND_SPACING_MS = 1100;
+  /** Upload 50 Mo max — délai généreux (5 min) : lenteur ≠ échec. */
+  private static readonly SEND_DOCUMENT_TIMEOUT_MS = 300_000;
   /**
    * 9.38 (terrain : ~70 « Telegram flood — nouvel essai (editMessageText) »
    * d'affilée) : les ÉDITIONS partaient hors budget — Telegram compte edits
@@ -184,9 +216,11 @@ export class TelegramApi {
           body: JSON.stringify(params),
           signal: controller.signal,
         });
-        const data: any = await res.json().catch(() => null);
+        const data: { ok?: boolean; result?: T; description?: string } | null = await res
+          .json()
+          .catch(() => null);
         if (!res.ok || !data?.ok) {
-          throw new TelegramError(String(data?.description || `HTTP ${res.status}`), method, res.status);
+          throw new TelegramError(String(data?.description ?? `HTTP ${res.status}`), method, res.status);
         }
         return data.result as T;
       } finally {
@@ -224,23 +258,21 @@ export class TelegramApi {
     return this.call("getMe", {});
   }
 
-  /** Long polling — rend null sur timeout/réseau (l'appelant retente). */
+  /**
+   * Long polling — PROPAGE les erreurs (9.51, audit B1) : l'ancien catch
+   * muet rendait [] pour un réseau coupé comme pour un long-poll vide, et la
+   * boucle appelante redémarrait en rafale sans UNE ligne de log. Maintenant
+   * l'appelant (main) voit l'échec, logge la cause et applique un backoff.
+   * L'offset et l'ordre des updates restent gérés ici, inchangés.
+   */
   async pollUpdates(timeoutSec = 25): Promise<TgUpdate[]> {
-    try {
-      const result = await this.call<TgUpdate[]>(
-        "getUpdates",
-        { offset: this.offset, timeout: timeoutSec, allowed_updates: ["message", "callback_query", "inline_query"] },
-        (timeoutSec + 10) * 1000,
-      );
-      for (const update of result) this.offset = Math.max(this.offset, update.update_id + 1);
-      return result;
-    } catch {
-      return [];
-    }
-  }
-
-  stopPolling(): void {
-    // Le prochain cycle verra l'arrêt (SIGTERM du superviseur termine le process).
+    const result = await this.call<TgUpdate[]>(
+      "getUpdates",
+      { offset: this.offset, timeout: timeoutSec, allowed_updates: ["message", "callback_query", "inline_query"] },
+      (timeoutSec + 10) * 1000,
+    );
+    for (const update of result) this.offset = Math.max(this.offset, update.update_id + 1);
+    return result;
   }
 
   async sendMessage(chatId: number, text: string, keyboard?: { inline_keyboard: TgButton[][] }): Promise<TgMessage> {
@@ -499,9 +531,15 @@ export class TelegramApi {
       }
       return Readable.toWeb(Readable.from(gen())) as unknown as ReadableStream;
     };
+    // 9.51 (audit B2 — P1.B) : AVANT, ce fetch n'avait AUCUN délai — un
+    // socket figé laissait la promesse en attente à vie et, la file d'envois
+    // étant sérialisée, TOUT le bot devenait muet. Timeout large (un upload
+    // de 50 Mo peut être long) ; l'annulation remonte au catch → false, la
+    // file est libérée. Une éventuelle nouvelle tentative reste bornée (une
+    // seule, dans deliverOutcome) : jamais de duplication non contrôlée.
     const post = () =>
       this.enqueue(() =>
-        fetch(`${API_BASE}/bot${this.token}/sendDocument`, {
+        fetchWithTimeout(`${API_BASE}/bot${this.token}/sendDocument`, {
           method: "POST",
           headers: {
             "Content-Type": `multipart/form-data; boundary=${boundary}`,
@@ -509,7 +547,7 @@ export class TelegramApi {
           },
           body: makeBody() as unknown as BodyInit,
           duplex: "half",
-        } as RequestInit),
+        } as RequestInit, TelegramApi.SEND_DOCUMENT_TIMEOUT_MS),
       );
     try {
       let res = await post();

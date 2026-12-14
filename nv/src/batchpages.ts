@@ -27,7 +27,7 @@ import fs from "fs";
 import path from "path";
 import { randomBytes } from "crypto";
 import { nvDataDir } from "./paths.js";
-import { getTempDownload } from "../../src/bot/tempDownloadManager.js";
+import { peekTempDownload } from "../../src/bot/tempDownloadManager.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -236,7 +236,9 @@ export function revalidateEpisodes(
   manifest: BatchManifest,
   deps: PageDeps = {},
 ): RenderedEpisode[] {
-  const resolve = deps.resolve ?? ((t: string) => getTempDownload(t) as { filePath: string } | null);
+  // 9.51 (audit B4) : PEEK (pur) — rendre la page ne compte plus comme un
+  // téléchargement (downloadCount) et ne purge plus les records expirés.
+  const resolve = deps.resolve ?? ((t: string) => peekTempDownload(t) as { filePath: string } | null);
   const exists = deps.exists ?? ((p: string) => fs.existsSync(p));
   return (manifest.episodes || []).map((ref) => {
     const rec = resolve(ref.token);

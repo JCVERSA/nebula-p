@@ -696,7 +696,7 @@ async function handleWatchAction(context: BotCommandContext, session: AnimeSessi
  * saison mixte (numéros + film) reste inchangée — les films y sont ignorés
  * comme avant (pas de décalage d'indices).
  */
-function voiranimeSelectableEpisodes(all: VoiranimeEpisode[]): VoiranimeEpisode[] {
+export function voiranimeSelectableEpisodes(all: VoiranimeEpisode[]): VoiranimeEpisode[] {
   const numbered = all.filter((e) => e.n > 0);
   return numbered.length > 0 ? numbered : all;
 }

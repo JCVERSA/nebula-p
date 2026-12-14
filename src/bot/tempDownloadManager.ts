@@ -15,6 +15,13 @@ export interface TempDownloadRecord {
   createdAt: number;
   expiresAt: number;
   downloadCount: number;
+  /**
+   * 9.51 (audit P-2) : horodatage de la dernière écriture du sidecar —
+   * limite les réécritures pendant le streaming (un range request ne doit
+   * plus payer un writeFileSync). Champ interne, absent des vieux sidecars
+   * (undefined → première réécriture au prochain touch).
+   */
+  sidecarAt?: number;
   meta?: Record<string, any>;
   /** 8.88 : job détenteur (batch novabox) — la purge owner épargne les jobs au claim disque vivant. */
   jobId?: string;
@@ -92,10 +99,20 @@ function sidecarPath(token: string): string {
 function writeSidecar(record: TempDownloadRecord): void {
   if (!record.filePath.startsWith(TEMP_DOWNLOAD_DIR)) return; // noCopy : cycle de vie du cache
   try {
+    record.sidecarAt = Date.now();
     const tmp = `${sidecarPath(record.token)}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(record));
     fs.renameSync(tmp, sidecarPath(record.token));
   } catch {} // best-effort : une panne d'écriture ne doit pas casser la livraison
+}
+
+/** 9.51 (audit P-2) : réécrire le sidecar au plus une fois par minute —
+ * pur et testé. La sémantique crash reste SÛRE : un sidecar plus ancien
+ * porte un expiresAt plus court (le lien meurt plus tôt, jamais plus tard).
+ */
+export const SIDECAR_REWRITE_MIN_MS = 60_000;
+export function shouldRewriteSidecar(sidecarAt: number | undefined, now = Date.now()): boolean {
+  return now - (sidecarAt ?? 0) >= SIDECAR_REWRITE_MIN_MS;
 }
 
 function removeSidecar(token: string): void {
@@ -284,14 +301,20 @@ export function registerTempDownload(
 
   // Secure unguessable 48-char random token
   // Enforce global storage ceilings before copying anything to disk.
-  const currentTotal = getTempStorageStats().totalMB * 1024 * 1024;
+  // 9.51 (audit P-1) : le scan du dossier (readdir+stat par fichier) n'est
+  // plus calculé SYSTÉMATIQUEMENT — seulement si le quota peut s'appliquer.
+  // noCopy (cache de réutilisation, cap dédié) ne paie plus le scan ; un lot
+  // de N épisodes évite jusqu'à 2 scans complets par épisode.
   if (activeDownloads.size >= TEMP_MAX_RECORDS) {
     throw new Error("Temporary download storage is full (record limit). Please try again later.");
   }
   // 9.15 : noCopy = le fichier vit dans le cache de réutilisation (cap dédié
   // NEBULA_REUSE_MAX_MB) — il n'entre pas dans le quota du coffre temporaire.
-  if (!options?.noCopy && currentTotal + sizeBytes > getTempMaxTotalBytes()) {
-    throw new Error("Temporary download storage quota reached. Please try again later.");
+  if (!options?.noCopy) {
+    const currentTotal = getTempStorageStats().totalMB * 1024 * 1024;
+    if (currentTotal + sizeBytes > getTempMaxTotalBytes()) {
+      throw new Error("Temporary download storage quota reached. Please try again later.");
+    }
   }
 
   const token = crypto.randomBytes(24).toString("hex");
@@ -374,8 +397,35 @@ export function touchTempDownload(token: string): boolean {
     return false;
   }
   record.expiresAt = Math.min(now + getLinkTtlMinutes() * 60 * 1000, record.createdAt + MAX_LIFETIME_MS);
-  writeSidecar(record); // 9.18uuu : TTL glissant persisté
+  // 9.51 (audit P-2) : le sidecar n'est réécrit qu'au plus une fois par
+  // minute — un stream vidéo émet des DIZAINES de range requests, chacune
+  // payait writeFileSync+renameSync sur l'event loop. La survie crash reste
+  // assurée (borne inférieure du TTL), le TTL glissant reste exact en RAM.
+  if (shouldRewriteSidecar(record.sidecarAt, now)) {
+    writeSidecar(record); // 9.18uuu : TTL glissant persisté
+  }
   return true;
+}
+
+/**
+ * 9.51 (audit B4 — P2.D) : consultation PURE d'un record — même validité que
+ * getTempDownload (TTL + fichier présents) mais SANS compteur, SANS purge.
+ * Fait pour les CHEMINS DE RENDU (écrans Telegram, pages de lot, dashboard) :
+ * afficher un état ne doit plus gonfler downloadCount (métriques faussées)
+ * ni déclencher la suppression du fichier (lecture destructive).
+ * Le VRAI accès média (/d/, /api/media/download/) garde getTempDownload.
+ */
+export function peekTempDownload(token: string): TempDownloadRecord | null {
+  const record = activeDownloads.get(token);
+  if (!record) return null;
+  const now = Date.now();
+  if (now > record.expiresAt) return null; // expiré : signalé, mais rien n'est touché
+  try {
+    if (!fs.existsSync(record.filePath)) return null;
+  } catch {
+    return null;
+  }
+  return record;
 }
 
 export function getTempDownload(token: string): TempDownloadRecord | null {
@@ -519,6 +569,7 @@ export function getTempStorageStats() {
     if (fs.existsSync(TEMP_DOWNLOAD_DIR)) {
       const files = fs.readdirSync(TEMP_DOWNLOAD_DIR);
       for (const file of files) {
+        if (file.endsWith(".json")) continue; // 9.51 : sidecars de registre, pas du coffre
         const fullPath = path.join(TEMP_DOWNLOAD_DIR, file);
         try {
           const stats = fs.statSync(fullPath);

@@ -98,8 +98,11 @@ export function initNvDelivery(publicBaseUrl: string): void {
   loadPersistedTempRegistry(); // 9.18uuu : les liens livrés survivent aux crash
   purgeStartupOrphans();
   sweepExpiredDownloads();
-  const timer = setInterval(() => sweepExpiredDownloads(), 60_000);
-  timer.unref?.();
+  // 9.51 (audit P-3) : PLUS d'intervalle 60 s ici — le module
+  // tempDownloadManager pose DÉJÀ son propre balayage (5 min, unref) et
+  // l'expiration de fait reste gérée à la lecture (getTempDownload). Le
+  // double balayage refaisait le même scan ~5× entre deux passages utiles.
+  // On garde : restauration → purge boot → UN sweep initial (ci-dessus).
 }
 
 /** Purge owner : coffre + ZIP périmés (comme .purge du bot WhatsApp). */

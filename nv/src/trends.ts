@@ -25,6 +25,7 @@
 
 import axios from "axios";
 import { animeProxyOptions } from "../../src/bot/services/scrapingProxy.js";
+import { BROWSER_UA as SHARED_BROWSER_UA } from "./http.js";
 import { ensureSamaOrigin, isOfficialSamaHost, normalizeSamaOrigin, samaPrimaryOrigin } from "../../src/bot/services/samaOrigin.js";
 
 export interface TrendEntry {
@@ -102,8 +103,7 @@ export function pageShape(html: string): string {
 /** Même lanceur que le service partagé (9.19h) : anime-sama.pw. */
 const LAUNCHER_URL = "https://anime-sama.pw";
 
-const BROWSER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const BROWSER_UA = SHARED_BROWSER_UA; // 9.51 (F3) : constante partagée (http.ts)
 
 /** Un titre lisible depuis un slug de catalogue (« one-piece » → « One Piece »). */
 export function slugToTitle(slug: string): string {

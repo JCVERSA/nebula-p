@@ -329,15 +329,19 @@ describe("Intégration — câblage dans bot.ts et supervisor.ts", () => {
     expect(botSrc).toContain("batchPageUrl(env.publicUrl, manifest.id)");
   });
 
-  it("la page de lot revalide au rendu (route /b/ du bot, proxy ÉTROIT du superviseur)", () => {
-    expect(botSrc).toContain("serveBatchPage(batch[1], res)");
+  it("la page de lot revalide au rendu (route /b/ du serveur extrait, proxy ÉTROIT du superviseur)", () => {
+    // 9.51 : le serveur HTTP du bot vit dans botserver.ts (déps injectées).
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), "nv/src/botserver.ts"), "utf8");
+    expect(serverSrc).toContain("serveBatchPage(batch[1], res, deps)");
+    expect(botSrc).toContain("startBotServer({");
     expect(supSrc).toContain("(?:d|api\\/media\\/download|b)");
     // le proxy reste étroit : pas de /batch/, pas de joker
     expect(supSrc).not.toContain("(?:d|api\\/media\\/download|b|batch)");
   });
 
   it("l'historique des liens vérifie la propriété côté serveur", () => {
-    expect(botSrc).toContain("listDownloadHistory(chatId)[index]");
+    // 9.51 (audit B5) : résolution par identifiant STABLE (at), pas par indice.
+    expect(botSrc).toContain("findDownloadByAt(chatId, ref.at)");
     expect(botSrc).toContain("n'est pas accessible depuis ce compte");
   });
 });

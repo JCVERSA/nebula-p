@@ -196,6 +196,15 @@ function createSession(): string {
   return id;
 }
 
+// 9.51 (audit P3) : les sessions expirées ne partaient que si leur cookie
+// se représentait ; les fenêtres de throttle restaient à vie. Évacuation
+// périodique (unref : ne retient pas le process).
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, expiry] of sessions) if (expiry < now) sessions.delete(id);
+  for (const [peer, a] of loginAttempts) if (a.resetAt < now - 60_000) loginAttempts.delete(peer);
+}, 120_000).unref();
+
 function sessionFromRequest(req: http.IncomingMessage): string | null {
   const cookie = String(req.headers.cookie || "");
   const match = /(?:^|;\s*)nv_session=([0-9a-f]{48})/.exec(cookie);
@@ -211,13 +220,27 @@ function sessionFromRequest(req: http.IncomingMessage): string | null {
 
 function bodyReader(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
+    // 9.51 (audit B10) : "close" aussi écouté — selon la version de Node, une
+    // destruction (corps > 100 Ko) peut n'émettre QUE close : le handler ne
+    // doit plus rester pendu sur son await.
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve(Buffer.concat(chunks).toString("utf-8"));
+    };
     const chunks: Buffer[] = [];
     req.on("data", (c) => {
       chunks.push(c as Buffer);
       if (chunks.reduce((sum, c) => sum + c.length, 0) > 100_000) req.destroy();
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
-    req.on("error", () => resolve(""));
+    req.on("end", finish);
+    req.on("close", finish);
+    req.on("error", () => {
+      if (done) return;
+      done = true;
+      resolve("");
+    });
   });
 }
 
@@ -290,6 +313,40 @@ async function botLiveStatus(): Promise<{ health: any | null; downloads: any | n
 // ─────────────────────────────────────────────────────────────────────────────
 
 let updating = false;
+
+/**
+ * 9.51 (audit B7) : branche à suivre = NV_UPDATE_BRANCH si réglée (et
+ * syntactiquement sûre), sinon la branche courante (repli main) — EXACTEMENT
+ * la règle de nv.sh. Pur et testé.
+ */
+export function resolveUpdateBranch(configured: string, currentRef: string): string {
+  const cfg = String(configured || "").trim();
+  if (cfg && /^[A-Za-z0-9._/-]{1,60}$/.test(cfg)) return cfg;
+  const ref = String(currentRef || "").trim();
+  return !ref || ref === "HEAD" ? "main" : ref;
+}
+
+/**
+ * 9.51 (audit P1.C) : décision de protection des modifs locales AVANT un
+ * update. `porcelain` = sortie de `git status --porcelain`. Pur et testé.
+ *   - "clean"   → reset --hard sans risque (rien à perdre) ;
+ *   - "stash"   → modifs détectées → mises de côté (git stash push -u),
+ *                 restaurées après le build (pop ; en conflit, le stash
+ *                 est CONSERVÉ — jamais perdu, jamais écrasé en silence) ;
+ *   - "refuse"  → stash impossible (anomalie git) → on REFUSE l'update.
+ */
+export function updateSafetyPlan(porcelain: string): { mode: "clean" | "stash" | "refuse"; files: string[] } {
+  const files = String(porcelain || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .slice(0, 50);
+  // Tout état listé par porcelain est stashable (git gère fichiers modifiés,
+  // non-trackés, conflits…) → mode "stash". Le mode "refuse" reste le repli
+  // si le stash lui-même échoue (géré dans le script shell : exit 1).
+  return files.length === 0 ? { mode: "clean", files } : { mode: "stash", files };
+}
+
 async function runUpdate(): Promise<{ ok: boolean; error?: string }> {
   if (updating) return { ok: false, error: "Une mise à jour est déjà en cours." };
   updating = true;
@@ -298,15 +355,53 @@ async function runUpdate(): Promise<{ ok: boolean; error?: string }> {
   pushLog("[nv:sup] UPDATE : git fetch/reset + build (30-60 s)…");
   const ok = await new Promise<boolean>((resolve) => {
     const child = spawn(
-      // Branche réelle (comme nv update) ; racine du dépôt résolue depuis le
-      // bundle — jamais cwd (même classe de bug que BOT_BIN, terrain 13/12).
+      // 9.51 (audit P1.C) : l'update ne DÉTRUIT plus les modifs locales —
+      // elles sont STASHÉES avant le reset, restaurées après le build. En cas
+      // de conflit au pop, le stash est conservé (git ne le drop pas) et le
+      // log l'explique : jamais de perte silencieuse. Racine du dépôt
+      // résolue depuis le bundle — jamais cwd (terrain 13/12).
+      // 9.51 (audit B7) : branche = NV_UPDATE_BRANCH sinon branche courante.
       "/bin/sh",
       [
         "-c",
-        'REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); case "$REF" in HEAD|"") REF=main;; esac; '
-          + 'git fetch origin "$REF" && git reset --hard FETCH_HEAD && npm run build',
+        // 9.51 (B7) : branche = $NV_UPDATE_REF (passé par l'env du child,
+        // depuis env.updateBranch — déjà validé par resolveUpdateBranch),
+        // sinon branche courante, sinon main. Aucune expansion shell exotique.
+        'REF="$NV_UPDATE_REF"; '
+          + 'if [ -z "$REF" ]; then REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); fi; '
+          + 'case "$REF" in HEAD|"") REF=main;; esac; '
+          + 'echo "[nv:upd] branche : $REF"; '
+          // 9.51 (P1.C) : les modifs locales sont STASHÉES avant le reset,
+          // restaurées après le build. Un conflit au pop CONSERVE le stash
+          // (git ne le drop pas sur échec) — jamais de perte silencieuse.
+          // Un stash impossible → update REFUSÉ, arbre intact.
+          + 'DIRTY=$(git status --porcelain 2>/dev/null | head -n 50); '
+          + 'STASHED=0; '
+          + 'if [ -n "$DIRTY" ]; then '
+          + '  echo "[nv:upd] modifs locales détectées — mises de côté (git stash) :"; echo "$DIRTY"; '
+          + '  if git stash push -u -m "nv-update $(date -u +%FT%TZ)" >/dev/null 2>&1; then STASHED=1; '
+          + '  else echo "[nv:upd] STASH IMPOSSIBLE — update REFUSÉ (modifs locales protégées)."; exit 1; fi; '
+          + 'fi; '
+          + 'if ! (git fetch origin "$REF" && git reset --hard FETCH_HEAD); then '
+          + '  echo "[nv:upd] fetch/reset impossible."; '
+          + '  if [ "$STASHED" = "1" ]; then git stash pop || echo "[nv:upd] stash conservé"; fi; '
+          + '  exit 1; '
+          + 'fi; '
+          + 'if ! npm run build; then '
+          + '  echo "[nv:upd] build échoué."; '
+          + '  if [ "$STASHED" = "1" ]; then git stash pop || echo "[nv:upd] stash conservé"; fi; '
+          + '  exit 1; '
+          + 'fi; '
+          + 'if [ "$STASHED" = "1" ]; then '
+          + '  git stash pop || echo "[nv:upd] CONFLIT au restaurage — modifs CONSERVÉES dans git stash (résous à la main : git stash list)"; '
+          + 'fi; '
+          + 'exit 0',
       ],
-      { cwd: repoRoot(), stdio: ["ignore", "pipe", "pipe"] },
+      {
+        cwd: repoRoot(),
+        env: { ...process.env, NV_UPDATE_REF: resolveUpdateBranch(env.updateBranch, "") },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
     );
     for (const stream of [child.stdout, child.stderr]) {
       if (!stream) continue;
@@ -525,10 +620,20 @@ const server = http.createServer(async (req, res) => {
       }
       writeNvEnvFile(next);
       pushLog(`[nv:sup] env mis à jour (${applied} clé(s)) — redémarrage du bot…`);
+      // 9.51 (audit B11) : NV_PORT ne s'applique qu'au prochain démarrage du
+      // SUPERVISEUR (le serveur écoute déjà sur l'ancien port) — message
+      // honnête au lieu d'un silence trompeur.
+      const portChanged =
+        "NV_PORT" in payload && String(payload.NV_PORT ?? "").trim() !== String(env.port);
       await stopBot();
       Object.assign(env, readNvEnv());
       await startBot();
-      json(res, 200, { ok: true, message: "Environnement enregistré — bot redémarré." });
+      json(res, 200, {
+        ok: true,
+        message: portChanged
+          ? "Environnement enregistré — bot redémarré. ⚠️ NV_PORT prendra effet au prochain redémarrage du superviseur (nv restart)."
+          : "Environnement enregistré — bot redémarré.",
+      });
     } catch (e: any) {
       json(res, 400, { error: `Requête invalide : ${e?.message || e}` });
     }

@@ -209,7 +209,7 @@ describe("9.15 — wiring", () => {
   it("coffre : l'option noCopy existe et saute le quota d'octets (cap dédié ailleurs)", () => {
     const src = fs.readFileSync("src/bot/tempDownloadManager.ts", "utf-8");
     expect(src).toContain("noCopy?: boolean;");
-    expect(src).toContain("!options?.noCopy && currentTotal + sizeBytes > getTempMaxTotalBytes()");
+    expect(src).toContain("if (!options?.noCopy) {");
   });
 });
 

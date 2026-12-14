@@ -32,6 +32,13 @@ export interface NvEnv {
   defaultAnimeSource: string;
   /** Proxy sortant optionnel (Anime 403 datacenter). */
   animeProxy: string;
+  /**
+   * 9.51 (audit B7) : branche suivie par l'action UPDATE du dashboard (et
+   * `nv update`). Vide = branche courante du dépôt (repli main) — même règle
+   * que nv.sh. Avant : le champ était affiché par le dashboard mais jamais
+   * persisté ni lu ici (seul le CLI l'honorait).
+   */
+  updateBranch: string;
 }
 
 /** Clés acceptées par l'éditeur d'env du dashboard (liste blanche stricte). */
@@ -48,6 +55,7 @@ export const NV_ENV_KEYS = [
   "NV_VOIRANIME_DISABLED",
   "NEBULA_DEFAULT_ANIME_SOURCE",
   "NEBULA_ANIME_PROXY",
+  "NV_UPDATE_BRANCH",
 ] as const;
 
 export type NvEnvKey = (typeof NV_ENV_KEYS)[number];
@@ -96,6 +104,7 @@ export function readNvEnv(): NvEnv {
     voiranimeDisabled: raw.NV_VOIRANIME_DISABLED === "1",
     defaultAnimeSource: (raw.NEBULA_DEFAULT_ANIME_SOURCE || "").trim().toLowerCase(),
     animeProxy: raw.NEBULA_ANIME_PROXY || "",
+    updateBranch: (raw.NV_UPDATE_BRANCH || "").trim(),
   };
 }
 

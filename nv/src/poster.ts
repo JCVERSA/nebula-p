@@ -21,6 +21,7 @@
 
 import axios from "axios";
 import { animeProxyOptions } from "../../src/bot/services/scrapingProxy.js";
+import { BROWSER_UA as SHARED_BROWSER_UA } from "./http.js";
 
 const POSTER_CACHE_TTL = 30 * 60_000;
 const POSTER_CACHE_MAX = 300;
@@ -28,8 +29,7 @@ const posterCache = new Map<string, { at: number; url: string | null }>();
 /** 9.37 : requêtes en cours (dédup — jamais deux fetch pour la même page). */
 const posterInflight = new Map<string, Promise<string | null>>();
 
-const BROWSER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const BROWSER_UA = SHARED_BROWSER_UA; // 9.51 (F3) : constante partagée (http.ts)
 
 /**
  * Extraction PURE (testable) : og:image d'abord (ordre d'attributs
