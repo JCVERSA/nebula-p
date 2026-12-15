@@ -79,7 +79,7 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>nv — collection d'emojis custom (proposition 9.56)</title>
+<title>nv — collection d'emojis custom (approuvée 9.56b)</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -110,9 +110,9 @@ const html = `<!doctype html>
 </style>
 </head>
 <body>
-  <h1>◆ <b>nv</b> — collection d'emojis custom <span style="color:#7f7799">(proposition 9.56)</span></h1>
+  <h1>◆ <b>nv</b> — collection d'emojis custom <span style="color:#7f7799">(approuvée 9.56b)</span></h1>
   <p class="sub">${entries.length} identifiants sémantiques · style ${esc(manifest.style ?? "")} · ${Math.round(totalBytes / 1024)} Ko au total (WebP 100×100, transparence) · générée le ${new Date().toISOString().slice(0, 10)}</p>
-  <div class="banner">Proposition en attente d'approbation — aucune création Telegram n'a été effectuée, aucun id n'a été configuré. La colonne «&nbsp;<b>avant → proposition</b>&nbsp;» montre le repli Unicode actuel côté gauche du glyphe proposé. Licences : ${esc([...new Set(entries.map((e) => e.license?.spdx ?? "?"))].join(", "))} — détails et URLs dans nv/emoji/ATTRIBUTIONS.md et collection.json.</div>
+  <div class="banner">Collection <b>approuvée</b> par l'owner et intégrée au dépôt — la création du set Telegram reste un geste volontaire (<b>nv emoji deploy</b> sur le serveur), aucun id n'est configuré tant que la ligne NV_CUSTOM_EMOJIS n'est pas reportée. La colonne «&nbsp;<b>avant → proposition</b>&nbsp;» montre le repli Unicode (gauche) et le glyphe intégré (droite). Licences : ${esc([...new Set(entries.map((e) => e.license?.spdx ?? "?"))].join(", "))} — détails et URLs dans nv/emoji/ATTRIBUTIONS.md et collection.json.</div>
 ${body}  <footer>Provenance : ${esc(entries[0]?.source?.repo ?? "")} @ ${esc(String(entries[0]?.source?.commit ?? "").slice(0, 7))} (MIT) — mapping complet clé→source dans <b>nv/emoji/collection.json</b> · workflow : <b>nv emoji check | deploy | ids</b> (nv/nv.sh).</footer>
 </body>
 </html>

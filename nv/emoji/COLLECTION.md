@@ -1,8 +1,9 @@
-# Collection proposée — emojis custom nv (9.56)
+# Collection approuvée — emojis custom nv (9.56b)
 
 Style : Microsoft Fluent Emoji — Color (vectoriel, 32×32 d'origine, rasterisé 100×100 WebP)
 Provenance unique : microsoft/fluentui-emoji @ 1ffb34c (MIT)
 Générée depuis `collection.json` — 58/58 identifiants du registre 9.55 couverts.
+Approuvée par l'owner (2026-08-31) et intégrée au dépôt — déploiement Telegram : `nv emoji deploy`.
 
 ## Recherche & découverte (7)
 

@@ -2,7 +2,7 @@
   "version": "9.56",
   "generator": "nv — collection d'emojis custom (proposition owner, en attente d'approbation)",
   "style": "Microsoft Fluent Emoji — Color (vectoriel, 32×32 d'origine, rasterisé 100×100 WebP)",
-  "status": "PROPOSED — assets non committés tant que l'owner n'a pas approuvé (voir README.md)",
+  "status": "APPROVED — intégrée au dépôt (58/58, owner 9.56b) ; création Telegram à exécuter par l'owner (nv emoji deploy)",
   "entries": [
     {
       "key": "globe",
@@ -1280,5 +1280,6 @@
         "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
       }
     }
-  ]
+  ],
+  "approvedAt": "2026-08-31"
 }

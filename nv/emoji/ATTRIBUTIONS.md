@@ -4,7 +4,7 @@ Chaque entrée de `collection.json` porte sa provenance (dépôt, commit, chemin
 URL) et sa licence : **le manifeste fait foi**, cette page en donne la vue
 lisible et conserve les textes de licence complets.
 
-## Microsoft Fluent Emoji (les 58 propositions)
+## Microsoft Fluent Emoji (les 58 entrées intégrées)
 
 - **Dépôt** : https://github.com/microsoft/fluentui-emoji
 - **Commit exact** : `1ffb34c752ecf5d402f04cfb4b392c77f57c54bc`

@@ -4,17 +4,17 @@ Identité visuelle du bot via **emojis custom Telegram**, branchés sur le
 registre sémantique de `nv/src/emoji.ts` (9.55) — **58 identifiants** →
 glyphe Unicode de repli → `custom_emoji_id` configuré.
 
-## État (9.56) : PROPOSITION — approbation owner en attente
+## État (9.56b) : APPROUVÉE et intégrée — déploiement Telegram par l'owner
 
 - ✅ Infrastructure 9.55 (registre, `NV_CUSTOM_EMOJIS`, transform `tg-emoji`,
   repli Unicode automatique) — committée (`9fded7a`).
-- ✅ Collection proposée : **58/58 couverts**, Microsoft Fluent Emoji (Color),
-  convertis en WebP 100×100 (transparence, 231 Ko au total).
+- ✅ Collection **approuvée par l'owner** : 58/58, Microsoft Fluent Emoji
+  (Color, commit 1ffb34c, MIT), intégrée au dépôt (`sources/` + `webp/` +
+  `preview.html`) — vérifiée octet pour octet contre la source.
 - ✅ Workflow de création Telegram : `nv emoji check | deploy | ids`.
-- ⏳ **Assets NON committés** (`sources/`, `webp/`, `preview.html`) : la
-  collection est une proposition — rien n'est définitif tant que l'owner
-  n'a pas approuvé. Après approbation : `git add nv/emoji` puis sync.
-- ⏳ Aucune création Telegram effectuée, aucun `custom_emoji_id` inventé.
+- ⏳ Création du set Telegram NON effectuée (geste owner, `nv emoji deploy`) ;
+  aucun `custom_emoji_id` inventé ; activation consciente via
+  `NV_CUSTOM_EMOJIS`.
 
 ## Arborescence
 
