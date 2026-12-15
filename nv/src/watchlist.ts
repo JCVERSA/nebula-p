@@ -21,6 +21,17 @@ import fs from "fs";
 import path from "path";
 import { nvDataDir } from "./paths.js";
 
+/**
+ * 9.52 : cadence du cycle de vérification (ms) depuis NV_WATCH_INTERVAL_MIN.
+ * Bornée [5, 120] min, défaut 30 — protège la source (jamais de tempête),
+ * assez fine pour être réactif. Pure et testée.
+ */
+export function watchTickMs(intervalMin: number): number {
+  const raw = Math.floor(Number(intervalMin));
+  const min = Number.isFinite(raw) && raw > 0 ? raw : 30;
+  return Math.min(120, Math.max(5, min)) * 60_000;
+}
+
 export interface WatchEntry {
   chatId: number;
   key: string;

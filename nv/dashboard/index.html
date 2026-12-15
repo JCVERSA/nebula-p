@@ -1011,6 +1011,8 @@
     NV_PORT: { g: "Tableau de bord", label: "Port public du dashboard", desc: "Port HTTP du superviseur (défaut 3002).", type: "text" },
     NV_PUBLIC_URL: { g: "Tableau de bord", label: "URL publique des liens", desc: "Ex. https://nv.tondomaine — vide = envoi direct des fichiers < 50 Mo.", type: "text" },
     NV_UPDATE_BRANCH: { g: "Tableau de bord", label: "Branche git (nv update)", desc: "Vide = branche courante, sinon main.", type: "text" },
+    NV_WATCH_INTERVAL_MIN: { g: "Suivis", label: "Intervalle de vérification (min)", desc: "Vérification des nouveaux épisodes — défaut 30, borné 5-120.", type: "text" },
+    NV_WATCH_TZ: { g: "Suivis", label: "Fuseau horaire (suivis)", desc: "Ex. Africa/Douala — heure des notifications. Vide = heure du serveur.", type: "text" },
     NV_MEDIA_PORT: { g: "Comportement du bot", label: "Port interne du bot", desc: "Bot enfant en 127.0.0.1 (défaut 3003) — liens médias.", type: "text" },
     NV_DEFAULT_QUALITY: { g: "Comportement du bot", label: "Qualité proposée en premier", desc: "Défaut 480P.", type: "text" },
     NV_DEFAULT_LANG: { g: "Comportement du bot", label: "Langue par défaut", desc: "VF ou VOSTFR (défaut VF).", type: "select", options: [{ v: "VF", t: "VF" }, { v: "VOSTFR", t: "VOSTFR" }] },

@@ -39,6 +39,18 @@ export interface NvEnv {
    * persisté ni lu ici (seul le CLI l'honorait).
    */
   updateBranch: string;
+  /**
+   * 9.52 : intervalle de vérification des SUIVIS (minutes) — 0/vide = 30.
+   * Borné [5, 120] au calcul (watchlist.watchTickMs) pour protéger la
+   * source : jamais de tempête de requêtes.
+   */
+  watchIntervalMin: number;
+  /**
+   * 9.52 : fuseau horaire IANA des horodatages de notifications (ex.
+   * Africa/Douala). Vide ou invalide = heure du serveur (fallback SÛR au
+   * format, jamais de crash).
+   */
+  watchTz: string;
 }
 
 /** Clés acceptées par l'éditeur d'env du dashboard (liste blanche stricte). */
@@ -56,6 +68,8 @@ export const NV_ENV_KEYS = [
   "NEBULA_DEFAULT_ANIME_SOURCE",
   "NEBULA_ANIME_PROXY",
   "NV_UPDATE_BRANCH",
+  "NV_WATCH_INTERVAL_MIN",
+  "NV_WATCH_TZ",
 ] as const;
 
 export type NvEnvKey = (typeof NV_ENV_KEYS)[number];
@@ -105,6 +119,8 @@ export function readNvEnv(): NvEnv {
     defaultAnimeSource: (raw.NEBULA_DEFAULT_ANIME_SOURCE || "").trim().toLowerCase(),
     animeProxy: raw.NEBULA_ANIME_PROXY || "",
     updateBranch: (raw.NV_UPDATE_BRANCH || "").trim(),
+    watchIntervalMin: Math.floor(Number(raw.NV_WATCH_INTERVAL_MIN)) || 0,
+    watchTz: (raw.NV_WATCH_TZ || "").trim(),
   };
 }
 

@@ -41,6 +41,29 @@ export function bar(pct: number, width = 10): string {
   return "▰".repeat(filled) + "▱".repeat(width - filled);
 }
 
+/**
+ * 9.52 : horodatage « jj/mm HH:mm » dans le fuseau IANA demandé
+ * (NV_WATCH_TZ, ex. Africa/Douala). Vide/invalide/absent → heure du serveur
+ * — JAMAIS d'exception (un fuseau mal tapé ne doit pas casser une notif).
+ * Pure et testée.
+ */
+export function watchStamp(ts: number, timeZone?: string): string {
+  const date = new Date(ts);
+  const tz = String(timeZone || "").trim();
+  for (const candidate of tz ? [tz, undefined] : [undefined]) {
+    try {
+      const fmt = new Intl.DateTimeFormat("fr-FR", {
+        day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+        ...(candidate ? { timeZone: candidate } : {}),
+      });
+      return fmt.format(date);
+    } catch {
+      // fuseau inconnu d'Intl → essai suivant (repli heure serveur)
+    }
+  }
+  return `${String(date.getDate()).padStart(2, "0")}/${String(date.getMonth() + 1).padStart(2, "0")} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
 /** Tag épisode homogène : E01, E12… */
 export function epTag(n: number): string {
   return `E${String(n).padStart(2, "0")}`;

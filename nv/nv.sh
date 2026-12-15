@@ -53,6 +53,8 @@ ENV_KEYS=(
   "NEBULA_DEFAULT_ANIME_SOURCE|Catalogue sans drapeau : as, va ou jt (défaut as)"
   "NEBULA_ANIME_PROXY|Proxy sortant anime (optionnel, mur 403 datacenter)"
   "NV_UPDATE_BRANCH|Branche git pour nv update (défaut : branche courante, sinon main)"
+  "NV_WATCH_INTERVAL_MIN|Suivis : intervalle de vérification en minutes (défaut 30, borné 5-120)"
+  "NV_WATCH_TZ|Suivis : fuseau horaire IANA des notifications (ex. Africa/Douala ; vide = heure serveur)"
 )
 SECRET_KEYS=" NV_TELEGRAM_TOKEN NV_TOKEN "
 
@@ -105,6 +107,12 @@ env_validate() { # $1 clé, $2 valeur → message + return 1 si invalide
         ko "Nom de branche invalide (caractères attendus : lettres, chiffres, . _ / -)."
         return 1
       fi
+      ;;
+    NV_WATCH_INTERVAL_MIN)
+      case "$2" in ''|*[!0-9]*) ko "NV_WATCH_INTERVAL_MIN doit être un nombre de minutes (5-120)."; return 1;; esac ;;
+    NV_WATCH_TZ)
+      # fuseau IANA libre — validé au FORMAT (watchStamp), invalide = repli
+      # silencieux sur l'heure serveur (jamais de config bloquante).
       ;;
   esac
   return 0

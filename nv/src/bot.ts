@@ -45,7 +45,7 @@ import {
 } from "./delivery.js";
 import { getLinkTtlMinutes, getTempDownload, listTempRecords, peekTempDownload, touchTempDownload } from "../../src/bot/tempDownloadManager.js";
 import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamExtractor.js";
-import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot } from "./ui.js";
+import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot, watchStamp } from "./ui.js";
 import { loadSettings, saveSettings, type NvSettings } from "./store.js";
 import { fetchTrending, lastTrendsError, pickRandom, slugToTitle, type TrendEntry } from "./trends.js";
 import { warmSamaCatalog } from "../../src/bot/services/animeSources.js";
@@ -62,6 +62,7 @@ import {
   watchKey,
   type WatchEntry,
   type WatchUpdate,
+  watchTickMs,
 } from "./watchlist.js";
 import {
   addFavorite,
@@ -1718,7 +1719,11 @@ function watchTargetOf(chat: NvChatSession): {
 async function showWatchlist(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
   const entries = listWatch();
   chat.watchSnapshot = entries;
-  const lines: string[] = [`${NV_MARK} 🔔 <b>Mes suivis</b> — ${entries.length}`, ""];
+  // 9.52 : la cadence effective est visible là où on gère ses suivis.
+  const lines: string[] = [
+    `${NV_MARK} 🔔 <b>Mes suivis</b> — ${entries.length} · <i>vérif toutes les ${Math.round(WATCH_TICK_MS / 60000)} min</i>`,
+    "",
+  ];
   if (entries.length === 0) {
     lines.push("Aucun suivi pour l'instant.\nOuvre une fiche et presse <b>🔔 Suivre</b>.");
   } else {
@@ -1757,15 +1762,20 @@ async function sendWatchNotification(chatId: number, update: WatchUpdate, snapsh
   chat.watchSnapshot = snapshot;
   const idx = snapshot.findIndex((x) => x.key === e.key);
   const rows: TgButton[][] = [[{ text: "▶ Ouvrir la fiche", callback_data: encodeCb({ scope: "watchopen", index: idx }) }]];
+  // 9.52 : l'heure de DÉTECTION (fait observé par le bot) dans le fuseau de
+  // l'owner (NV_WATCH_TZ) — pas une date de sortie devinée.
+  const stamp = watchStamp(Date.now(), env.watchTz);
   await api.sendMessage(
     chatId,
     `${NV_MARK} 🔔 <b>${esc(cut(e.title, 40))}</b> · ${langFlag(e.lang)} · ${esc(cut(e.seasonName ?? "", 20))}\n` +
-      `▶ <b>${epsText}</b> disponible sur la source.`,
+      `▶ <b>${epsText}</b> disponible sur la source.\n🕐 repéré à ${stamp}${env.watchTz ? ` (${env.watchTz})` : ""}`,
     inlineKeyboard(rows),
   );
 }
 
-const WATCH_TICK_MS = 30 * 60_000;
+// 9.52 : cadence CONFIGURABLE (NV_WATCH_INTERVAL_MIN, bornée [5, 120] min
+// dans watchlist.watchTickMs — la source reste protégée).
+const WATCH_TICK_MS = watchTickMs(env.watchIntervalMin);
 const WATCH_FIRST_TICK_MS = 3 * 60_000;
 const WATCH_PACING_MS = 1500;
 const WATCH_CHECK_CAP = 10;
@@ -2727,7 +2737,7 @@ async function main(): Promise<void> {
   // des baselines), puis toutes les 30 min (pacing interne, plafonné).
   setTimeout(() => void watchlistTick(), WATCH_FIRST_TICK_MS).unref();
   setInterval(() => void watchlistTick(), WATCH_TICK_MS);
-  log(`suivis : ${listWatch().length} animé(s) sous surveillance (vérification toutes les 30 min)`);
+  log(`suivis : ${listWatch().length} animé(s) sous surveillance (vérification toutes les ${Math.round(WATCH_TICK_MS / 60000)} min${env.watchTz ? ` · fuseau ${env.watchTz}` : ""})`);
   // 9.51 (audit B1 — P1.A) : backoff sur échecs de polling CONSÉCUTIFS.
   // Avant : pollUpdates avalait toute erreur → la boucle tournait à vide en
   // rafale (réseau coupé = une requête HTTPS par tour) SANS une ligne de log.

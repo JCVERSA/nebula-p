@@ -28,6 +28,7 @@ let cb: typeof import("../nv/src/cb.js");
 let personal: typeof import("../nv/src/personal.js");
 let envmod: typeof import("../nv/src/env.js");
 let ui: typeof import("../nv/src/ui.js");
+let watchlistMod: typeof import("../nv/src/watchlist.js");
 let store: typeof import("../nv/src/store.js");
 let botserver: typeof import("../nv/src/botserver.js");
 let bp: typeof import("../nv/src/batchpages.js");
@@ -56,6 +57,7 @@ beforeAll(async () => {
   personal = (await import("../nv/src/personal.js")) as typeof import("../nv/src/personal.js");
   envmod = (await import("../nv/src/env.js")) as typeof import("../nv/src/env.js");
   ui = (await import("../nv/src/ui.js")) as typeof import("../nv/src/ui.js");
+  watchlistMod = (await import("../nv/src/watchlist.js")) as typeof import("../nv/src/watchlist.js");
   store = (await import("../nv/src/store.js")) as typeof import("../nv/src/store.js");
   botserver = (await import("../nv/src/botserver.js")) as typeof import("../nv/src/botserver.js");
   bp = (await import("../nv/src/batchpages.js")) as typeof import("../nv/src/batchpages.js");
@@ -385,6 +387,65 @@ describe("P3 · store.ts (paramètres persistés — défensif)", () => {
     expect(store.loadSettings({ defaultLang: "VOSTFR", notify: false })).toEqual({ defaultLang: "VF", notify: true });
     fs.writeFileSync(store.settingsFile(), "{corrompu", "utf-8");
     expect(store.loadSettings({ defaultLang: "VOSTFR", notify: true })).toEqual({ defaultLang: "VOSTFR", notify: true });
+  });
+});
+
+// ─── 9.52 — NV_WATCH_INTERVAL_MIN + NV_WATCH_TZ ─────────────────────────────
+
+describe("9.52 · watchTickMs (cadence bornée, source protégée)", () => {
+  it("défaut 30 min ; bornes dures [5, 120] ; absurdités → défaut", () => {
+    expect(watchlistMod.watchTickMs(0)).toBe(30 * 60_000);
+    expect(watchlistMod.watchTickMs(NaN)).toBe(30 * 60_000);
+    expect(watchlistMod.watchTickMs(-10)).toBe(30 * 60_000);
+    expect(watchlistMod.watchTickMs(1)).toBe(5 * 60_000); // plancher
+    expect(watchlistMod.watchTickMs(1000)).toBe(120 * 60_000); // plafond
+    expect(watchlistMod.watchTickMs(15)).toBe(15 * 60_000);
+    expect(watchlistMod.watchTickMs(45)).toBe(45 * 60_000);
+  });
+});
+
+describe("9.52 · watchStamp (fuseau IANA, repli sûr)", () => {
+  const TS = Date.UTC(2026, 5, 15, 10, 30); // 15/06 10:30 UTC
+
+  it("UTC et Africa/Douala diffèrent d'une heure (fuseau APPLIQUÉ)", () => {
+    const utc = ui.watchStamp(TS, "UTC");
+    const douala = ui.watchStamp(TS, "Africa/Douala");
+    expect(utc).toContain("10:30");
+    expect(douala).toContain("11:30"); // WAT = UTC+1
+  });
+
+  it("fuseau VIDE = heure du serveur (comportement d'avant)", () => {
+    expect(ui.watchStamp(TS, "")).toBe(ui.watchStamp(TS, undefined));
+  });
+
+  it("fuseau INCONNU : pas d'exception, repli heure serveur", () => {
+    expect(() => ui.watchStamp(TS, "Pas/Un_Fuseau")).not.toThrow();
+    expect(ui.watchStamp(TS, "Pas/Un_Fuseau")).toBe(ui.watchStamp(TS, ""));
+  });
+
+  it("format jj/mm HH:mm (lisible en notification)", () => {
+    expect(ui.watchStamp(TS, "UTC")).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+    expect(ui.watchStamp(TS, "UTC")).toContain("15/06");
+  });
+});
+
+describe("9.52 · env : NV_WATCH_INTERVAL_MIN et NV_WATCH_TZ persistés", () => {
+  it("clés dans la liste blanche (dashboard + CLI) et roundtrip complet", () => {
+    expect(envmod.NV_ENV_KEYS).toContain("NV_WATCH_INTERVAL_MIN");
+    expect(envmod.NV_ENV_KEYS).toContain("NV_WATCH_TZ");
+    envmod.writeNvEnvFile({ NV_WATCH_INTERVAL_MIN: "15", NV_WATCH_TZ: "Africa/Douala", NV_PORT: "3002" });
+    const env = envmod.readNvEnv();
+    expect(env.watchIntervalMin).toBe(15);
+    expect(env.watchTz).toBe("Africa/Douala");
+    envmod.writeNvEnvFile({ NV_PORT: "3002" });
+    expect(envmod.readNvEnv().watchIntervalMin).toBe(0); // absent = défaut
+    expect(envmod.readNvEnv().watchTz).toBe("");
+  });
+
+  it("valeur non numérique → 0 (défaut), jamais de NaN dans la config", () => {
+    envmod.writeNvEnvFile({ NV_WATCH_INTERVAL_MIN: "abc", NV_PORT: "3002" });
+    expect(envmod.readNvEnv().watchIntervalMin).toBe(0);
+    expect(watchlistMod.watchTickMs(envmod.readNvEnv().watchIntervalMin)).toBe(30 * 60_000);
   });
 });
 
