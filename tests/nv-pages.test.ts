@@ -35,10 +35,11 @@ interface JsdomInstance {
   window: NavWindow;
 }
 type JsdomCtor = new (html: string, opts: Record<string, unknown>) => JsdomInstance;
+type VirtualConsoleLike = { on: (ev: string, cb: (e: unknown) => void) => void };
 const require2 = createRequire(import.meta.url);
 const { JSDOM, VirtualConsole } = require2("jsdom") as {
   JSDOM: JsdomCtor;
-  VirtualConsole: new () => unknown;
+  VirtualConsole: new () => VirtualConsoleLike;
 };
 
 const dashDir = path.join(process.cwd(), "nv", "dashboard");
@@ -97,7 +98,13 @@ interface Loaded {
 }
 
 /** Charge une page : HTML sans scripts → DOM, puis évalue core/chrome/inline. */
-function loadPage(page: string, me: unknown = OWNER, extraApi: Record<string, unknown> = {}): Loaded {
+function loadPage(
+  page: string,
+  me: unknown = OWNER,
+  extraApi: Record<string, unknown> = {},
+  onJsdomError?: (msg: string) => void,
+  pageUrl?: string,
+): Loaded {
   const raw = fs.readFileSync(path.join(dashDir, page + ".html"), "utf8");
   const inlineBlocks: string[] = [];
   // scripts externes (core/chrome) : évalués manuellement depuis le disque.
@@ -107,25 +114,27 @@ function loadPage(page: string, me: unknown = OWNER, extraApi: Record<string, un
       inlineBlocks.push(code);
       return "";
     });
-  const vc = new VirtualConsole(); // silence les erreurs de navigation jsdom
+  const vc = new VirtualConsole(); // silence les erreurs de navigation jsdom…
+  if (onJsdomError) vc.on("jsdomError", (e: unknown) => onJsdomError(String((e as { message?: string })?.message || e)));
   const dom = new JSDOM(html, {
     runScripts: "outside-only",
-    url: "http://localhost/" + page + ".html",
+    url: pageUrl || "http://localhost/" + page + ".html",
     virtualConsole: vc,
     pretendToBeVisual: true,
   });
   const w = dom.window as unknown as Loaded["window"];
+  const respond = (v: unknown) => (Array.isArray(v) ? mkResponse(v[1], Number(v[0])) : mkResponse(v));
   w.fetch = vi.fn(async (input: string | URL) => {
     const p = String(input);
-    if (p.indexOf("/api/auth/login") === 0 || p.indexOf("/api/auth/login") !== -1) return mkResponse(extraApi["/api/auth/login"] ?? { ok: true, kind: "owner" });
-    if (p.indexOf("/api/auth/me") !== -1) return mkResponse(me);
+    if (p.indexOf("/api/auth/login") !== -1) return respond(extraApi["/api/auth/login"] ?? { ok: true, kind: "owner" });
+    if (p.indexOf("/api/auth/me") !== -1) return respond(me);
     if (p.indexOf("?") !== -1) {
       const base = p.slice(0, p.indexOf("?"));
-      if (extraApi[base] !== undefined) return mkResponse(extraApi[base]);
-      if (API[base] !== undefined) return mkResponse(API[base]);
+      if (extraApi[base] !== undefined) return respond(extraApi[base]);
+      if (API[base] !== undefined) return respond(API[base]);
     }
-    if (extraApi[p] !== undefined) return mkResponse(extraApi[p]);
-    if (API[p] !== undefined) return mkResponse(API[p]);
+    if (extraApi[p] !== undefined) return respond(extraApi[p]);
+    if (API[p] !== undefined) return respond(API[p]);
     return mkResponse({ error: "route inconnue" }, 404);
   });
   (w as unknown as { eval: (c: string) => unknown }).eval(coreJs);
@@ -239,6 +248,68 @@ describe("9.59 — permissions effectives par page (sous-admin)", () => {
       await until(() => !!document.getElementById("app"));
       await until(() => document.body.textContent!.indexOf("Accès refusé") !== -1);
       expect(document.getElementById("envForm")).toBeNull();
+    } finally {
+      window.close();
+    }
+  });
+});
+
+describe("9.59b — login.html : PAS de boucle de rechargement (régression terrain)", () => {
+  it("sans session : la sonde /api/status reçoit 401 et ne redirige JAMAIS", async () => {
+    const nav: string[] = [];
+    const { window, document } = loadPage(
+      "login",
+      OWNER,
+      { "/api/status": [401, { error: "Authentification requise." }] },
+      (m) => nav.push(m),
+      // ?ctx : depuis cette URL, une redirection buggy vers login.html est
+      // INTER-document → jsdom l'émet → le test échoue. La garde, elle, se
+      // base sur le pathname (/login.html) et bloque la redirection.
+      "http://localhost/login.html?ctx=pages",
+    );
+    try {
+      // la sonde part immédiatement au chargement ; on laisse la promesse
+      // se résoudre (401 = cas normal : pas encore de session).
+      await until(() => (window.fetch as ReturnType<typeof vi.fn>).mock.calls.some((c) => String(c[0]).indexOf("/api/status") !== -1));
+      await new Promise((r) => setTimeout(r, 120));
+      // AUCUNE navigation tentée (jsdom l'émettrait) → pas de rechargement.
+      expect(nav.filter((m) => m.indexOf("navigation") !== -1)).toEqual([]);
+      // le formulaire est toujours là, utilisable.
+      expect(document.getElementById("loginForm")).toBeTruthy();
+      expect(document.getElementById("loginErr")!.textContent).toBe("");
+    } finally {
+      window.close();
+    }
+  });
+
+  it("garde goLogin : un 401 via la couche api() SUR login.html ne redirige pas", async () => {
+    const nav: string[] = [];
+    const { window } = loadPage(
+      "login",
+      OWNER,
+      { "/api/status": [401, {}], "/api/notify": [401, { error: "Authentification requise." }] },
+      (m) => nav.push(m),
+      "http://localhost/login.html?ctx=pages",
+    );
+    try {
+      const NVC = (window as unknown as { NVC: { jget: (p: string) => Promise<{ ok: boolean; status: number }> } }).NVC;
+      const res = await NVC.jget("/api/notify"); // 401 → goLogin() → garde
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe(401);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(nav.filter((m) => m.indexOf("navigation") !== -1)).toEqual([]);
+    } finally {
+      window.close();
+    }
+  });
+
+  it("session valide : la sonde redirige bien vers dashboard.html (une seule fois)", async () => {
+    const nav: string[] = [];
+    const { window } = loadPage("login", OWNER, {}, (m) => nav.push(m));
+    try {
+      await until(() => (window.fetch as ReturnType<typeof vi.fn>).mock.calls.some((c) => String(c[0]).indexOf("/api/status") !== -1));
+      await until(() => nav.some((m) => m.indexOf("navigation") !== -1)); // UNE navigation → dashboard
+      expect(nav.filter((m) => m.indexOf("navigation") !== -1).length).toBe(1);
     } finally {
       window.close();
     }
