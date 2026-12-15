@@ -89,6 +89,12 @@ export interface BotServerDeps {
   log: (message: string) => void;
   /** 9.53 : User Manager (proxifié par le superviseur DERRIÈRE sa session owner). */
   userManager?: UserManagerDeps;
+  /**
+   * 9.54 : envoi d'une ANNONCE via l'API Telegram du bot (le superviseur
+   * délègue — jamais de second client Telegram côté superviseur). Retourne
+   * ok=false avec la cause si l'envoi échoue.
+   */
+  sendAnnouncement?: (chatId: number, text: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 /** Lecture d'un corps JSON borné (16 Ko — des ids et des motifs, pas des fichiers). */
@@ -270,6 +276,35 @@ export function startBotServer(deps: BotServerDeps): http.Server {
       }
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ ok: true, users: deps.userManager.listUsers() }));
+      return;
+    }
+    // 9.54 : annonce — le SUPERVISEUR (dashboard) délègue l'envoi ici : le bot
+    // utilise SON client Telegram (api.sendMessage), jamais un second moteur.
+    // Ce serveur écoute sur 127.0.0.1 uniquement ; le superviseur est le seul
+    // appelant (route non exposée publiquement).
+    if (url.pathname === "/api/announce" && req.method === "POST") {
+      if (!deps.sendAnnouncement) {
+        adminError(res, 503, "Envoi d'annonces indisponible.");
+        return;
+      }
+      const body = await readJsonBody(req);
+      const chatId = Math.floor(Number(body?.chatId));
+      const text = String(body?.text || "");
+      if (!Number.isFinite(chatId) || chatId <= 0) {
+        adminError(res, 400, "Destinataire invalide (chatId numérique > 0).");
+        return;
+      }
+      if (!text.trim() || text.length > 4000) {
+        adminError(res, 400, "Texte requis (4000 caractères max).");
+        return;
+      }
+      const result = await deps.sendAnnouncement(chatId, text);
+      if (!result.ok) {
+        adminError(res, 502, result.error || "Échec d'envoi Telegram.");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
     if (url.pathname === "/api/users/ban" && req.method === "POST") {

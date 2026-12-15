@@ -3201,6 +3201,17 @@ const server = startBotServer({
   recentJobs: nvRecentJobs,
   listTempRecords,
   log,
+  // 9.54 : annonces du dashboard — envoi via l'API Telegram de CE bot
+  // (api.sendMessage). Le texte est déjà assemblé/échappé par le superviseur ;
+  // ici on retourne juste {ok, error} pour la réponse interne.
+  sendAnnouncement: async (chatId, text) => {
+    try {
+      await api.sendMessage(chatId, text);
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || err).slice(0, 200) };
+    }
+  },
   // 9.53 : User Manager — les actions passent par le serveur interne
   // (127.0.0.1), proxifié par le SUPERVISEUR derrière SA session owner.
   // Toutes les vérifications de rôle/propriétaire sont refaites ICI.

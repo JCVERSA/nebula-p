@@ -81,6 +81,21 @@
   .login-card .sub { color: var(--text-muted); font-size: 12.5px; margin: 2px 0 0; }
   .login-note { color: var(--text-faint); font-size: 12px; margin: 14px 0 0; }
   .login-err { color: var(--bad); font-size: 13px; margin-top: 12px; min-height: 18px; }
+  .login-tabs { display: flex; gap: 6px; margin-bottom: 16px; }
+  .login-tab {
+    flex: 1; padding: 9px 10px; border-radius: 9px; border: 1px solid var(--border);
+    background: transparent; color: var(--text-muted); font-weight: 600; font-size: 12.5px;
+    cursor: pointer; font-family: inherit;
+  }
+  .login-tab.on { background: var(--primary-soft); border-color: var(--primary-border); color: var(--text); }
+
+  .banner {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--warn-soft); border: 1px solid rgba(245, 162, 91, 0.35);
+    color: var(--warn); border-radius: var(--radius); padding: 10px 14px;
+    font-size: 13px; margin-bottom: 14px;
+  }
+  .banner.bad { background: var(--bad-soft); border-color: rgba(248, 113, 113, 0.35); color: var(--bad); }
 
   .mark {
     width: 38px; height: 38px; flex: none;
@@ -153,6 +168,7 @@
     margin-bottom: 2px;
   }
   .nav-item:hover { color: var(--text); background: var(--surface-2); }
+  .nav-item[hidden], .nav-group[hidden] { display: none !important; }
   .nav-item.active {
     color: var(--text);
     background: var(--primary-soft);
@@ -406,7 +422,29 @@
     font-size: 13px;
     font-family: var(--mono);
   }
-  .field input:focus, .field select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.18); }
+  .field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.18); }
+  .field textarea {
+    width: 100%; padding: 9px 12px; border-radius: var(--radius);
+    border: 1px solid var(--border-strong); background: #120E1B; color: var(--text);
+    font-size: 12.5px; font-family: var(--mono); resize: vertical;
+  }
+  .kv-cards .kv-list { display: grid; grid-template-columns: 150px 1fr; gap: 7px 12px; font-size: 12.5px; margin: 10px 0 4px; }
+  .kv-cards .kv-list .k { color: var(--text-faint); }
+  .kv-cards .kv-list .v { color: var(--text); overflow-wrap: anywhere; }
+  .ntf-row { padding: 10px 4px; border-bottom: 1px solid #221B31; }
+  .ntf-row:last-child { border-bottom: none; }
+  .ntf-row .t { font-size: 13px; font-weight: 600; color: var(--text); }
+  .ntf-row .m { font-size: 12.5px; color: var(--text-muted); margin-top: 3px; overflow-wrap: anywhere; }
+  .ntf-row .d { font-size: 11.5px; color: var(--text-faint); margin-top: 3px; }
+  .ntf-row.unread .t::before { content: "● "; color: var(--accent); }
+  .perm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 14px; margin: 8px 0 4px; }
+  .perm-grid label { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); font-weight: 500; }
+  .perm-grid input { width: auto; accent-color: var(--primary); }
+  .field select[multiple] {
+    min-height: 58px; padding: 6px 10px; font-family: var(--mono); font-size: 12px;
+    background-image: none; padding-right: 10px;
+  }
+  .field input[type="date"] { color-scheme: dark; }
   .field select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%), linear-gradient(135deg, var(--text-muted) 50%, transparent 50%); background-position: calc(100% - 18px) 55%, calc(100% - 13px) 55%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 34px; }
   .env-msg { margin-top: 12px; font-size: 13px; min-height: 18px; }
   .env-msg.ok { color: var(--ok); }
@@ -510,11 +548,32 @@
         <p class="sub">Console d'administration</p>
       </div>
     </div>
+    <div class="login-tabs" role="tablist">
+      <button type="button" class="login-tab on" id="tabOwner" role="tab" aria-selected="true">👤 Propriétaire</button>
+      <button type="button" class="login-tab" id="tabAdmin" role="tab" aria-selected="false">🛡️ Administrateur</button>
+    </div>
     <form id="loginForm">
-      <div class="field">
-        <label for="tokenInput">Jeton du tableau de bord</label>
-        <input id="tokenInput" type="password" placeholder="NV_TOKEN (nv/.env)" autocomplete="off" autofocus>
-        <p class="desc">Session HttpOnly · la valeur ne quitte jamais cet envoi.</p>
+      <div id="ownerFields">
+        <div class="field">
+          <label for="tokenInput">Jeton du tableau de bord</label>
+          <input id="tokenInput" type="password" placeholder="NV_TOKEN (nv/.env)" autocomplete="off" autofocus>
+          <p class="desc">Session HttpOnly · la valeur ne quitte jamais cet envoi.</p>
+        </div>
+      </div>
+      <div id="adminFields" hidden>
+        <div class="field">
+          <label for="admUser">Nom d'utilisateur</label>
+          <input id="admUser" type="text" autocomplete="username">
+        </div>
+        <div class="field">
+          <label for="admPass">Mot de passe</label>
+          <input id="admPass" type="password" autocomplete="current-password">
+        </div>
+        <div class="field">
+          <label for="admTg">Id Telegram associé au compte</label>
+          <input id="admTg" type="text" inputmode="numeric" placeholder="ex. 123456789">
+          <p class="desc">Identifiant d'association défini par le propriétaire — pas une preuve d'identité Telegram.</p>
+        </div>
       </div>
       <div class="action-row" style="margin-top:14px">
         <button type="submit" class="btn primary" id="loginBtn" style="width:100%; justify-content:center">Se connecter</button>
@@ -573,8 +632,59 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>
           <span class="lbl">Journaux</span>
         </a>
+        <a class="nav-item" data-view="audit" data-tip="Journal d'audit" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span class="lbl">Journal d'audit</span>
+        </a>
+      </div>
+      <div class="nav-group" id="navGroupAdmin">
+        <div class="nav-group-label">Administration</div>
+        <a class="nav-item" data-view="accounts" data-tip="Comptes admins" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span class="lbl">Comptes admins</span>
+          <span class="count" id="navAccCount" hidden>0</span>
+        </a>
+        <a class="nav-item" data-view="sessions" data-tip="Sessions" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
+          <span class="lbl">Sessions</span>
+        </a>
+        <a class="nav-item" data-view="logins" data-tip="Connexions" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+          <span class="lbl">Connexions</span>
+        </a>
+        <a class="nav-item" data-view="announcements" data-tip="Annonces" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l18-5v12L3 13v-2z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
+          <span class="lbl">Annonces</span>
+        </a>
+        <a class="nav-item" data-view="notify" data-tip="Notifications" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span class="lbl">Notifications</span>
+          <span class="count" id="navNotifyCount" hidden>0</span>
+        </a>
+        <a class="nav-item" data-view="backup" data-tip="Sauvegarde" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          <span class="lbl">Sauvegarde</span>
+        </a>
+        <a class="nav-item" data-view="admsettings" data-tip="Réglages admin" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="lbl">Réglages admin</span>
+        </a>
+      </div>
+      <div class="nav-group" id="navGroupMe">
+        <div class="nav-group-label">Mon compte</div>
+        <a class="nav-item" data-view="profile" data-tip="Mon profil" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span class="lbl">Mon profil</span>
+        </a>
       </div>
     </nav>
+    <div id="meNavRow" class="nav-group" style="margin-top:auto; margin-bottom:6px">
+      <div class="nav-group-label" id="meNavWho">—</div>
+      <a class="nav-item" id="logoutBtn" role="button" tabindex="0" data-tip="Se déconnecter">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        <span class="lbl">Se déconnecter</span>
+      </a>
+    </div>
     <div class="side-foot">
       <span class="dot" id="footDot"></span>
       <span class="txt" id="footTxt">nv · superviseur</span>
@@ -599,6 +709,7 @@
     </header>
 
     <main class="content">
+      <div id="mntBanner" class="banner" hidden><span id="mntBannerTxt"></span></div>
 
       <!-- Vue d'ensemble -->
       <section class="view on" id="view-overview" aria-label="Vue d'ensemble">
@@ -655,6 +766,174 @@
           </div>
           <p class="card-note">TTL 30 min glissant (chaque téléchargement repousse l'échéance). Les liens expirés sont purgés côté serveur.</p>
           <div class="list" id="linksList" style="margin-top:10px"><div class="empty">—</div></div>
+        </div>
+      </section>
+
+      <!-- Comptes admins (Admin Manager — 9.54) -->
+      <section class="view" id="view-accounts" aria-label="Comptes administrateurs">
+        <div class="stats" style="margin-bottom:16px">
+          <div class="stat"><div class="l">Comptes</div><div class="v" id="accTotal">—</div><div class="s">administrateurs du dashboard</div></div>
+          <div class="stat"><div class="l">Actifs</div><div class="v ok" id="accActive">—</div><div class="s">connectables maintenant</div></div>
+          <div class="stat"><div class="l">Désactivés / expirés</div><div class="v warn" id="accBlocked">—</div><div class="s">accès refusé</div></div>
+          <div class="stat"><div class="l">Sessions actives</div><div class="v" id="accSessions">—</div><div class="s">tous comptes confondus</div></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Admin Manager</h2>
+            <span class="spacer"></span>
+            <button class="btn sm primary" id="accCreate">＋ Créer un compte</button>
+            <button class="btn sm" id="accRefresh">⟳ Rafraîchir</button>
+          </div>
+          <p class="card-note">Gestion exclusive du propriétaire. Les comptes lient un nom, un mot de passe (haché scrypt) et un id Telegram ; les rôles/permissions s'appliquent à chaud. Le compte propriétaire (jeton NV_TOKEN) est hors de portée : impossible à bannir, supprimer ou rétrograder.</p>
+          <div class="list" id="accList"><div class="empty">Chargement…</div></div>
+        </div>
+      </section>
+
+      <!-- Sessions actives -->
+      <section class="view" id="view-sessions" aria-label="Sessions actives">
+        <div class="card">
+          <div class="card-head">
+            <h2>Sessions actives</h2>
+            <span class="spacer"></span>
+            <button class="btn sm" id="sesRefresh">⟳ Rafraîchir</button>
+          </div>
+          <p class="card-note">Chaque session est individuelle et révocable immédiatement (la révocation prend effet à la requête suivante, même sur un dashboard déjà ouvert).</p>
+          <div class="list" id="sesList"><div class="empty">Chargement…</div></div>
+        </div>
+      </section>
+
+      <!-- Historique des connexions -->
+      <section class="view" id="view-logins" aria-label="Historique des connexions">
+        <div class="card">
+          <div class="card-head">
+            <h2>Historique des connexions</h2>
+            <span class="spacer"></span>
+            <button class="btn sm" id="logExportMd">⤓ Markdown</button>
+            <button class="btn sm" id="logExportCsv">⤓ CSV</button>
+            <button class="btn sm" id="logRefresh">⟳ Rafraîchir</button>
+          </div>
+          <div class="um-toolbar">
+            <input type="text" id="logFAccount" placeholder="Compte…" aria-label="Filtrer par compte">
+            <input type="text" id="logFIp" placeholder="Adresse IP…" aria-label="Filtrer par IP">
+            <select id="logFStatus" aria-label="Filtrer par statut">
+              <option value="">Tous les statuts</option>
+              <option value="success">Réussies</option>
+              <option value="failed">Échouées</option>
+              <option value="active">Sessions actives</option>
+              <option value="revoked">Révoquées</option>
+              <option value="expired">Expirées</option>
+            </select>
+            <select id="logFKind" aria-label="Filtrer par type">
+              <option value="">Tous les types</option>
+              <option value="owner">Propriétaire</option>
+              <option value="subadmin">Administrateurs</option>
+            </select>
+            <input type="date" id="logFFrom" aria-label="Depuis">
+            <input type="date" id="logFTo" aria-label="Jusqu'à">
+          </div>
+          <div class="list" id="logList"><div class="empty">Chargement…</div></div>
+          <div class="um-pager" id="logPager"></div>
+        </div>
+      </section>
+
+      <!-- Journal d'audit -->
+      <section class="view" id="view-audit" aria-label="Journal d'audit">
+        <div class="card">
+          <div class="card-head">
+            <h2>Journal d'audit administratif</h2>
+            <span class="spacer"></span>
+            <button class="btn sm" id="audRefresh">⟳ Rafraîchir</button>
+          </div>
+          <p class="card-note">Chaque action administrative (réussie ou échouée) avec acteur, cible, changements sûrs, résultat et session. Jamais de mots de passe, jetons ou secrets. Propriétaire : journal complet ; administrateur : uniquement avec la permission « Journaux ».</p>
+          <div class="list" id="audList"><div class="empty">Chargement…</div></div>
+          <div class="um-pager" id="audPager"></div>
+        </div>
+      </section>
+
+      <!-- Annonces -->
+      <section class="view" id="view-announcements" aria-label="Annonces">
+        <div class="card">
+          <div class="card-head">
+            <h2>Annonces</h2>
+            <span class="spacer"></span>
+            <button class="btn sm primary" id="annCreate">＋ Nouvelle annonce</button>
+            <button class="btn sm" id="annRefresh">⟳ Rafraîchir</button>
+          </div>
+          <p class="card-note">Brouillons et envois vers un chat Telegram (id numérique) — l'envoi passe par l'API Telegram du bot, jamais un second client.</p>
+          <div class="list" id="annList"><div class="empty">Chargement…</div></div>
+        </div>
+      </section>
+
+      <!-- Notifications -->
+      <section class="view" id="view-notify" aria-label="Notifications">
+        <div class="card">
+          <div class="card-head">
+            <h2>Notifications</h2>
+            <span class="spacer"></span>
+            <button class="btn sm" id="ntfRefresh">⟳ Rafraîchir</button>
+          </div>
+          <p class="card-note" id="ntfNote">Alertes qui te sont destinées (sécurité, bot hors ligne, échecs, activité). Le propriétaire voit tout.</p>
+          <div class="list" id="ntfList"><div class="empty">Chargement…</div></div>
+        </div>
+      </section>
+
+      <!-- Sauvegarde / restauration -->
+      <section class="view" id="view-backup" aria-label="Sauvegarde et restauration">
+        <div class="card">
+          <div class="card-head"><h2>Sauvegarde manuelle</h2></div>
+          <p class="card-note">Contenu : comptes (métadonnées, rôles, permissions, statuts, expirations, limites), réglages de notifications, mode maintenance, journal d'audit, annonces. <b>Jamais</b> de mots de passe (même hachés), jetons ou secrets de session.</p>
+          <div class="action-row">
+            <button class="btn primary" id="bkDownload">⤓ Télécharger la sauvegarde (JSON)</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Restauration</h2></div>
+          <p class="card-note">Colle le contenu d'une sauvegarde : un aperçu précis s'affiche AVANT application. Intégrité vérifiée (SHA-256) — une sauvegarde corrompue ou modifiée est rejetée. Les comptes restaurés n'ont pas de mot de passe (à réinitialiser) ; les sessions sous-admin sont révoquées ; ton accès propriétaire est préservé.</p>
+          <div class="field"><label for="bkData">Contenu de la sauvegarde (JSON)</label>
+            <textarea id="bkData" rows="8" style="width:100%;background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:10px;font-family:var(--mono);font-size:12px" placeholder='{"schema":"nv-dash-backup-1",…}'></textarea>
+          </div>
+          <div class="action-row" style="margin-top:10px">
+            <button class="btn" id="bkPreview">👁 Aperçu (sans appliquer)</button>
+            <button class="btn danger" id="bkApply" disabled>♻️ Restaurer définitivement</button>
+          </div>
+          <div id="bkMsg" class="env-msg"></div>
+        </div>
+      </section>
+
+      <!-- Réglages admin : maintenance + notifications -->
+      <section class="view" id="view-admsettings" aria-label="Réglages administratifs">
+        <div class="card">
+          <div class="card-head"><h2>Mode maintenance</h2><span class="spacer"></span><span class="tag" id="mntTag">désactivé</span></div>
+          <p class="card-note">Bloque TOUS les sous-admins (sessions existantes comprises — refus serveur à chaque requête) en préservant tes accès de propriétaire. Les comptes et données restent intacts.</p>
+          <div class="field"><label for="mntMessage">Message affiché aux administrateurs</label>
+            <input id="mntMessage" type="text" style="width:100%">
+          </div>
+          <div class="action-row" style="margin-top:10px">
+            <button class="btn warn" id="mntOn">🔧 Activer la maintenance</button>
+            <button class="btn" id="mntOff">✅ Désactiver</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Notifications administratives</h2></div>
+          <p class="card-note">Le propriétaire reçoit toutes les catégories. Pour chaque catégorie, choisis si elle est active et quels comptes administrateurs la reçoivent (les destinataires sont limités aux comptes existants ; les sous-admins ne peuvent pas modifier ces réglages).</p>
+          <div id="ntfSettings"><div class="empty">Chargement…</div></div>
+          <div class="action-row" style="margin-top:10px"><button class="btn primary" id="ntfSave">💾 Enregistrer</button></div>
+        </div>
+      </section>
+
+      <!-- Mon profil (sous-admin) -->
+      <section class="view" id="view-profile" aria-label="Mon profil">
+        <div class="card">
+          <div class="card-head"><h2>Mon compte</h2><span class="spacer"></span><span class="tag accent" id="meRole">—</span></div>
+          <div id="meInfo" class="kv-list" style="display:grid;grid-template-columns:150px 1fr;gap:7px 12px;font-size:12.5px"></div>
+        </div>
+        <div class="card" id="mePwCard">
+          <div class="card-head"><h2 id="mePwTitle">Changer mon mot de passe</h2></div>
+          <div class="field"><label for="mePwCurrent">Mot de passe actuel</label><input id="mePwCurrent" type="password" autocomplete="current-password"></div>
+          <div class="field"><label for="mePwNext">Nouveau mot de passe (8 caractères min.)</label><input id="mePwNext" type="password" autocomplete="new-password"></div>
+          <div class="action-row" style="margin-top:10px"><button class="btn primary" id="mePwBtn">🔑 Changer</button></div>
+          <div id="mePwMsg" class="env-msg"></div>
+          <p class="card-note margin">Les autres sessions de ton compte seront déconnectées ; celle-ci reste active. Celle du propriétaire n'est pas concernée (jeton NV_TOKEN).</p>
         </div>
       </section>
 
@@ -769,6 +1048,35 @@
 
   /* ═══ API — 401 → retour au login ; erreurs réseau non fatales ═════ */
   var authed = false;
+  /* ═══ Session multi-comptes (9.54) ═══════════════════════════════ */
+  var me = null;              /* {kind,username,permissions,role,mustChangePassword,maintenance,notifyCount} */
+  var ME_KEY = "nv-me-pref-loginmode";
+  var loginMode = "owner";    /* owner | admin */
+  function isOwner() { return !!me && me.kind === "owner"; }
+  function hasPerm(p) {
+    if (!me) return false;
+    if (me.kind === "owner") return true;
+    return Array.isArray(me.permissions) && me.permissions.indexOf(p) !== -1;
+  }
+  /* Réponse JSON normalisée {ok, status, data} — 401 → écran login, 503
+     maintenance → bandeau + blocage des rafraîchissements auto. */
+  function jget(path) {
+    return api(path).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; });
+    });
+  }
+  function jpost(path, payload) {
+    return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload || {}) })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; });
+      });
+  }
+  function fmtDate(ts) {
+    var d = new Date(Number(ts));
+    if (isNaN(d.getTime())) return "—";
+    return d.toLocaleDateString("fr-FR") + " " + d.toLocaleTimeString("fr-FR");
+  }
+  function esc(x) { return String(x == null ? "" : x); }
   function api(path, opts) {
     return fetch(path, Object.assign({ credentials: "same-origin" }, opts || {})).then(function (res) {
       if (res.status === 401) { showLogin(); throw new Error("401"); }
@@ -794,7 +1102,16 @@
     users: "Utilisateurs",
     env: "Environnement",
     metrics: "Métriques système",
-    logs: "Journaux"
+    logs: "Journaux",
+    accounts: "Comptes administrateurs",
+    sessions: "Sessions actives",
+    logins: "Historique des connexions",
+    audit: "Journal d'audit",
+    announcements: "Annonces",
+    notify: "Notifications",
+    backup: "Sauvegarde & restauration",
+    admsettings: "Réglages administratifs",
+    profile: "Mon profil"
   };
   var currentView = "overview";
   function showView(name) {
@@ -816,6 +1133,15 @@
     if (name === "logs") refreshLogs(true);
     if (name === "metrics") refreshMetrics();
     if (name === "downloads" || name === "links" || name === "overview") refreshStatus();
+    if (name === "accounts") loadAccounts();
+    if (name === "sessions") loadSessions();
+    if (name === "logins") loadLogins(1);
+    if (name === "audit") loadAudit(1);
+    if (name === "announcements") loadAnnouncements();
+    if (name === "notify") loadNotifications();
+    if (name === "backup") { if (me && me.kind === "owner") { /* données chargées à la demande */ } }
+    if (name === "admsettings") { loadMaintenance(); loadNotifySettings(); }
+    if (name === "profile") renderMe();
   }
   document.querySelectorAll(".nav-item").forEach(function (a) {
     var go = function () { showView(a.getAttribute("data-view")); };
@@ -1560,9 +1886,12 @@
   });
 
   var POLL_MS = 5000, METRICS_MS = 15000;
-  var pollTimer = null, inFlight = false, lastMetricsAt = 0;
+  var pollTimer = null, inFlight = false, lastMetricsAt = 0, meTimer = null;
   function tick() {
     if (!authed || inFlight || document.hidden) return;
+    /* Mode maintenance sous-admin : plus aucun appel automatique (le serveur
+       refuserait de toute façon — 503 à chaque requête). */
+    if (me && me.maintenance && me.maintenance.enabled && !isOwner()) return;
     inFlight = true;
     var jobs = [refreshStatus()];
     if (Date.now() - lastMetricsAt > METRICS_MS || currentView === "metrics") { lastMetricsAt = Date.now(); jobs.push(refreshMetrics()); }
@@ -1572,15 +1901,763 @@
   function startPolling() {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(tick, POLL_MS);
+    if (meTimer) clearInterval(meTimer);
+    /* /api/auth/me est délibérément hors de la porte maintenance pour
+       permettre au bandeau de se mettre à jour (et au badge notifications). */
+    meTimer = setInterval(function () {
+      if (authed && !document.hidden) refreshMe().then(function () {
+        if (me && currentView === "notify") loadNotifications();
+      }).catch(function () {});
+    }, 60000);
   }
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden && authed) tick();
   });
 
+
+  /* ═══ Vues 9.54 : comptes, sessions, connexions, audit, annonces,
+     notifications, sauvegarde, réglages, profil ════════════════════ */
+
+  /* ── Permissions : labels ───────────────────────────────────────── */
+  var PERM_LABELS = {
+    "dashboard.overview": "Vue d'ensemble",
+    "dashboard.statistics": "Métriques système",
+    "users.view": "Utilisateurs (lecture)",
+    "downloads.view": "Téléchargements (lecture)",
+    "downloads.manage": "Téléchargements (gestion)",
+    "queue.view": "File (lecture)",
+    "queue.manage": "File (gestion)",
+    "activity.view": "Activité",
+    "logs.view": "Journaux",
+    "announcements.view": "Annonces (lecture)",
+    "announcements.create": "Annonces (création)",
+    "announcements.send": "Annonces (envoi)",
+    "announcements.history": "Historique annonces"
+  };
+  var ROLE_LABELS = { operational: "Opérationnel", observer: "Observateur", custom: "Personnalisé" };
+  var STATUS_LABELS = { active: "Actif", disabled: "Désactivé", expired: "Expiré", deleted: "Supprimé" };
+  var CAT_LABELS = {
+    security: "Sécurité (échecs login, nouvelle IP)",
+    botOffline: "Bot hors ligne",
+    downloads: "Échecs de téléchargement",
+    queue: "File bloquée",
+    announcements: "Annonces",
+    adminActivity: "Activité administrative"
+  };
+
+  /* ── Applications de permissions aux modules ───────────────────────
+     Cachées si non autorisées ; le refus serveur (403) reste la barrière
+     réelle — ici on évite juste les éléments inutilisables. */
+  function applyPerms() {
+    var groups = document.querySelectorAll(".nav-group");
+    groups.forEach(function (g) {
+      if (g.id === "navGroupAdmin") {
+        var ownerOnly = isOwner();
+        g.hidden = !ownerOnly;
+        g.querySelectorAll(".nav-item").forEach(function (a) { a.hidden = !ownerOnly; });
+      } else if (g.id === "navGroupMe") {
+        g.querySelectorAll(".nav-item").forEach(function (a) { a.hidden = a.getAttribute("data-view") !== "profile"; });
+        g.hidden = false;
+      }
+    });
+    document.querySelectorAll('.nav-item[data-view]').forEach(function (a) {
+      var v = a.getAttribute("data-view");
+      var show = true;
+      if (v === "overview") show = isOwner() || hasPerm("dashboard.overview");
+      else if (v === "downloads") show = isOwner() || hasPerm("downloads.view") || hasPerm("queue.view");
+      else if (v === "links") show = isOwner() || hasPerm("downloads.view");
+      else if (v === "users") show = isOwner() || hasPerm("users.view");
+      else if (v === "metrics") show = isOwner() || hasPerm("dashboard.statistics");
+      else if (v === "logs") show = isOwner() || hasPerm("logs.view");
+      else if (v === "audit") show = isOwner() || hasPerm("logs.view");
+      else if (v === "env") show = isOwner();
+      if (v === "notify") show = isOwner() || (me && me.notifyCount != null); /* tous : notifs assignées */
+      if (v === "profile") show = true;
+      /* Administration (owner) déjà géré par navGroupAdmin */
+      if (["accounts","sessions","logins","announcements","backup","admsettings"].indexOf(v) !== -1) show = isOwner();
+      a.hidden = !show;
+    });
+    /* Bandeau maintenance : uniquement visible du point de vue sous-admin bloqué */
+    var m = me && me.maintenance;
+    var b = $("#mntBanner");
+    if (b) {
+      b.hidden = !(m && m.enabled && !isOwner());
+      if (!b.hidden) $("#mntBannerTxt").textContent = "🔧 " + (m.message || "Maintenance en cours — accès réservé au propriétaire.");
+    }
+    var nt = $("#navNotifyCount");
+    if (nt) {
+      var c = me ? Number(me.notifyCount || 0) : 0;
+      nt.hidden = !(c > 0);
+      nt.textContent = String(c);
+    }
+  }
+
+  /* ── Comptes admins (Admin Manager — owner) ─────────────────────── */
+  var accountsData = null;
+  function loadAccounts() {
+    if (!isOwner()) return;
+    jget("/api/dash/accounts").then(function (res) {
+      if (!res.ok) { $("#accList").innerHTML = "<div class=\"empty\">" + esc((res.d && res.d.error) || "Chargement impossible.") + "</div>"; return; }
+      accountsData = res.d.accounts || [];
+      renderAccounts();
+    }).catch(function () { $("#accList").innerHTML = "<div class=\"empty\">Chargement impossible.</div>"; });
+  }
+  function renderAccounts() {
+    var list = $("#accList");
+    list.innerHTML = "";
+    if (!accountsData.length) { list.innerHTML = "<div class=\"empty\">Aucun compte administrateur. Crée-en un pour déléguer l'accès au dashboard.</div>"; }
+    var act = 0, blk = 0, ses = 0;
+    accountsData.forEach(function (a) {
+      var eff = a.effectiveStatus || a.status;
+      if (eff === "active") act++; else blk++;
+      ses += Number(a.activeSessions || 0);
+      var row = el("div", "list-row");
+      var head = el("div", "grow");
+      head.appendChild(el("div", "name-mono", a.username));
+      var sub = el("div", "muted");
+      sub.style.fontSize = "11.5px";
+      sub.textContent = "TG " + (a.tgId || "—") + (a.tgId ? " (masqué dans les exports)" : "") + " · rôle " + (ROLE_LABELS[a.role] || a.role) + " · " + (a.permissions || []).length + " permission(s)";
+      head.appendChild(sub);
+      var meta = el("div", "faint");
+      meta.style.fontSize = "11.5px";
+      meta.textContent = "créé " + fmtDate(a.createdAt) + " · modifié " + fmtDate(a.modifiedAt) +
+        (a.expiresAt ? " · expire " + fmtDate(a.expiresAt) : "") +
+        " · sessions " + (a.activeSessions || 0) + "/" + (a.sessionLimit || 1) +
+        (a.lastLoginAt ? " · dernière connexion " + fmtDate(a.lastLoginAt) : " · jamais connecté");
+      head.appendChild(meta);
+      if (a.mustChangePassword) head.appendChild(el("div", "faint", "⚠ mot de passe à (re)définir"));
+      row.appendChild(head);
+      var tag = el("span", "tag " + (eff === "active" ? "ok" : "bad"), STATUS_LABELS[eff] || eff);
+      row.appendChild(tag);
+      var btns = el("div", "action-row");
+      btns.style.gap = "6px";
+      var edit = el("button", "btn sm", "✏️ Modifier");
+      edit.addEventListener("click", function () { openAccountModal(a); });
+      var reset = el("button", "btn sm warn", "🔑 Réinit. mdp");
+      reset.addEventListener("click", function () {
+        if (!window.confirm("Réinitialiser le mot de passe de " + a.username + " ?\nSes sessions seront révoquées ; un nouveau mot de passe devra être défini à sa prochaine connexion.")) return;
+        jpost("/api/dash/accounts/update", { username: a.username, mustChangePassword: true, password: "" }).then(function (res) {
+          toast(res.ok ? "Mot de passe réinitialisé — sessions révoquées." : "⚠ " + ((res.d && res.d.error) || "refus"), res.ok ? "ok" : "bad");
+          loadAccounts();
+        });
+      });
+      var del = el("button", "btn sm danger", "🗑 Supprimer");
+      del.addEventListener("click", function () {
+        if (!window.confirm("Supprimer le compte " + a.username + " ?\nSes sessions sont révoquées. Les données du bot Telegram de cet id ne sont PAS touchées.")) return;
+        jpost("/api/dash/accounts/delete", { username: a.username }).then(function (res) {
+          toast(res.ok ? "Compte supprimé." : "⚠ " + ((res.d && res.d.error) || "refus"), res.ok ? "ok" : "bad");
+          loadAccounts();
+        });
+      });
+      btns.appendChild(edit); btns.appendChild(reset); btns.appendChild(del);
+      row.appendChild(btns);
+      list.appendChild(row);
+    });
+    $("#accTotal").textContent = String(accountsData.length);
+    $("#accActive").textContent = String(act);
+    $("#accBlocked").textContent = String(blk);
+    $("#accSessions").textContent = String(ses);
+    var navC = $("#navAccCount");
+    if (navC) { navC.hidden = !accountsData.length; navC.textContent = String(accountsData.length); }
+  }
+  var ANN_CACHE = [];
+  function openAccountModal(a) {
+    var box = modalShell(a ? "✏️ " + a.username : "＋ Nouveau compte administrateur", a ? "Modifications appliquées à chaud (permissions relues à chaque requête)." : "Le mot de passe est haché scrypt côté serveur ; il n'apparaît jamais dans les exports.");
+    var form = el("div");
+    var f = function (id, label, val, type, ph) {
+      var w = el("div", "field");
+      w.appendChild(el("label", null, label));
+      var i = el("input");
+      i.id = id; i.type = type || "text"; if (ph) i.placeholder = ph;
+      if (val !== undefined && val !== null) i.value = String(val);
+      w.appendChild(i);
+      form.appendChild(w);
+      return i;
+    };
+    var inUser = f("fAdmUser", "Nom d'utilisateur", a ? a.username : "", "text", "ex. ops1");
+    inUser.disabled = !!a;
+    var inPass = f("fAdmPass", a ? "Nouveau mot de passe (optionnel)" : "Mot de passe (8 car. min.)", "", "password");
+    var inTg = f("fAdmTg", "Id Telegram associé (association, pas preuve d'identité)", a ? a.tgId : "", "text", "ex. 123456789");
+    var inExp = f("fAdmExp", "Expiration (optionnel — vide = jamais)", a && a.expiresAt ? new Date(a.expiresAt).toISOString().slice(0, 10) : "", "date");
+    var inLim = f("fAdmLim", "Limite de sessions simultanées (1-10)", a ? a.sessionLimit : 3, "number");
+    inLim.min = "1"; inLim.max = "10";
+    var roleSel = el("select");
+    roleSel.id = "fAdmRole";
+    ["operational", "observer", "custom"].forEach(function (r) {
+      var o = el("option", null, ROLE_LABELS[r]);
+      o.value = r;
+      roleSel.appendChild(o);
+    });
+    if (a) roleSel.value = a.role;
+    else roleSel.value = "operational";
+    var rw = el("div", "field");
+    rw.appendChild(el("label", null, "Rôle de base"));
+    rw.appendChild(roleSel);
+    form.appendChild(rw);
+    var stSel = el("select");
+    stSel.id = "fAdmStatus";
+    ["active", "disabled"].forEach(function (r) {
+      var o = el("option", null, STATUS_LABELS[r]);
+      o.value = r;
+      stSel.appendChild(o);
+    });
+    if (a) stSel.value = a.status;
+    else stSel.value = "active";
+    var sw = el("div", "field");
+    sw.appendChild(el("label", null, "Statut"));
+    sw.appendChild(stSel);
+    form.appendChild(sw);
+    /* Grille permissions : base = rôle, cochées = effectives */
+    var pg = el("div", "perm-grid");
+    pg.id = "fAdmPerms";
+    var effective = a ? (a.permissions || []) : [];
+    Object.keys(PERM_LABELS).forEach(function (p) {
+      var lab = el("label");
+      var cb = el("input"); cb.type = "checkbox"; cb.value = p;
+      cb.checked = effective.indexOf(p) !== -1;
+      if (p === "announcements.view") cb.disabled = false;
+      lab.appendChild(cb);
+      lab.appendChild(el("span", null, PERM_LABELS[p]));
+      pg.appendChild(lab);
+    });
+    var plab = el("label", null, "Permissions effectives (rôle de base + ajustements)");
+    plab.style.cssText = "display:block;font-size:12.5px;font-weight:600;color:var(--text);margin:8px 0 4px";
+    form.appendChild(plab);
+    form.appendChild(pg);
+    box.appendChild(form);
+    var actions = el("div", "modal-actions");
+    var cancel = el("button", "btn", "Annuler");
+    cancel.addEventListener("click", closeModal);
+    var go = el("button", "btn primary", a ? "💾 Enregistrer" : "＋ Créer");
+    go.addEventListener("click", function () {
+      var perms = [];
+      pg.querySelectorAll("input[type=checkbox]:checked").forEach(function (c) { perms.push(c.value); });
+      /* overrides = écart PAR RAPPORT à la base du rôle (true = ajout, false = retrait). */
+      var base = baseOfRole(roleSel.value);
+      var overrides = {};
+      perms.forEach(function (p) { if (base.indexOf(p) === -1) overrides[p] = true; });
+      base.forEach(function (p) { if (perms.indexOf(p) === -1) overrides[p] = false; });
+      var payload = {
+        username: inUser.value.trim(),
+        password: inPass.value || undefined,
+        tgId: String(inTg.value || "").trim() || undefined,
+        role: roleSel.value,
+        overrides: overrides,
+        expiresAt: inExp.value ? new Date(inExp.value + "T23:59:59Z").getTime() : (a && a.expiresAt ? null : undefined),
+        sessionLimit: Math.max(1, Math.min(10, Number(inLim.value) || 3))
+      };
+      if (a) {
+        payload.status = stSel.value;
+        delete payload.password;
+        if (inPass.value) payload.password = inPass.value;
+        if (payload.username === a.username) { /* username inchangé */ }
+        var path = "/api/dash/accounts/update";
+        jpost(path, payload).then(function (res) {
+          toast(res.ok ? "Compte mis à jour." : "⚠ " + ((res.d && res.d.error) || "refus"), res.ok ? "ok" : "bad");
+          closeModal(); loadAccounts();
+        });
+      } else {
+        jpost("/api/dash/accounts", payload).then(function (res) {
+          toast(res.ok ? "Compte créé." : "⚠ " + ((res.d && res.d.error) || "refus"), res.ok ? "ok" : "bad");
+          closeModal(); loadAccounts();
+        });
+      }
+    });
+    actions.appendChild(cancel); actions.appendChild(go);
+    box.appendChild(actions);
+  }
+  /* Miroir exact de ROLE_BASE (dashauth.ts) — opérationnel = lecture large,
+     observateur = rien, personnalisé = base vide. */
+  function baseOfRole(r) {
+    if (r === "operational") return ["dashboard.overview", "dashboard.statistics", "users.view", "downloads.view", "queue.view", "activity.view", "logs.view", "announcements.view", "announcements.history"];
+    return [];
+  }
+
+  /* ── Sessions actives ────────────────────────────────────────────── */
+  function loadSessions() {
+    if (!isOwner()) return;
+    jget("/api/dash/sessions").then(function (res) {
+      var list = $("#sesList"); list.innerHTML = "";
+      if (!res.ok) { list.innerHTML = "<div class=\"empty\">" + esc((res.d && res.d.error) || "Chargement impossible.") + "</div>"; return; }
+      var ses = res.d.sessions || [];
+      if (!ses.length) list.innerHTML = "<div class=\"empty\">Aucune session active.</div>";
+      ses.forEach(function (se) {
+        var row = el("div", "list-row");
+        var g = el("div", "grow");
+        g.appendChild(el("div", "name-mono", (se.kind === "owner" ? "👤 " : "🛡️ ") + se.username));
+        var d = el("div", "muted"); d.style.fontSize = "11.5px";
+        d.textContent = "ouverte " + fmtDate(se.createdAt) + " · vue " + fmtDate(se.lastSeenAt) + " · expire " + fmtDate(se.expiresAt);
+        g.appendChild(d);
+        var d2 = el("div", "faint"); d2.style.fontSize = "11.5px";
+        d2.textContent = "IP " + (se.ip || "—") + " · " + [se.browser, se.os, se.device].filter(Boolean).join(" / ") || "—";
+        g.appendChild(d2);
+        row.appendChild(g);
+        row.appendChild(el("span", "tag " + (se.kind === "owner" ? "accent" : "ok"), se.kind === "owner" ? "Propriétaire" : "Admin"));
+        var btn = el("button", "btn sm danger", "⛔ Révoquer");
+        btn.addEventListener("click", function () {
+          var reason = window.prompt("Raison de la révocation (optionnelle) :", "");
+          if (reason === null) return;
+          jpost("/api/dash/sessions/revoke", { sessionId: se.id, reason: String(reason || "").slice(0, 120) }).then(function (res) {
+            toast(res.ok ? "Session révoquée (prend effet à sa prochaine requête)." : "⚠ " + ((res.d && res.d.error) || "refus"), res.ok ? "ok" : "bad");
+            loadSessions();
+          });
+        });
+        row.appendChild(btn);
+        list.appendChild(row);
+      });
+    }).catch(function () { $("#sesList").innerHTML = "<div class=\"empty\">Chargement impossible.</div>"; });
+  }
+
+  /* ── Historique des connexions + exports ────────────────────────── */
+  var loginsPage = 1, loginsTotal = 0, LOGINS_PER = 20;
+  function loginsQuery() {
+    var q = "?page=" + loginsPage + "&perPage=" + LOGINS_PER;
+    var v = $("#logFAccount").value.trim(); if (v) q += "&account=" + encodeURIComponent(v);
+    v = $("#logFIp").value.trim(); if (v) q += "&ip=" + encodeURIComponent(v);
+    v = $("#logFStatus").value; if (v) q += "&status=" + encodeURIComponent(v);
+    v = $("#logFKind").value; if (v) q += "&kind=" + encodeURIComponent(v);
+    v = $("#logFFrom").value; if (v) q += "&from=" + new Date(v + "T00:00:00").getTime();
+    v = $("#logFTo").value; if (v) q += "&to=" + new Date(v + "T23:59:59").getTime();
+    return q;
+  }
+  function loadLogins() {
+    if (!isOwner()) return;
+    jget("/api/dash/logins" + loginsQuery()).then(function (res) {
+      var list = $("#logList"); list.innerHTML = "";
+      if (!res.ok) { list.innerHTML = "<div class=\"empty\">" + esc((res.d && res.d.error) || "Chargement impossible.") + "</div>"; return; }
+      var evs = res.d.events || [];
+      loginsTotal = Number(res.d.total || 0);
+      if (!evs.length) list.innerHTML = "<div class=\"empty\">Aucune connexion ne correspond à ces filtres.</div>";
+      evs.forEach(function (ev) {
+        var row = el("div", "list-row");
+        var g = el("div", "grow");
+        g.appendChild(el("div", "name-mono", (ev.kind === "owner" ? "👤 " : "🛡️ ") + (ev.account || "?")));
+        var d = el("div", "muted"); d.style.fontSize = "11.5px";
+        d.textContent = fmtDate(ev.at) + " · IP " + (ev.ip || "—") + (ev.reason ? " · " + ev.reason : "");
+        g.appendChild(d);
+        var ua = ev.userAgent ? (String(ev.userAgent).slice(0, 60)) : "";
+        var d2 = el("div", "faint"); d2.style.fontSize = "11.5px";
+        var dur = ev.logoutAt ? Math.round((ev.logoutAt - ev.at) / 1000) : (ev.revokedAt ? Math.round((ev.revokedAt - ev.at) / 1000) : null);
+        d2.textContent = ua + (dur != null ? " · durée " + fmtDur(dur) : "");
+        g.appendChild(d2);
+        row.appendChild(g);
+        var st = !ev.success ? "failed" : (ev.revokedAt ? "revoked" : (ev.expiresAt != null && ev.expiresAt <= Date.now() ? "expired" : (ev.sessionId ? "active" : "success")));
+        var cls = "tag " + (st === "active" || st === "success" ? "ok" : st === "failed" ? "bad" : "warn");
+        var label = st === "active" ? "En session" : st === "success" ? "Réussie" : st === "failed" ? "Échec" : (STATUS_LABELS[st] || st);
+        row.appendChild(el("span", cls, label));
+        list.appendChild(row);
+      });
+      renderPager($("#logPager"), loginsPage, Math.max(1, Math.ceil(loginsTotal / LOGINS_PER)), function (np) { loginsPage = np; loadLogins(); });
+    }).catch(function () { $("#logList").innerHTML = "<div class=\"empty\">Chargement impossible.</div>"; });
+  }
+  function exportLogins(fmt) {
+    if (!isOwner()) return;
+    var path = "/api/dash/logins/export?format=" + fmt + loginsQuery().replace(/&page=[^&]+/, "").replace(/&perPage=[^&]+/, "");
+    api(path).then(function (r) {
+      if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) { toast("⚠ " + ((d && d.error) || "export refusé"), "bad"); });
+      return r.text().then(function (txt) {
+        var blob = new Blob([txt], { type: fmt === "csv" ? "text/csv" : "text/markdown" });
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "nv-connexions." + fmt;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+        toast("Export " + fmt.toUpperCase() + " généré (aucun id de session inclus).", "ok");
+      });
+    });
+  }
+  function renderPager(container, page, pages, go) {
+    container.innerHTML = "";
+    if (pages <= 1) { return; }
+    var prev = el("button", "btn sm", "‹");
+    prev.disabled = page <= 1;
+    prev.addEventListener("click", function () { go(Math.max(1, page - 1)); });
+    var next = el("button", "btn sm", "›");
+    next.disabled = page >= pages;
+    next.addEventListener("click", function () { go(Math.min(pages, page + 1)); });
+    container.appendChild(prev);
+    container.appendChild(el("span", null, "page " + page + " / " + pages));
+    container.appendChild(next);
+  }
+
+  /* ── Journal d'audit ────────────────────────────────────────────── */
+  var auditPage = 1, AUDIT_PER = 20;
+  function loadAudit() {
+    if (!isOwner() && !hasPerm("logs.view")) return;
+    jget("/api/dash/audit?page=" + auditPage + "&perPage=" + AUDIT_PER).then(function (res) {
+      var list = $("#audList"); list.innerHTML = "";
+      if (!res.ok) { list.innerHTML = "<div class=\"empty\">" + esc((res.d && res.d.error) || "Chargement impossible.") + "</div>"; return; }
+      var entries = res.d.entries || [];
+      var total = Number(res.d.total || 0);
+      if (!entries.length) list.innerHTML = "<div class=\"empty\">Journal vide.</div>";
+      entries.forEach(function (en) {
+        var row = el("div", "list-row");
+        var g = el("div", "grow");
+        g.appendChild(el("div", "name-mono", (en.actor || "?") + " → " + (en.action || "?") + (en.target ? " · " + en.target : "")));
+        var d = el("div", "muted"); d.style.fontSize = "11.5px";
+        d.textContent = fmtDate(en.at) + " · " + (en.result === "error" || en.result === "denied" ? "❌ " + (en.result) : "✔ " + (en.result || "ok")) + (en.reason ? " · " + en.reason : "");
+        if (en.changes && en.changes.length) {
+          var ch = el("div", "faint"); ch.style.fontSize = "11.5px";
+          ch.textContent = en.changes.map(function (c) { return c.field + ": " + (c.from || "—") + " → " + (c.to || "—"); }).join(" · ");
+          g.appendChild(ch);
+        }
+        g.appendChild(d);
+        row.appendChild(g);
+        row.appendChild(el("span", "tag " + (en.result === "denied" ? "bad" : ""), en.result === "denied" ? "Refusé" : "OK"));
+        list.appendChild(row);
+      });
+      renderPager($("#audPager"), auditPage, Math.max(1, Math.ceil(total / AUDIT_PER)), function (np) { auditPage = np; loadAudit(); });
+    }).catch(function () { $("#audList").innerHTML = "<div class=\"empty\">Chargement impossible.</div>"; });
+  }
+
+  /* ── Annonces ───────────────────────────────────────────────────── */
+  function loadAnnouncements() {
+    if (!isOwner()) return;
+    jget("/api/announcements").then(function (res) {
+      var list = $("#annList"); list.innerHTML = "";
+      if (!res.ok) { list.innerHTML = "<div class=\"empty\">" + esc((res.d && res.d.error) || "Chargement impossible.") + "</div>"; return; }
+      var items = res.d.items || [];
+      ANN_CACHE = items;
+      if (!items.length) list.innerHTML = "<div class=\"empty\">Aucune annonce. Crée un brouillon puis envoie-le vers un chat Telegram.</div>";
+      items.forEach(function (an) {
+        var row = el("div", "list-row");
+        var g = el("div", "grow");
+        g.appendChild(el("div", "name-mono", an.title || "(sans titre)"));
+        var d = el("div", "muted"); d.style.fontSize = "12px";
+        d.textContent = String(an.body || "").slice(0, 140);
+        g.appendChild(d);
+        var d2 = el("div", "faint"); d2.style.fontSize = "11.5px";
+        d2.textContent = "créée " + fmtDate(an.createdAt) + (an.sentAt ? " · envoyée " + fmtDate(an.sentAt) + (an.sentTo ? " → chat " + an.sentTo : "") : "");
+        g.appendChild(d2);
+        row.appendChild(g);
+        var cls = an.status === "sent" ? "ok" : an.status === "failed" ? "bad" : "warn";
+        row.appendChild(el("span", "tag " + cls, an.status === "sent" ? "Envoyée" : an.status === "failed" ? "Échec" : "Brouillon"));
+        var btns = el("div", "action-row"); btns.style.gap = "6px";
+        if (an.status === "draft") {
+          var send = el("button", "btn sm primary", "➤ Envoyer");
+          send.addEventListener("click", function () { openSendModal(an); });
+          btns.appendChild(send);
+        }
+        row.appendChild(btns);
+        list.appendChild(row);
+      });
+    }).catch(function () { $("#annList").innerHTML = "<div class=\"empty\">Chargement impossible.</div>"; });
+  }
+  function openSendModal(an) {
+    var box = modalShell("➤ Envoyer : " + (an.title || "(sans titre)"), "L'envoi passe par l'API Telegram du bot — pas de second client.");
+    var form = el("div");
+    var w = el("div", "field");
+    w.appendChild(el("label", null, "Id du chat Telegram (numérique)"));
+    var i = el("input"); i.type = "text"; i.inputMode = "numeric"; i.placeholder = "ex. 7035744108";
+    w.appendChild(i); form.appendChild(w);
+    box.appendChild(form);
+    var actions = el("div", "modal-actions");
+    var cancel = el("button", "btn", "Annuler");
+    cancel.addEventListener("click", closeModal);
+    var go = el("button", "btn primary", "➤ Envoyer maintenant");
+    go.addEventListener("click", function () {
+      var chatId = i.value.trim();
+      if (!/^-?[0-9]+$/.test(chatId)) { toast("⚠ Id de chat invalide (numérique).", "bad"); return; }
+      jpost("/api/announcements/send", { id: an.id, chatId: chatId }).then(function (res) {
+        toast(res.ok ? "Annonce envoyée." : "⚠ " + ((res.d && res.d.error) || "échec d'envoi"), res.ok ? "ok" : "bad");
+        closeModal(); loadAnnouncements();
+      });
+    });
+    actions.appendChild(cancel); actions.appendChild(go);
+    box.appendChild(actions);
+  }
+  function openAnnModal() {
+    var box = modalShell("＋ Nouvelle annonce", "Brouillon enregistré puis envoyé vers un chat Telegram.");
+    var form = el("div");
+    var w1 = el("div", "field");
+    w1.appendChild(el("label", null, "Titre"));
+    var ti = el("input"); ti.type = "text";
+    w1.appendChild(ti); form.appendChild(w1);
+    var w2 = el("div", "field");
+    w2.appendChild(el("label", null, "Corps du message (HTML Telegram simple)"));
+    var bi = el("textarea"); bi.rows = 5;
+    w2.appendChild(bi); form.appendChild(w2);
+    box.appendChild(form);
+    var actions = el("div", "modal-actions");
+    var cancel = el("button", "btn", "Annuler");
+    cancel.addEventListener("click", closeModal);
+    var go = el("button", "btn primary", "💾 Créer le brouillon");
+    go.addEventListener("click", function () {
+      var t = ti.value.trim(), b = bi.value;
+      if (!t || !b.trim()) { toast("⚠ Titre et corps requis.", "bad"); return; }
+      jpost("/api/announcements", { title: t, body: b }).then(function (res) {
+        toast(res.ok ? "Brouillon créé." : "⚠ " + ((res.d && res.d.error) || "refus"), res.ok ? "ok" : "bad");
+        closeModal(); loadAnnouncements();
+      });
+    });
+    actions.appendChild(cancel); actions.appendChild(go);
+    box.appendChild(actions);
+  }
+
+  /* ── Notifications (boîte de réception personnelle) ─────────────── */
+  function loadNotifications() {
+    jget("/api/notify").then(function (res) {
+      var list = $("#ntfList"); list.innerHTML = "";
+      if (!res.ok) { list.innerHTML = "<div class=\"empty\">" + esc((res.d && res.d.error) || "Chargement impossible.") + "</div>"; return; }
+      var items = res.d.items || [];
+      $("#ntfNote").textContent = isOwner()
+        ? "Toutes les alertes (sécurité, bot hors ligne, échecs, file, annonces, activité)."
+        : "Alertes qui te sont destinées. La catégorie sécurité t'est toujours adressée.";
+      if (!items.length) { list.innerHTML = "<div class=\"empty\">Aucune notification.</div>"; }
+      items.forEach(function (n) {
+        var row = el("div", "ntf-row" + (n.read ? "" : " unread"));
+        row.appendChild(el("div", "t", (CAT_LABELS[n.category] ? "[" + CAT_LABELS[n.category].split(" (")[0] + "] " : "") + (n.title || "")));
+        row.appendChild(el("div", "m", n.message || ""));
+        row.appendChild(el("div", "d", fmtDate(n.at)));
+        if (!n.read) {
+          var mk = el("button", "btn sm", "✓ Marquer lue");
+          mk.addEventListener("click", function () {
+            jpost("/api/notify/read", { id: n.id }).then(function () { loadNotifications(); refreshMe(); });
+          });
+          row.appendChild(mk);
+        }
+        list.appendChild(row);
+      });
+    }).catch(function () { $("#ntfList").innerHTML = "<div class=\"empty\">Chargement impossible.</div>"; });
+  }
+
+  /* ── Réglages : maintenance + notifications ─────────────────────── */
+  function loadMaintenance() {
+    if (!isOwner()) return;
+    jget("/api/maintenance").then(function (res) {
+      if (!res.ok) return;
+      $("#mntMessage").value = res.d.message || "";
+      setMntTag(res.d.enabled);
+    });
+  }
+  function setMntTag(on) {
+    var t = $("#mntTag");
+    t.textContent = on ? "ACTIVE" : "désactivé";
+    t.className = "tag " + (on ? "warn" : "");
+  }
+  var notifySettingsCache = null;
+  function loadNotifySettings() {
+    if (!isOwner()) return;
+    jget("/api/dash/notifysettings").then(function (res) {
+      if (!res.ok) return;
+      notifySettingsCache = res.d.categories || {};
+      renderNotifySettings();
+    });
+  }
+  function renderNotifySettings() {
+    var host = $("#ntfSettings"); host.innerHTML = "";
+    if (!accountsData) {
+      /* charger les comptes pour proposer les destinataires */
+      jget("/api/dash/accounts").then(function (res) {
+        if (res.ok) { accountsData = res.d.accounts || []; renderNotifySettings(); }
+        else host.innerHTML = "<div class=\"empty\">Impossible de charger les comptes.</div>";
+      });
+      return;
+    }
+    Object.keys(CAT_LABELS).forEach(function (cat) {
+      var cur = (notifySettingsCache && notifySettingsCache[cat]) || { enabled: true, recipients: [] };
+      var w = el("div", "field");
+      w.style.margin = "8px 0";
+      var lab = el("label");
+      var cb = el("input"); cb.type = "checkbox"; cb.checked = !!cur.enabled; cb.id = "ntfCat-" + cat;
+      lab.appendChild(cb); lab.appendChild(el("span", null, " " + CAT_LABELS[cat]));
+      w.appendChild(lab);
+      if (cat !== "security") {
+        var sel = el("select"); sel.multiple = true; sel.id = "ntfRec-" + cat;
+        sel.style.minHeight = "52px";
+        (accountsData || []).forEach(function (a) {
+          var o = el("option", null, a.username + (a.tgId ? " · TG " + a.tgId : ""));
+          o.value = a.username;
+          if ((cur.recipients || []).indexOf(a.username) !== -1) o.selected = true;
+          sel.appendChild(o);
+        });
+        var d = el("div", "desc", "Destinataires sous-admins (Ctrl/clic pour choisir). Vide = propriétaire seul.");
+        w.appendChild(sel); w.appendChild(d);
+      } else {
+        w.appendChild(el("div", "desc", "Toujours active pour le propriétaire et tous les sous-admins."));
+      }
+      host.appendChild(w);
+    });
+  }
+  function saveNotifySettings() {
+    if (!isOwner()) return;
+    var categories = {};
+    Object.keys(CAT_LABELS).forEach(function (cat) {
+      var cb = $("#ntfCat-" + cat);
+      var sel = $("#ntfRec-" + cat);
+      categories[cat] = {
+        enabled: !!(cb && cb.checked),
+        recipients: sel ? Array.prototype.slice.call(sel.selectedOptions).map(function (o) { return o.value; }) : []
+      };
+    });
+    jpost("/api/dash/notifysettings", { categories: categories }).then(function (res) {
+      toast(res.ok ? "Réglages de notification enregistrés." : "⚠ " + ((res.d && res.d.error) || "refus"), res.ok ? "ok" : "bad");
+    });
+  }
+
+  /* ── Sauvegarde / restauration ──────────────────────────────────── */
+  function downloadBackup() {
+    api("/api/backup").then(function (r) {
+      if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) { toast("⚠ " + ((d && d.error) || "refus"), "bad"); });
+      return r.text().then(function (txt) {
+        var blob = new Blob([txt], { type: "application/json" });
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "nv-dashboard-backup.json";
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+        toast("Sauvegarde téléchargée (sans mots de passe ni secrets).", "ok");
+      });
+    });
+  }
+  function restoreBackup(confirm) {
+    if (!isOwner()) return;
+    var raw = $("#bkData").value.trim();
+    if (!raw) { $("#bkMsg").textContent = "Colle d'abord le contenu d'une sauvegarde."; $("#bkMsg").className = "env-msg bad"; return; }
+    var data;
+    try { data = JSON.parse(raw); } catch (e) {
+      $("#bkMsg").textContent = "JSON invalide : " + e.message;
+      $("#bkMsg").className = "env-msg bad";
+      return;
+    }
+    var payload = { data: data };
+    if (confirm) payload.confirm = true;
+    jpost("/api/backup/restore", payload).then(function (res) {
+      var m = $("#bkMsg");
+      if (res.ok && !confirm) {
+        var p = res.d;
+        m.textContent = "Aperçu : " + (p.accounts || 0) + " compte(s), " + (p.auditEntries || 0) + " entrée(s) d'audit, " + (p.announcements || 0) + " annonce(s)" + (p.maintenanceEnabled ? " · maintenance ACTIVE dans la sauvegarde" : "") + ". Vérifie puis clique sur « Restaurer définitivement ».";
+        m.className = "env-msg ok";
+        $("#bkApply").disabled = false;
+        return;
+      }
+      if (res.ok && confirm) {
+        var sum = res.d.summary || {};
+        m.textContent = "Restauration appliquée : " + (sum.accounts || 0) + " compte(s) restaurés SANS mot de passe (à réinitialiser), " + (sum.auditMerged || 0) + " entrée(s) d'audit fusionnée(s), " + (sum.sessionsRevoked || 0) + " session(s) sous-admin révoquée(s).";
+        m.className = "env-msg ok";
+        toast("Restauration appliquée.", "ok");
+        loadAccounts(); refreshMe();
+        return;
+      }
+      m.textContent = "⚠ " + ((res.d && res.d.error) || ("restauration refusée (HTTP " + res.status + ")"));
+      m.className = "env-msg bad";
+    });
+  }
+
+  /* ── Mon profil + changement de mot de passe ────────────────────── */
+  function renderMe() {
+    if (!me) return;
+    var owner = isOwner();
+    $("#meRole").textContent = owner ? "Propriétaire" : (ROLE_LABELS[me.role] || me.role || "—");
+    var info = $("#meInfo");
+    info.innerHTML = "";
+    var rows = [
+      ["Type de compte", owner ? "Propriétaire (jeton NV_TOKEN)" : "Administrateur délégué"],
+      ["Identifiant", me.username || (owner ? "owner" : "—")]
+    ];
+    if (!owner) {
+      rows.push(["Permissions", (me.permissions || []).map(function (p) { return PERM_LABELS[p] || p; }).join(", ") || "aucune"]);
+      rows.push(["Limite de sessions", String(me.sessionLimit || 1)]);
+    }
+    rows.push(["Doit définir un mot de passe", me.mustChangePassword ? "Oui" : "Non"]);
+    rows.forEach(function (r) {
+      var k = el("div", null, r[0]); k.style.color = "var(--text-faint)";
+      var v = el("div", null, r[1]); v.style.color = "var(--text)"; v.style.overflowWrap = "anywhere";
+      info.appendChild(k); info.appendChild(v);
+    });
+    var pwCard = $("#mePwCard");
+    if (pwCard) pwCard.hidden = owner; /* le propriétaire n'a pas de mot de passe : carte masquée */
+    var pwTitle = $("#mePwTitle");
+    if (pwTitle) pwTitle.textContent = me.mustChangePassword ? "Définir mon mot de passe" : "Changer mon mot de passe";
+    if (me.mustChangePassword && !owner) toast("⚠ Mot de passe à définir — voir « Mon profil ».", "warn");
+  }
+  function changeMyPassword() {
+    var cur = $("#mePwCurrent").value, nx = $("#mePwNext").value;
+    var m = $("#mePwMsg");
+    if (nx.length < 8) { m.textContent = "Le nouveau mot de passe doit faire au moins 8 caractères."; m.className = "env-msg bad"; return; }
+    jpost("/api/auth/password", { current: cur, next: nx }).then(function (res) {
+      if (res.ok) {
+        m.textContent = "Mot de passe changé — les autres sessions de ce compte ont été déconnectées.";
+        m.className = "env-msg ok";
+        $("#mePwCurrent").value = ""; $("#mePwNext").value = "";
+        refreshMe();
+      } else {
+        m.textContent = "⚠ " + ((res.d && res.d.error) || ("refus (HTTP " + res.status + ")"));
+        m.className = "env-msg bad";
+      }
+    });
+  }
+  function refreshMe() {
+    return jget("/api/auth/me").then(function (res) {
+      /* 503 maintenance (sous-admin) : on garde la session et on affiche le
+         bandeau — c'est le seul signal périodique qui passe en maintenance. */
+      if (res.status === 503 && res.d && res.d.maintenance) {
+        if (!me) me = { kind: "subadmin", username: "?" };
+        me.maintenance = { enabled: true, message: res.d.error };
+        applyPerms();
+        return;
+      }
+      if (!res.ok) { showLogin(); return; }
+      me = res.d;
+      applyPerms();
+      var who = $("#meNavWho");
+      if (who) who.textContent = isOwner() ? "Propriétaire" : ("Admin · " + (me.username || "?"));
+      var notifyItem = document.querySelector('.nav-item[data-view="notify"]');
+      if (notifyItem) notifyItem.hidden = false; /* notif boîte : visible pour tous */
+    });
+  }
+
+  $("#accCreate").addEventListener("click", function () { openAccountModal(null); });
+  $("#accRefresh").addEventListener("click", loadAccounts);
+  $("#sesRefresh").addEventListener("click", loadSessions);
+  $("#logRefresh").addEventListener("click", function () { loginsPage = 1; loadLogins(); });
+  $("#logExportMd").addEventListener("click", function () { exportLogins("md"); });
+  $("#logExportCsv").addEventListener("click", function () { exportLogins("csv"); });
+  ["#logFAccount", "#logFIp"].forEach(function (id) {
+    $(id).addEventListener("input", debounce(function () { loginsPage = 1; loadLogins(); }, 350));
+  });
+  ["#logFStatus", "#logFKind", "#logFFrom", "#logFTo"].forEach(function (id) {
+    $(id).addEventListener("change", function () { loginsPage = 1; loadLogins(); });
+  });
+  $("#audRefresh").addEventListener("click", function () { auditPage = 1; loadAudit(); });
+  $("#annCreate").addEventListener("click", openAnnModal);
+  $("#annRefresh").addEventListener("click", loadAnnouncements);
+  $("#ntfRefresh").addEventListener("click", loadNotifications);
+  $("#mntOn").addEventListener("click", function () { setMaintenance(true); });
+  $("#mntOff").addEventListener("click", function () { setMaintenance(false); });
+  function setMaintenance(on) {
+    if (!isOwner()) return;
+    jpost("/api/maintenance", { enabled: on, message: $("#mntMessage").value }).then(function (res) {
+      toast(res.ok ? (on ? "Maintenance activée — sous-admins bloqués." : "Maintenance désactivée.") : "⚠ " + ((res.d && res.d.error) || "refus"), res.ok ? "ok" : "bad");
+      setMntTag(on);
+    });
+  }
+  $("#ntfSave").addEventListener("click", saveNotifySettings);
+  $("#bkDownload").addEventListener("click", downloadBackup);
+  $("#bkPreview").addEventListener("click", function () { restoreBackup(false); });
+  $("#bkApply").addEventListener("click", function () {
+    if (!window.confirm("Restaurer cette sauvegarde DÉFINITIVEMENT ?\nLes comptes restaurés n'auront plus de mot de passe ; les sessions sous-admin seront révoquées ; l'audit sera fusionné.")) return;
+    restoreBackup(true);
+  });
+  $("#mePwBtn").addEventListener("click", changeMyPassword);
+  $("#logoutBtn").addEventListener("click", function () {
+    jpost("/api/auth/logout", {}).then(function () { me = null; showLogin(); });
+  });
+  function debounce(fn, ms) {
+    var t = null;
+    return function () {
+      var a = arguments, c = this;
+      clearTimeout(t);
+      t = setTimeout(function () { fn.apply(c, a); }, ms);
+    };
+  }
+
   /* ═══ Connexion / démarrage ═══════════════════════════════════════ */
   function showLogin() {
     authed = false;
+    me = null;
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (meTimer) { clearInterval(meTimer); meTimer = null; }
     $("#loginView").hidden = false;
     $("#app").hidden = true;
   }
@@ -1591,25 +2668,59 @@
   function boot() {
     authed = true;
     showApp();
-    refreshStatus();
-    refreshMetrics();
-    lastMetricsAt = Date.now();
-    startPolling();
+    refreshMe().then(function () {
+      if (me && me.kind === "owner") { refreshStatus(); refreshMetrics(); }
+      lastMetricsAt = Date.now();
+      startPolling();
+      if (me && me.mustChangePassword) showView("profile");
+    });
   }
+  function switchLoginMode(mode) {
+    loginMode = mode;
+    $("#tabOwner").classList.toggle("on", mode === "owner");
+    $("#tabAdmin").classList.toggle("on", mode === "admin");
+    $("#tabOwner").setAttribute("aria-selected", mode === "owner" ? "true" : "false");
+    $("#tabAdmin").setAttribute("aria-selected", mode === "admin" ? "true" : "false");
+    $("#ownerFields").hidden = mode !== "owner";
+    $("#adminFields").hidden = mode !== "admin";
+    try { localStorage.setItem(ME_KEY, mode); } catch (e) {}
+    var t = mode === "owner" ? $("#tokenInput") : $("#admUser");
+    if (t) t.focus();
+  }
+  $("#tabOwner").addEventListener("click", function () { switchLoginMode("owner"); });
+  $("#tabAdmin").addEventListener("click", function () { switchLoginMode("admin"); });
   $("#loginForm").addEventListener("submit", function (e) {
     e.preventDefault();
     var err = $("#loginErr");
     err.textContent = "";
     var btn = $("#loginBtn");
     btn.disabled = true;
+    var body = {};
+    if (loginMode === "owner") {
+      body.token = $("#tokenInput").value.trim();
+    } else {
+      body = { username: $("#admUser").value.trim(), password: $("#admPass").value, tgId: $("#admTg").value.trim() };
+    }
     fetch("/api/auth/login", {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: $("#tokenInput").value.trim() })
+      body: JSON.stringify(body)
     }).then(function (r) {
       if (r.status === 429) throw new Error("Trop de tentatives — réessaie dans une minute.");
-      if (!r.ok) throw new Error("Jeton invalide.");
+      if (r.status === 503) return r.json().catch(function () { return {}; }).then(function (d) {
+        throw new Error(d && d.maintenance ? ((d.error || "Maintenance en cours — connexion refusée.") + " (mode maintenance)") : (d && d.error) || "Connexion refusée.");
+      });
+      if (!r.ok) {
+        /* Message UNIQUE, identique que le nom, le mot de passe ou l'id Telegram
+           soit fautif — aucune information exploitable sur le champ incorrect. */
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (r.status === 403) throw new Error(d && d.error ? d.error : "Connexion refusée.");
+          throw new Error("Identifiants invalides.");
+        });
+      }
       $("#tokenInput").value = "";
+      $("#admPass").value = "";
+      $("#admTg").value = "";
       boot();
     }).catch(function (ex) {
       err.textContent = ex && ex.message ? ex.message : "Connexion impossible.";
@@ -1620,6 +2731,8 @@
   fetch("/api/status", { credentials: "same-origin" }).then(function (r) {
     if (r.ok) boot(); else showLogin();
   }).catch(showLogin);
+  try { var prefMode = localStorage.getItem(ME_KEY); if (prefMode === "admin" || prefMode === "owner") loginMode = prefMode; } catch (e) {}
+  switchLoginMode(loginMode);
 })();
 </script>
 </body>

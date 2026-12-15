@@ -9,6 +9,12 @@ import http from "http";
  * état, éditeur d'env (secrets masqués, écriture + relance simulée),
  * logs, métriques — et le proxy liens qui répond 503 quand le bot est
  * arrêté (jamais de faux lien servi).
+ *
+ * 9.54 — dashboard MULTI-COMPTES par-dessus le même serveur :
+ *   login sous-admin (3 champs, erreur unique), permissions par module
+ *   (403), owner-only (comptes/env/update…), sessions révocables,
+ *   historique des connexions + exports, audit, notifications, annonces,
+ *   maintenance (503 sous-admin, owner intact), backup/restore.
  */
 
 let tmpDir: string;
@@ -40,6 +46,10 @@ beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(process.cwd(), ".test-tmp", "nv-sup-"));
   process.env.NV_HOME = tmpDir;
   process.env.NV_NO_BOT = "1";
+  // 9.54 : la suite multi-comptes effectue des dizaines de logins depuis la
+  // même IP de test — on relève la limite (le comportement 429 reste testé
+  // par la constante LOGIN_MAX = 8 en production, inchangée).
+  process.env.NV_LOGIN_MAX = "500";
   // nv/.env de test : jeton connu + port éphémère.
   const used: number[] = [];
   const freePort = await new Promise<number>((resolve) => {
@@ -74,6 +84,7 @@ beforeAll(async () => {
 afterAll(() => {
   delete process.env.NV_HOME;
   delete process.env.NV_NO_BOT;
+  delete process.env.NV_LOGIN_MAX;
   try {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   } catch {}
@@ -210,5 +221,398 @@ describe("nv — superviseur : auth + surface HTTP", () => {
     // Lien média public sans bot : 503 honnête (jamais de faux contenu).
     const link = await request("GET", "/d/sometoken1234567890abcdef");
     expect(link.status).toBe(503);
+  });
+});
+
+describe("nv 9.54 — dashboard multi-comptes (auth, permissions, sessions)", () => {
+  /** Cookie de session owner frais. */
+  async function ownerCookie(): Promise<string> {
+    const login = await request("POST", "/api/auth/login", JSON.stringify({ token: "test-nv-token" }));
+    expect(login.status).toBe(200);
+    return String(login.headers["set-cookie"]?.[0] || "").split(";")[0];
+  }
+
+  /** Crée un compte et effectue le changement de mot de passe obligatoire. */
+  async function makeSubAccount(username: string, tgId: string, role: string, overrides?: Record<string, boolean>): Promise<void> {
+    const cookie = await ownerCookie();
+    const create = await request(
+      "POST",
+      "/api/dash/accounts",
+      JSON.stringify({ username, password: "motdepasse8", tgId, role, overrides, sessionLimit: 5 }),
+      cookie,
+    );
+    expect(create.status, `create ${username}`).toBe(200);
+    // mustChangePassword=true à la création : premier login, puis changement.
+    const login = await request("POST", "/api/auth/login", JSON.stringify({ username, password: "motdepasse8", tgId }));
+    expect(login.status, `login ${username}`).toBe(200);
+    const fresh = String(login.headers["set-cookie"]?.[0] || "").split(";")[0];
+    const change = await request(
+      "POST",
+      "/api/auth/password",
+      JSON.stringify({ current: "motdepasse8", next: "motdepasse9" }),
+      fresh,
+    );
+    expect(change.status, `password ${username}`).toBe(200);
+  }
+
+  /** Login sous-admin avec le mot de passe DÉFINI (motdepasse9). */
+  async function subLogin(username: string, tgId: string, password = "motdepasse9"): Promise<string> {
+    const login = await request("POST", "/api/auth/login", JSON.stringify({ username, password, tgId }));
+    expect(login.status, `subLogin ${username}`).toBe(200);
+    return String(login.headers["set-cookie"]?.[0] || "").split(";")[0];
+  }
+
+  it("login sous-admin : erreur UNIQUE pour mauvais nom/mdp/tgId (aucun indice)", async () => {
+    // Les trois variantes renvoient EXACTEMENT la même réponse 401.
+    await makeSubAccount("ops9", "111222333", "observer");
+    const attempts = [
+      { username: "ghost", password: "motdepasse9", tgId: "424242" }, // compte inconnu
+      { username: "ops9", password: "mauvais", tgId: "111222333" }, // mauvais mdp
+      { username: "ops9", password: "motdepasse9", tgId: "999" }, // mauvais tgId
+    ];
+    for (const body of attempts) {
+      const res = await request("POST", "/api/auth/login", JSON.stringify(body));
+      expect(res.status).toBe(401);
+      expect(JSON.parse(res.body).error).toBe("Identifiants invalides.");
+    }
+  });
+
+  it("login sous-admin VALIDE (3 champs) → session + /api/auth/me avec permissions", async () => {
+    const login = await request(
+      "POST",
+      "/api/auth/login",
+      JSON.stringify({ username: "ops9", password: "motdepasse9", tgId: "111222333" }),
+    );
+    expect(login.status).toBe(200);
+    const data = JSON.parse(login.body);
+    expect(data.kind).toBe("subadmin");
+    expect(data.mustChangePassword).toBe(false); // changé via makeSubAccount
+    const cookie = String(login.headers["set-cookie"]?.[0] || "").split(";")[0];
+    expect(cookie).toMatch(/^nv_session=[0-9a-f]{48}$/);
+
+    const me = await request("GET", "/api/auth/me", undefined, cookie);
+    expect(me.status).toBe(200);
+    const meData = JSON.parse(me.body);
+    expect(meData.kind).toBe("subadmin");
+    expect(meData.username).toBe("ops9");
+    expect(Array.isArray(meData.permissions)).toBe(true);
+    expect(meData.maintenance).toBeTruthy();
+
+    // Déconnexion : session révoquée → requête suivante 401.
+    const out = await request("POST", "/api/auth/logout", "{}", cookie);
+    expect(out.status).toBe(200);
+    const after = await request("GET", "/api/status", undefined, cookie);
+    expect(after.status).toBe(401);
+  });
+
+  it("isolation des modules : observer n'a PAS users.view/logs ; custom oui", async () => {
+    const cookie = await ownerCookie();
+    // S'assurer que ops9 est bien un OBSERVATEUR actif (tests suivants le réutilisent).
+    await request(
+      "POST",
+      "/api/dash/accounts/update",
+      JSON.stringify({ username: "ops9", role: "observer", status: "active", sessionLimit: 5, overrides: {} }),
+      cookie,
+    );
+    const cookie9 = await subLogin("ops9", "111222333");
+
+    const status9 = await request("GET", "/api/status", undefined, cookie9);
+    expect(status9.status).toBe(403); // dashboard.overview manquant
+    const users9 = await request("GET", "/api/users", undefined, cookie9);
+    expect(users9.status).toBe(403);
+    const logs9 = await request("GET", "/api/logs", undefined, cookie9);
+    expect(logs9.status).toBe(403);
+
+    // Un custom avec users.view (mais pas logs) : users OK, logs 403.
+    await makeSubAccount("ops10", "222333444", "custom", { "users.view": true });
+    const cookie10 = await subLogin("ops10", "222333444");
+    const me10 = JSON.parse((await request("GET", "/api/auth/me", undefined, cookie10)).body);
+    expect(me10.permissions).toContain("users.view");
+    expect(me10.permissions).not.toContain("logs.view");
+    const users10 = await request("GET", "/api/users", undefined, cookie10);
+    // Autorisé (users.view) → la requête est PROXYFIÉE au bot ; bot arrêté
+    // (NV_NO_BOT=1) → 503 « bot arrêté », PAS 403.
+    expect(users10.status).toBe(503);
+    const logs10 = await request("GET", "/api/logs", undefined, cookie10);
+    expect(logs10.status).toBe(403);
+  });
+
+  it("owner-only : comptes dash, sessions, connexions, backup → 403 pour un sous-admin", async () => {
+    const cookie = await subLogin("ops9", "111222333");
+    for (const route of ["/api/dash/accounts", "/api/dash/sessions", "/api/dash/logins", "/api/dash/logins/export?format=csv", "/api/backup"]) {
+      const res = await request("GET", route, undefined, cookie);
+      expect(res.status, route).toBe(403);
+    }
+    const env = await request("GET", "/api/env", undefined, cookie);
+    expect(env.status).toBe(403);
+    const botStart = await request("POST", "/api/bot/start", "{}", cookie);
+    expect(botStart.status).toBe(403);
+    // Les POST users (ban etc.) aussi.
+    const ban = await request("POST", "/api/users/ban", JSON.stringify({ tgId: 424242 }), cookie);
+    expect(ban.status).toBe(403);
+  });
+
+  it("Admin Manager : CRUD comptes + révocation de sessions à la désactivation", async () => {
+    const cookie = await ownerCookie();
+    // Création.
+    const create = await request(
+      "POST",
+      "/api/dash/accounts",
+      JSON.stringify({ username: "ops11", password: "motdepasse8", tgId: "333444555", role: "operational", sessionLimit: 1 }),
+      cookie,
+    );
+    expect(create.status).toBe(200);
+
+    // Listing : owner voit tout.
+    const list = await request("GET", "/api/dash/accounts", undefined, cookie);
+    expect(list.status).toBe(200);
+    const accounts = JSON.parse(list.body).accounts;
+    expect(accounts.map((a: any) => a.username)).toContain("ops11");
+    // AUCUN hash dans la réponse.
+    expect(list.body).not.toContain("scrypt$");
+
+    // Mise à jour : disable → sessions révoquées.
+    const login11 = await request(
+      "POST",
+      "/api/auth/login",
+      JSON.stringify({ username: "ops11", password: "motdepasse8", tgId: "333444555" }),
+    );
+    const cookie11 = String(login11.headers["set-cookie"]?.[0] || "").split(";")[0];
+    expect((await request("GET", "/api/status", undefined, cookie11)).status).toBe(200); // operational → overview OK
+
+    const disable = await request(
+      "POST",
+      "/api/dash/accounts/update",
+      JSON.stringify({ username: "ops11", status: "disabled" }),
+      cookie,
+    );
+    expect(disable.status).toBe(200);
+    // La session en cours du sous-admin est morte à la requête suivante.
+    expect((await request("GET", "/api/status", undefined, cookie11)).status).toBe(401);
+
+    // Login d'un compte désactivé → 403 avec la raison (statut, pas un indice de champ).
+    const disabledLogin = await request(
+      "POST",
+      "/api/auth/login",
+      JSON.stringify({ username: "ops11", password: "motdepasse8", tgId: "333444555" }),
+    );
+    expect(disabledLogin.status).toBe(403);
+    expect(JSON.parse(disabledLogin.body).error).toContain("désactivé");
+
+    // Suppression.
+    const del = await request("POST", "/api/dash/accounts/delete", JSON.stringify({ username: "ops11" }), cookie);
+    expect(del.status).toBe(200);
+  });
+
+  it("réinitialisation mot de passe (chaîne vide) → compte non connectable (no-password)", async () => {
+    const cookie = await ownerCookie();
+    await makeSubAccount("ops12", "444555666", "observer");
+    const reset = await request(
+      "POST",
+      "/api/dash/accounts/update",
+      JSON.stringify({ username: "ops12", password: "" }),
+      cookie,
+    );
+    expect(reset.status).toBe(200);
+    // Plus AUCUN mot de passe ne fonctionne : le hash est VIDE, la vérification
+    // échoue pour TOUTE valeur → 401 générique « Identifiants invalides. »
+    // (aucune fuite d'information : on ne révèle ni l'existence du compte ni
+    // l'état « sans mot de passe » à quelqu'un qui n'a pas les bons creds).
+    for (const password of ["motdepasse8", "motdepasse9", ""]) {
+      const login = await request(
+        "POST",
+        "/api/auth/login",
+        JSON.stringify({ username: "ops12", password, tgId: "444555666" }),
+      );
+      expect(login.status, `login avec « ${password} »`).toBe(401);
+      expect(JSON.parse(login.body).error).toBe("Identifiants invalides.");
+    }
+    // La fiche owner montre l'état réel (effectiveStatus no-password).
+    const list = await request("GET", "/api/dash/accounts", undefined, cookie);
+    const fiche = JSON.parse(list.body).accounts.find((a: any) => a.username === "ops12");
+    expect(fiche.effectiveStatus).toBe("no-password");
+  });
+
+  it("historique des connexions + exports (md/csv) : échecs ET réussies, sans sessionId", async () => {
+    const cookie = await ownerCookie();
+    const logins = await request("GET", "/api/dash/logins?perPage=10", undefined, cookie);
+    expect(logins.status).toBe(200);
+    const data = JSON.parse(logins.body);
+    expect(data.total).toBeGreaterThan(0);
+    // Les échecs enregistrés pendant les tests de mauvaises creds sont là.
+    const all = await request("GET", "/api/dash/logins?status=failed&perPage=10", undefined, cookie);
+    expect(JSON.parse(all.body).events.length).toBeGreaterThan(0);
+
+    for (const fmt of ["md", "csv"]) {
+      const exportRes = await request("GET", `/api/dash/logins/export?format=${fmt}`, undefined, cookie);
+      expect(exportRes.status, fmt).toBe(200);
+      expect(exportRes.body).not.toMatch(/nv_session/);
+      expect(exportRes.body.length).toBeGreaterThan(20);
+    }
+    // Sous-admin : refus.
+    const cookie9 = await subLogin("ops9", "111222333");
+    expect((await request("GET", "/api/dash/logins/export?format=csv", undefined, cookie9)).status).toBe(403);
+  });
+
+  it("journal d'audit : actions comptes visibles (owner) ; filtrage pagination", async () => {
+    const cookie = await ownerCookie();
+    const audit = await request("GET", "/api/dash/audit?perPage=10", undefined, cookie);
+    expect(audit.status).toBe(200);
+    const data = JSON.parse(audit.body);
+    expect(data.total).toBeGreaterThan(0);
+    // Les entrées récentes incluent les actions 9.54 (au moins une des nôtres).
+    const actions = data.entries.map((e: any) => e.action);
+    const expected = ["account_create", "account_update", "login_account", "login_owner", "session_revoke", "password_self_change"];
+    expect(actions.some((a: string) => expected.includes(a))).toBe(true);
+    expect(audit.body).not.toContain("scrypt$");
+  });
+
+  it("sessions : liste owner + révocation immédiate (la requête suivante est 401)", async () => {
+    const cookie = await ownerCookie();
+    const cookie9 = await subLogin("ops9", "111222333");
+
+    const sessions = await request("GET", "/api/dash/sessions", undefined, cookie);
+    expect(sessions.status).toBe(200);
+    const list = JSON.parse(sessions.body).sessions;
+    expect(list.find((s: any) => s.username === "ops9")).toBeTruthy();
+    const sessionId = list.find((s: any) => s.username === "ops9").id;
+
+    // Révocation ciblée.
+    const revoke = await request(
+      "POST",
+      "/api/dash/sessions/revoke",
+      JSON.stringify({ sessionId, reason: "test 9.54" }),
+      cookie,
+    );
+    expect(revoke.status).toBe(200);
+    expect((await request("GET", "/api/status", undefined, cookie9)).status).toBe(401);
+
+    // all:true SANS username → 400 (la révocation massive exige un compte :
+    // impossible de verrouiller l'owner dehors par mégarde).
+    const revokeAll = await request("POST", "/api/dash/sessions/revoke", JSON.stringify({ all: true }), cookie);
+    expect(revokeAll.status).toBe(400);
+    expect((await request("GET", "/api/status", undefined, cookie)).status).toBe(200); // owner toujours là
+  });
+
+  it("limite de sessions (1) : la PLUS ANCIENNE est révoquée automatiquement", async () => {
+    const cookie = await ownerCookie();
+    await request(
+      "POST",
+      "/api/dash/accounts/update",
+      JSON.stringify({ username: "ops9", sessionLimit: 1 }),
+      cookie,
+    );
+    const cookie1 = await subLogin("ops9", "111222333");
+    expect((await request("GET", "/api/auth/me", undefined, cookie1)).status).toBe(200);
+    const cookie2 = await subLogin("ops9", "111222333");
+    // La première session a été évincée (la plus ancienne) : 401.
+    expect((await request("GET", "/api/auth/me", undefined, cookie1)).status).toBe(401);
+    // La nouvelle est vivante.
+    expect((await request("GET", "/api/auth/me", undefined, cookie2)).status).toBe(200);
+    // Restaure une limite confortable pour la suite.
+    await request("POST", "/api/dash/accounts/update", JSON.stringify({ username: "ops9", sessionLimit: 5 }), cookie);
+  });
+
+  it("mode maintenance : sous-admin 503, owner INTACT", async () => {
+    const cookie = await ownerCookie();
+    const cookie9 = await subLogin("ops9", "111222333");
+    expect((await request("GET", "/api/auth/me", undefined, cookie9)).status).toBe(200);
+
+    const on = await request(
+      "POST",
+      "/api/maintenance",
+      JSON.stringify({ enabled: true, message: "Maintenance test 9.54" }),
+      cookie,
+    );
+    expect(on.status).toBe(200);
+
+    // Sous-admin : 503 avec maintenance:true.
+    const blocked = await request("GET", "/api/auth/me", undefined, cookie9);
+    expect(blocked.status).toBe(503);
+    expect(JSON.parse(blocked.body).maintenance).toBe(true);
+
+    // Owner : accès TOTAL pendant la maintenance.
+    expect((await request("GET", "/api/status", undefined, cookie)).status).toBe(200);
+    expect((await request("GET", "/api/dash/accounts", undefined, cookie)).status).toBe(200);
+
+    // Un NOUVEAU login sous-admin pendant la maintenance : refusé (503 + message).
+    const midLogin = await request(
+      "POST",
+      "/api/auth/login",
+      JSON.stringify({ username: "ops9", password: "motdepasse9", tgId: "111222333" }),
+    );
+    expect(midLogin.status).toBe(503);
+    expect(JSON.parse(midLogin.body).maintenance).toBe(true);
+
+    const off = await request("POST", "/api/maintenance", JSON.stringify({ enabled: false }), cookie);
+    expect(off.status).toBe(200);
+    // L'accès du sous-admin est restauré (session non révoquée).
+    expect((await request("GET", "/api/auth/me", undefined, cookie9)).status).toBe(200);
+  });
+
+  it("notifications : badge non-lus + markRead ; annonces (draft/send sans bot → failed honnête)", async () => {
+    const cookie = await ownerCookie();
+    const me = JSON.parse((await request("GET", "/api/auth/me", undefined, cookie)).body);
+    expect(me.notifyCount).toBeGreaterThanOrEqual(0); // owner : chiffre réel
+
+    const notify = await request("GET", "/api/notify", undefined, cookie);
+    expect(notify.status).toBe(200);
+    const items = JSON.parse(notify.body).items;
+    if (items.length > 0) {
+      const first = items[0];
+      const read = await request("POST", "/api/notify/read", JSON.stringify({ id: first.id }), cookie);
+      expect(read.status).toBe(200);
+    }
+
+    // Annonce : brouillon créé par l'owner.
+    const ann = await request(
+      "POST",
+      "/api/announcements",
+      JSON.stringify({ title: "Test 9.54", body: "Corps de test" }),
+      cookie,
+    );
+    expect(ann.status).toBe(200);
+    const annId = JSON.parse(ann.body).id;
+    const list = await request("GET", "/api/announcements", undefined, cookie);
+    expect(JSON.parse(list.body).items.map((a: any) => a.id)).toContain(annId);
+
+    // Envoi : le bot est ARRÊTÉ (NV_NO_BOT=1) → échec honnête (pas de succès simulé).
+    const send = await request(
+      "POST",
+      "/api/announcements/send",
+      JSON.stringify({ id: annId, chatId: 424242 }),
+      cookie,
+    );
+    expect(send.status).toBe(503);
+  });
+
+  it("backup : téléchargement (sans hash) ; restauration preview puis confirm", async () => {
+    const cookie = await ownerCookie();
+    const backup = await request("GET", "/api/backup", undefined, cookie);
+    expect(backup.status).toBe(200);
+    expect(backup.body).not.toContain("scrypt$");
+    const parsed = JSON.parse(backup.body);
+    expect(parsed.schema).toBe("nv-dash-backup-1");
+
+    // Aperçu (sans confirm) : compte les comptes, n'applique RIEN.
+    const data = JSON.stringify(parsed);
+    const preview = await request("POST", "/api/backup/restore", JSON.stringify({ data }), cookie);
+    expect(preview.status).toBe(200);
+    expect(JSON.parse(preview.body).accounts).toBe(parsed.payload.accounts.length);
+
+    // Sauvegarde ALTÉRÉE → rejet intégrité.
+    const tampered = JSON.parse(data);
+    tampered.payload.accounts.push({ username: "fake", tgId: "1" });
+    const bad = await request("POST", "/api/backup/restore", JSON.stringify({ data: JSON.stringify(tampered) }), cookie);
+    expect(bad.status).toBe(400);
+    expect(JSON.parse(bad.body).error).toContain("Intégrité");
+
+    // Confirmation : restaure (comptes sans mot de passe → logins refusés).
+    const apply = await request("POST", "/api/backup/restore", JSON.stringify({ data, confirm: true }), cookie);
+    expect(apply.status).toBe(200);
+    const summary = JSON.parse(apply.body).summary;
+    expect(summary.accounts).toBe(parsed.payload.accounts.length);
+    // L'owner garde l'accès (jeton, hors fichiers).
+    expect((await request("GET", "/api/status", undefined, cookie)).status).toBe(200);
   });
 });

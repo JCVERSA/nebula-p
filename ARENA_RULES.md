@@ -29,14 +29,24 @@ et l'app Android NoVaY (`novay/`) — c'est la seule branche vivante.
    (pas de filtrage). Commande canonical (PowerShell) :
 
    ```
-   cd C:\Users\user\Desktop\nebula-p; git fetch https://github.com/JCVERSA/p.git arena/01a05555-p; git read-tree -u --reset FETCH_HEAD; git status; git commit -m "sync <version> (<résumé court>)"; git push origin main
+   cd C:\Users\user\Desktop\nebula-p; git fetch https://github.com/JCVERSA/p.git arena/01a05555-p; git rev-parse --short FETCH_HEAD; git read-tree -u --reset FETCH_HEAD; git status; git commit -m "sync <version> (<résumé court>)"; git push origin main
    ```
 
-   Message de commit : `sync <version> (<résumé>)` — ex. `sync 9.20
-   (episodes anime-sama page saison + client voiranime.homes DLE + defaut as)`.
+   **31/08/2026 — format canonical confirmé par l'owner** (avec
+   `git rev-parse --short FETCH_HEAD` AVANT le read-tree) : c'est LE format
+   de sync, à donner tel quel dans chaque rapport final. Le hash affiché par
+   le rev-parse doit correspondre à celui du rapport — sinon, ne pas pousser
+   (arbre en cours de mise à jour).
+
+   Message de commit : `sync <version> (<résumé>)` — ex. `sync 9.51
+   (audit fixes : backoff polling, timeout uploads, update non destructif,
+   peek, callbacks stables)`.
 
    Puis, sur le VPS (dans le déploiement du bot) : `./manage.sh update`
    (ou `nebula update`) — pull + build + redémarrage, verrou anti-batch.
+   Pour nv (Railway) : `nv update && nv restart`.
 
-   Dernier sync prod : `9.19n` (2026-11-09). En attente : 9.20 anime
-   (client voiranime.homes DLE, episodes sama epsJeton, défaut as).
+   Dernier sync prod connu de l'owner : `9.51`. En attente : 9.54
+   (dashboard multi-comptes) — arbre complet jusqu'à `54019d4` (le sync
+   embarque aussi tout ce qui a suivi le dernier sync, 9.52 et 9.53
+   comprises).
