@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mon profil — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+  </head>
+  <body>
+    <div class="view" data-page="profile">
+      <div class="page-head">
+        <div>
+          <h1>👤 Mon profil</h1>
+          <p class="sub">Identité de la session et changement de mot de passe.</p>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Compte</h2>
+        <div id="meInfo"></div>
+      </div>
+      <div class="card" id="mePwCard">
+        <h2 id="mePwTitle">Changer mon mot de passe</h2>
+        <div class="field">
+          <label for="mePwCurrent">Mot de passe actuel</label>
+          <input type="password" id="mePwCurrent" autocomplete="current-password" />
+        </div>
+        <div class="field">
+          <label for="mePwNext">Nouveau mot de passe (8 caractères minimum)</label>
+          <input type="password" id="mePwNext" autocomplete="new-password" />
+        </div>
+        <p class="env-msg" id="mePwMsg"></p>
+        <div class="modal-actions">
+          <button class="btn primary" id="mePwBtn">Changer le mot de passe</button>
+        </div>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/chrome.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var CH = window.NVCHROME;
+
+        function renderMe() {
+          var me = C.getMe();
+          if (!me) return;
+          var owner = C.isOwner();
+          var info = document.getElementById("meInfo");
+          info.textContent = "";
+          var rows = [
+            ["Type de compte", owner ? "Propriétaire (jeton NV_TOKEN)" : "Administrateur délégué"],
+            ["Identifiant", me.username || (owner ? "owner" : "—")],
+          ];
+          if (!owner) {
+            rows.push([
+              "Permissions",
+              (me.permissions || [])
+                .map(function (p) {
+                  return C.PERM_LABELS[p] || p;
+                })
+                .join(", ") || "aucune",
+            ]);
+            rows.push(["Limite de sessions", String(me.sessionLimit || 1)]);
+          }
+          rows.push(["Doit définir un mot de passe", me.mustChangePassword ? "Oui" : "Non"]);
+          rows.forEach(function (r) {
+            var k = C.el("div", null, r[0]);
+            k.style.color = "var(--text-faint)";
+            var v = C.el("div", null, r[1]);
+            v.style.color = "var(--text)";
+            v.style.overflowWrap = "anywhere";
+            info.appendChild(k);
+            info.appendChild(v);
+          });
+          var pwCard = document.getElementById("mePwCard");
+          if (pwCard) pwCard.hidden = owner;
+          var pwTitle = document.getElementById("mePwTitle");
+          if (pwTitle)
+            pwTitle.textContent = me.mustChangePassword
+              ? "Définir mon mot de passe"
+              : "Changer mon mot de passe";
+          if (me.mustChangePassword && !owner)
+            C.toast("⚠ Mot de passe à définir — c'est ici.", "warn");
+        }
+
+        function changeMyPassword() {
+          var cur = document.getElementById("mePwCurrent").value,
+            nx = document.getElementById("mePwNext").value;
+          var m = document.getElementById("mePwMsg");
+          if (nx.length < 8) {
+            m.textContent = "Le nouveau mot de passe doit faire au moins 8 caractères.";
+            m.className = "env-msg bad";
+            return;
+          }
+          C.jpost("/api/auth/password", { current: cur, next: nx }).then(function (res) {
+            if (res.ok) {
+              m.textContent =
+                "Mot de passe changé — les autres sessions de ce compte ont été déconnectées.";
+              m.className = "env-msg ok";
+              document.getElementById("mePwCurrent").value = "";
+              document.getElementById("mePwNext").value = "";
+            } else {
+              m.textContent = "⚠ " + ((res.d && res.d.error) || "refus (HTTP " + res.status + ")");
+              m.className = "env-msg bad";
+            }
+          });
+        }
+
+        C.init(function (me) {
+          if (!me) return;
+          window.PAGE = "profile";
+          CH.mount({ host: document.querySelector('[data-page="profile"]') });
+          document.getElementById("mePwBtn").addEventListener("click", changeMyPassword);
+          renderMe();
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -23,7 +23,9 @@ nv/
 │   ├── links.ts        # liens temporaires TTL glissant 30 min (+ purge)
 │   ├── queue.ts        # file STRICTEMENT sérialisée (1 téléchargement à la fois)
 │   ├── env.ts / paths.ts / access.ts
-├── dashboard/index.html # dashboard vanilla 2 onglets (Téléchargements / Système)
+├── dashboard/          # dashboard multi-pages (17 pages HTML + assets partagés)
+│   ├── login.html     # connexion owner (jeton) / sous-admin (user+mdp+tg)
+│   └── dashboard.html … profile.html # pages indépendantes, coque commune
 └── nv.sh               # CLI : start/stop/restart/status/logs/update
 ```
 

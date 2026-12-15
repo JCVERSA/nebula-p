@@ -1,0 +1,639 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Utilisateurs — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+    <style>
+      .um-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 4px;
+        border-bottom: 1px solid var(--border);
+        cursor: pointer;
+      }
+      .um-row:hover {
+        background: rgba(139, 92, 246, 0.05);
+      }
+      .um-row:last-child {
+        border-bottom: none;
+      }
+      .um-row .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      .um-name {
+        font-weight: 600;
+        font-size: 13.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .um-sub {
+        font-size: 11.5px;
+        color: var(--text-muted);
+        margin-top: 2px;
+      }
+      .um-ids {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--text-muted);
+      }
+      .kv-list {
+        display: grid;
+        grid-template-columns: 150px 1fr;
+        gap: 6px 12px;
+        margin: 10px 0;
+      }
+      .kv-list .k {
+        color: var(--text-faint);
+        font-size: 12px;
+      }
+      .kv-list .v {
+        font-size: 12.5px;
+        overflow-wrap: anywhere;
+      }
+      .card-note {
+        font-size: 11.5px;
+        color: var(--text-faint);
+        margin: 10px 0 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="view" data-page="users">
+      <div class="page-head">
+        <div>
+          <h1>👥 Utilisateurs</h1>
+          <p class="sub">User Manager — comptes Telegram suivis par le bot.</p>
+        </div>
+        <div class="actions"><button class="btn" id="umRefresh">↻ Rafraîchir</button></div>
+      </div>
+      <div class="cards">
+        <div class="stat">
+          <div class="k">Total</div>
+          <div class="v" id="umTotal">—</div>
+        </div>
+        <div class="stat">
+          <div class="k">Administrateurs</div>
+          <div class="v" id="umAdmins">—</div>
+          <div class="k" id="umAdminsSub"></div>
+        </div>
+        <div class="stat">
+          <div class="k">Actifs (24 h)</div>
+          <div class="v ok" id="umActive">—</div>
+        </div>
+        <div class="stat">
+          <div class="k">Bannis</div>
+          <div class="v bad" id="umBanned">—</div>
+        </div>
+        <div class="stat">
+          <div class="k">Fichiers coffre</div>
+          <div class="v accent" id="umTemp">—</div>
+          <div class="k" id="umTempSub"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Comptes</h2>
+        <div class="filters">
+          <div class="field">
+            <label for="umSearch">Recherche</label
+            ><input type="search" id="umSearch" placeholder="nom, @username, id…" />
+          </div>
+          <div class="field">
+            <label for="umRoleFilter">Rôle</label>
+            <select id="umRoleFilter">
+              <option value="all">Tous</option>
+              <option value="owner">Owner</option>
+              <option value="subadmin">Sous-admin</option>
+              <option value="guest">Guest</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="umStatusFilter">Statut</label>
+            <select id="umStatusFilter">
+              <option value="all">Tous</option>
+              <option value="active">Actifs</option>
+              <option value="banned">Bannis</option>
+            </select>
+          </div>
+        </div>
+        <div id="umList"></div>
+        <div class="pager" id="umPager"></div>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/chrome.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var CH = window.NVCHROME;
+        var usersData = null,
+          usersLoading = false;
+        var filters = { q: "", role: "all", status: "all" };
+        var page = 0,
+          PER = 10;
+        var modalId = "nvModalBack";
+
+        function fmtWhen(ts) {
+          var n = Number(ts);
+          if (!isFinite(n) || n <= 0) return "—";
+          var d = new Date(n);
+          return isNaN(d.getTime())
+            ? "—"
+            : d.toLocaleString("fr-FR", {
+                day: "2-digit",
+                month: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+              });
+        }
+        function userName(u) {
+          var name = (u.firstName || "") + (u.lastName ? " " + u.lastName : "");
+          if (name.trim()) return name.trim();
+          if (u.username) return "@" + u.username;
+          return "Sans nom";
+        }
+        function roleTag(role) {
+          if (role === "owner") return C.el("span", "tag accent", "👑 owner");
+          if (role === "subadmin") return C.el("span", "tag", "🛡️ sous-admin");
+          return C.el("span", "tag", "👤 guest");
+        }
+        function statusTag(u) {
+          if (!u.banned) return C.el("span", "tag ok", "actif");
+          return C.el(
+            "span",
+            "tag bad",
+            u.banned.kind === "perm" ? "⛔ banni (perm.)" : "⛔ banni (temp.)",
+          );
+        }
+
+        function loadUsers(force) {
+          if (usersLoading) return;
+          if (!force && usersData) {
+            render();
+            return;
+          }
+          usersLoading = true;
+          C.jget("/api/users")
+            .then(function (res) {
+              usersLoading = false;
+              if (!res.ok || !Array.isArray(res.d && res.d.users)) {
+                var list = document.getElementById("umList");
+                list.textContent = "";
+                list.appendChild(C.el("div", "empty", "User Manager indisponible (bot arrêté ?)"));
+                return;
+              }
+              usersData = res.d.users;
+              render();
+            })
+            .catch(function () {
+              usersLoading = false;
+            });
+        }
+
+        function usersFiltered() {
+          if (!usersData) return [];
+          var q = filters.q.trim().toLowerCase();
+          return usersData
+            .filter(function (u) {
+              if (filters.role !== "all" && u.role !== filters.role) return false;
+              var banned = Boolean(u.banned);
+              if (filters.status === "banned" && !banned) return false;
+              if (filters.status === "active" && banned) return false;
+              if (q) {
+                var hay = (
+                  String(u.tgId) +
+                  " " +
+                  String(u.username || "") +
+                  " " +
+                  userName(u)
+                ).toLowerCase();
+                if (hay.indexOf(q) < 0) return false;
+              }
+              return true;
+            })
+            .sort(function (a, b) {
+              return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+            });
+        }
+
+        function render() {
+          if (!usersData) return;
+          var total = usersData.length;
+          var admins = usersData.filter(function (u) {
+            return u.role === "owner" || u.role === "subadmin";
+          }).length;
+          var banned = usersData.filter(function (u) {
+            return Boolean(u.banned);
+          }).length;
+          var dayAgo = Date.now() - 86400000;
+          var active = usersData.filter(function (u) {
+            return (u.lastSeenAt || 0) > dayAgo;
+          }).length;
+          var tempCount = 0,
+            tempMB = 0;
+          usersData.forEach(function (u) {
+            tempCount += (u.tempFiles && u.tempFiles.count) || 0;
+            tempMB += (u.tempFiles && u.tempFiles.mb) || 0;
+          });
+          document.getElementById("umTotal").textContent = String(total);
+          document.getElementById("umAdmins").textContent = String(admins);
+          document.getElementById("umAdminsSub").textContent =
+            admins + " administrateur(s) au total";
+          document.getElementById("umBanned").textContent = String(banned);
+          document.getElementById("umActive").textContent = String(active);
+          document.getElementById("umTemp").textContent = String(tempCount);
+          document.getElementById("umTempSub").textContent = tempMB.toFixed(1) + " Mo attribués";
+
+          var list = document.getElementById("umList");
+          list.textContent = "";
+          var rows = usersFiltered();
+          if (!rows.length) {
+            list.appendChild(
+              C.el(
+                "div",
+                "empty",
+                total === 0
+                  ? "Aucun utilisateur enregistré — ils apparaissent dès leur premier message au bot."
+                  : "Aucun utilisateur ne correspond aux filtres.",
+              ),
+            );
+          }
+          var pages = Math.max(1, Math.ceil(rows.length / PER));
+          if (page >= pages) page = pages - 1;
+          rows.slice(page * PER, page * PER + PER).forEach(function (u) {
+            var row = C.el("div", "um-row");
+            row.setAttribute("role", "button");
+            row.setAttribute("tabindex", "0");
+            var grow = C.el("div", "grow");
+            grow.appendChild(
+              C.el("div", "um-name", (u.username ? "@" + u.username + " · " : "") + userName(u)),
+            );
+            grow.appendChild(
+              C.el(
+                "div",
+                "um-sub",
+                (u.downloads || 0) +
+                  " lot(s) · " +
+                  (u.episodes || 0) +
+                  " ép. · " +
+                  (u.tempFiles
+                    ? u.tempFiles.count + " fichier(s) · " + u.tempFiles.mb.toFixed(1) + " Mo"
+                    : "—") +
+                  " · vu " +
+                  fmtWhen(u.lastSeenAt),
+              ),
+            );
+            grow.appendChild(C.el("div", "um-ids", String(u.tgId)));
+            row.appendChild(grow);
+            row.appendChild(roleTag(u.role));
+            row.appendChild(statusTag(u));
+            var open = function () {
+              openUserModal(u.tgId);
+            };
+            row.addEventListener("click", open);
+            row.addEventListener("keydown", function (e) {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                open();
+              }
+            });
+            list.appendChild(row);
+          });
+
+          var pager = document.getElementById("umPager");
+          pager.textContent = "";
+          if (pages > 1) {
+            var prev = C.el("button", "btn sm", "⏪ Précédent");
+            prev.disabled = page === 0;
+            prev.addEventListener("click", function () {
+              page--;
+              render();
+            });
+            var next = C.el("button", "btn sm", "Suivant ⏩");
+            next.disabled = page >= pages - 1;
+            next.addEventListener("click", function () {
+              page++;
+              render();
+            });
+            pager.appendChild(prev);
+            pager.appendChild(
+              C.el(
+                "span",
+                null,
+                "Page " + (page + 1) + "/" + pages + " — " + rows.length + " utilisateur(s)",
+              ),
+            );
+            pager.appendChild(next);
+          } else if (rows.length > 0) {
+            pager.appendChild(C.el("span", null, rows.length + " utilisateur(s)"));
+          }
+        }
+
+        function kvRow(host, k, v) {
+          host.appendChild(C.el("div", "k", k));
+          host.appendChild(C.el("div", "v", String(v)));
+        }
+
+        function openUserModal(tgId) {
+          if (!usersData) return;
+          var u = usersData.filter(function (x) {
+            return Number(x.tgId) === Number(tgId);
+          })[0];
+          if (!u) return;
+          var box = C.modalShell("👤 " + userName(u), "Id Telegram " + u.tgId);
+          var kv = C.el("div", "kv-list");
+          var rows = [
+            ["Nom", userName(u)],
+            ["Username", u.username ? "@" + u.username : "—"],
+            [
+              "Rôle",
+              u.role === "owner"
+                ? "👑 Propriétaire"
+                : u.role === "subadmin"
+                  ? "🛡️ Sous-administrateur"
+                  : "👤 Guest",
+            ],
+            [
+              "Statut",
+              u.banned
+                ? u.banned.kind === "perm"
+                  ? "⛔ Banni (permanent)"
+                  : "⛔ Banni (temporaire)"
+                : "Actif",
+            ],
+            ["Depuis", fmtWhen(u.lastSeenAt)],
+            ["Première visite", fmtWhen(u.firstSeenAt)],
+            ["Recherches", String(u.searches || 0)],
+            ["Lots / épisodes", (u.downloads || 0) + " / " + (u.episodes || 0)],
+            ["Favoris / suivis", (u.favorites || 0) + " / " + (u.watch || 0)],
+            [
+              "Fichiers au coffre",
+              u.tempFiles
+                ? u.tempFiles.count +
+                  " · " +
+                  u.tempFiles.mb.toFixed(1) +
+                  " Mo" +
+                  (u.tempFiles.active ? " · " + u.tempFiles.active + " en cours" : "")
+                : "—",
+            ],
+          ];
+          if (u.banned) {
+            rows.push(["Banni depuis", fmtWhen(u.banned.since)]);
+            if (u.banned.until) rows.push(["Banni jusqu'à", fmtWhen(u.banned.until)]);
+            if (u.banned.reason) rows.push(["Motif", u.banned.reason]);
+            if (u.banned.by) rows.push(["Par (admin)", String(u.banned.by)]);
+          }
+          rows.forEach(function (r) {
+            kvRow(kv, r[0], r[1]);
+          });
+          box.appendChild(kv);
+
+          var actions = C.el("div", "modal-actions");
+          var closeBtn = C.el("button", "btn", "Fermer");
+          closeBtn.addEventListener("click", C.closeModal);
+          actions.appendChild(closeBtn);
+
+          if (u.role !== "owner") {
+            if (u.banned) {
+              var unbanBtn = C.el("button", "btn", "✅ Débannir");
+              unbanBtn.addEventListener("click", function () {
+                userAction(
+                  "/api/users/unban",
+                  { tgId: u.tgId },
+                  "Débannir " + userName(u) + " ?",
+                ).then(function (ok) {
+                  if (ok) C.toast("Utilisateur débanni.", "ok");
+                });
+              });
+              actions.appendChild(unbanBtn);
+            } else {
+              var banBtn = C.el("button", "btn", "⛔ Bannir…");
+              banBtn.addEventListener("click", function () {
+                openBanForm(u);
+              });
+              actions.appendChild(banBtn);
+            }
+            var subBtn = C.el(
+              "button",
+              "btn",
+              u.role === "subadmin" ? "➖ Retirer sous-admin" : "➕ Nommer sous-admin",
+            );
+            subBtn.addEventListener("click", function () {
+              var on = u.role !== "subadmin";
+              userAction(
+                "/api/users/subadmin",
+                { tgId: u.tgId, on: on },
+                on
+                  ? "Nommer " +
+                      userName(u) +
+                      " sous-administrateur ? (effectif immédiatement, durable dans nv/.env)"
+                  : "Retirer les droits de sous-administrateur à " + userName(u) + " ?",
+              ).then(function (ok) {
+                if (ok)
+                  C.toast(on ? "Sous-administrateur ajouté." : "Sous-administrateur retiré.", "ok");
+              });
+            });
+            actions.appendChild(subBtn);
+            var wipeBtn = C.el("button", "btn danger", "🗑 Effacer ses données…");
+            wipeBtn.addEventListener("click", function () {
+              openWipeConfirm(u);
+            });
+            actions.appendChild(wipeBtn);
+          } else {
+            box.appendChild(
+              C.el(
+                "p",
+                "card-note",
+                "Compte propriétaire : rôle et statut protégés (aucun bannissement, aucune modification possible).",
+              ),
+            );
+          }
+          box.appendChild(actions);
+        }
+
+        function openBanForm(u) {
+          var box = C.modalShell(
+            "⛔ Bannir " + userName(u),
+            "Le compte ne pourra plus utiliser le bot (messages, boutons, inline) — vérifié côté serveur.",
+          );
+          var form = C.el("form");
+          var fieldDur = C.el("div", "field");
+          fieldDur.appendChild(C.el("label", null, "Durée"));
+          var sel = C.el("select");
+          [
+            ["60", "1 heure"],
+            ["360", "6 heures"],
+            ["720", "12 heures"],
+            ["1440", "24 heures"],
+            ["10080", "7 jours"],
+            ["43200", "30 jours"],
+            ["perm", "Permanent"],
+          ].forEach(function (o) {
+            var opt = C.el("option", null, o[1]);
+            opt.value = o[0];
+            sel.appendChild(opt);
+          });
+          sel.value = "1440";
+          fieldDur.appendChild(sel);
+          var fieldCustom = C.el("div", "field");
+          fieldCustom.appendChild(C.el("label", null, "Ou durée personnalisée (minutes)"));
+          var custom = C.el("input");
+          custom.type = "number";
+          custom.min = "1";
+          custom.placeholder = "ex. 90";
+          fieldCustom.appendChild(custom);
+          var fieldReason = C.el("div", "field");
+          fieldReason.appendChild(C.el("label", null, "Motif (facultatif)"));
+          var reason = C.el("input");
+          reason.type = "text";
+          reason.placeholder = "ex. abus des téléchargements";
+          fieldReason.appendChild(reason);
+          form.appendChild(fieldDur);
+          form.appendChild(fieldCustom);
+          form.appendChild(fieldReason);
+          var actions = C.el("div", "modal-actions");
+          var go = C.el("button", "btn danger", "⛔ Confirmer le bannissement");
+          go.type = "submit";
+          var cancel = C.el("button", "btn", "Annuler");
+          cancel.type = "button";
+          cancel.addEventListener("click", function () {
+            openUserModal(u.tgId);
+          });
+          actions.appendChild(cancel);
+          actions.appendChild(go);
+          form.appendChild(actions);
+          form.addEventListener("submit", function (e) {
+            e.preventDefault();
+            var minutes = String(custom.value || "").trim();
+            var kind = "perm",
+              mins = 0;
+            if (minutes && /^[0-9]+$/.test(minutes)) {
+              mins = Number(minutes);
+              kind = "temp";
+            } else if (sel.value !== "perm") {
+              mins = Number(sel.value);
+              kind = "temp";
+            }
+            userAction(
+              "/api/users/ban",
+              {
+                tgId: u.tgId,
+                kind: kind,
+                minutes: mins > 0 ? mins : undefined,
+                reason: String(reason.value || "").slice(0, 120),
+              },
+              null,
+            ).then(function (ok) {
+              if (ok) C.toast("Bannissement appliqué.", "ok");
+            });
+          });
+          box.appendChild(form);
+        }
+
+        function openWipeConfirm(u) {
+          var box = C.modalShell(
+            "🗑 Données personnelles — " + userName(u),
+            "Suppression DISTINCTE de /purge : aucun fichier temporaire n'est touché. Les réglages globaux du bot sont préservés.",
+          );
+          var cats = C.el("div", "kv-list");
+          [
+            ["Favoris", (u.favorites || 0) + " entrée(s)"],
+            ["Suivis (watchlist)", (u.watch || 0) + " entrée(s)"],
+            ["Historique", "recherches / animés consultés / lots attribués"],
+            [
+              "Registre utilisateur",
+              "identité + statistiques" + (u.banned ? " (bannissement CONSERVÉ)" : ""),
+            ],
+            ["Fichiers temporaires", "NON touchés (utiliser /purge ou /purgeall)"],
+            ["Réglages globaux", "NON touchés"],
+          ].forEach(function (r) {
+            kvRow(cats, r[0], r[1]);
+          });
+          box.appendChild(cats);
+          box.appendChild(
+            C.el(
+              "p",
+              "card-note",
+              "Action irréversible. Le rapport exact (entrées réellement supprimées par catégorie) sera affiché après l'opération.",
+            ),
+          );
+          var actions = C.el("div", "modal-actions");
+          var cancel = C.el("button", "btn", "Annuler");
+          cancel.addEventListener("click", function () {
+            openUserModal(u.tgId);
+          });
+          var go = C.el("button", "btn danger", "🗑 Supprimer définitivement");
+          go.addEventListener("click", function () {
+            userAction("/api/users/wipe", { tgId: u.tgId }, null).then(function (ok) {
+              if (!ok) return;
+              C.toast("Données personnelles supprimées — rapport dans les journaux.", "ok");
+            });
+          });
+          actions.appendChild(cancel);
+          actions.appendChild(go);
+          box.appendChild(actions);
+        }
+
+        /** POST + confirmation éventuelle + rechargement + réouverture de fiche. */
+        function userAction(path, payload, confirmMsg) {
+          if (confirmMsg && !window.confirm(confirmMsg)) return Promise.resolve(false);
+          return C.jpost(path, payload)
+            .then(function (res) {
+              if (!res.ok) {
+                C.toast(
+                  "⚠ " + ((res.d && res.d.error) || "Action refusée (HTTP " + res.status + ")"),
+                  "bad",
+                );
+                return false;
+              }
+              loadUsers(true);
+              setTimeout(function () {
+                if (payload && payload.tgId != null && document.getElementById(modalId))
+                  openUserModal(payload.tgId);
+              }, 400);
+              return true;
+            })
+            .catch(function () {
+              C.toast("⚠ Action impossible (réseau).", "bad");
+              return false;
+            });
+        }
+
+        document.getElementById("umRefresh").addEventListener("click", function () {
+          loadUsers(true);
+        });
+        document.getElementById("umSearch").addEventListener("input", function (e) {
+          filters.q = e.target.value;
+          page = 0;
+          render();
+        });
+        document.getElementById("umRoleFilter").addEventListener("change", function (e) {
+          filters.role = e.target.value;
+          page = 0;
+          render();
+        });
+        document.getElementById("umStatusFilter").addEventListener("change", function (e) {
+          filters.status = e.target.value;
+          page = 0;
+          render();
+        });
+
+        C.init(function (me) {
+          if (!me) return;
+          window.PAGE = "users";
+          CH.mount({ host: document.querySelector('[data-page="users"]') });
+          if (!CH.guard("users")) return;
+          loadUsers();
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,52 @@
+/* ═══════════════════════════════════════════════════════════════════
+   NV Control — tokens.css (9.59, refonte multi-pages)
+   Identité : obsidienne #0B0912 · surfaces #1C1728 · violet #8B5CF6
+   · cyan #69E5EA (parcimonie) · vert/orange/rouge = états système.
+   Design tokens + reset — le reste vit dans global.css / layout.css.
+   ═══════════════════════════════════════════════════════════════════ */
+:root {
+  color-scheme: dark;
+  --bg: #0B0912;
+  --surface: #1C1728;
+  --surface-2: #241D33;
+  --surface-3: #2C2340;
+  --border: #2A2338;
+  --border-strong: #3A2F52;
+  --text: #F0EAF2;
+  --text-muted: #9C93B3;
+  --text-faint: #6B6280;
+  --primary: #8B5CF6;
+  --primary-soft: rgba(139, 92, 246, 0.14);
+  --primary-border: rgba(139, 92, 246, 0.38);
+  --accent: #69E5EA;
+  --accent-soft: rgba(105, 229, 234, 0.12);
+  --ok: #34D399;
+  --ok-soft: rgba(52, 211, 153, 0.13);
+  --warn: #F5A25B;
+  --warn-soft: rgba(245, 162, 91, 0.13);
+  --bad: #F87171;
+  --bad-soft: rgba(248, 113, 113, 0.13);
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --side-w: 236px;
+  --side-w-min: 72px;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font-family: var(--sans);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: rgba(139, 92, 246, 0.35); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #2E2642; border-radius: 8px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-track { background: transparent; }
+button { font-family: inherit; }
+a { color: var(--accent); text-decoration: none; }

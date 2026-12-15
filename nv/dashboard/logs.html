@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Journal technique — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+  </head>
+  <body>
+    <div class="view" data-page="logs">
+      <div class="page-head">
+        <div>
+          <h1>🧾 Journal technique</h1>
+          <p class="sub">Flux du superviseur et du bot — <span id="logsStamp">—</span></p>
+        </div>
+        <div class="actions">
+          <select id="logsTail" style="width: auto">
+            <option value="60">60 lignes</option>
+            <option value="120" selected>120 lignes</option>
+            <option value="300">300 lignes</option>
+            <option value="600">600 lignes</option>
+          </select>
+          <button class="btn" id="logsRefresh">↻ Rafraîchir</button>
+        </div>
+      </div>
+      <div class="card">
+        <label
+          style="
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12.5px;
+            color: var(--text-muted);
+          "
+        >
+          <input type="checkbox" id="logsFollow" checked style="width: auto" /> Suivre la fin
+          (défilement automatique)
+        </label>
+        <div class="logbox" id="logBox"></div>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/chrome.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var CH = window.NVCHROME;
+        var pollId = null,
+          lastJson = "";
+
+        function lineClass(t) {
+          if (/error|erreur|échec|indisponible|✗|❌|429|403|502|failed/i.test(t))
+            return "log-line error";
+          if (/warn|⚠|gelé|ignorée|invalide/i.test(t)) return "log-line warn";
+          if (/terminé|succeeded|prêt|restauré|✓/i.test(t)) return "log-line ok";
+          return "log-line";
+        }
+
+        function load(force) {
+          var tail = document.getElementById("logsTail").value || "120";
+          return C.jget("/api/logs?tail=" + encodeURIComponent(tail)).then(function (res) {
+            if (!res.ok) return;
+            var j = JSON.stringify(res.d);
+            if (!force && j === lastJson) return;
+            lastJson = j;
+            var box = document.getElementById("logBox");
+            var follow = document.getElementById("logsFollow").checked;
+            var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+            box.textContent = "";
+            var lines = res.d.lines || [];
+            if (!lines.length) box.appendChild(C.el("div", "log-line faint", "—"));
+            else
+              lines.forEach(function (t) {
+                box.appendChild(C.el("div", lineClass(t), t));
+              });
+            if (follow || nearBottom) box.scrollTop = box.scrollHeight;
+            document.getElementById("logsStamp").textContent =
+              "maj " + new Date().toLocaleTimeString("fr-FR") + " · " + lines.length + " ligne(s)";
+          });
+        }
+
+        C.init(function (me) {
+          if (!me) return;
+          window.PAGE = "logs";
+          CH.mount({ host: document.querySelector('[data-page="logs"]') });
+          if (!CH.guard("logs")) return;
+          document.getElementById("logsRefresh").addEventListener("click", function () {
+            load(true);
+          });
+          document.getElementById("logsTail").addEventListener("change", function () {
+            load(true);
+          });
+          load(true);
+          pollId = C.startPolling(function () {
+            load(false);
+          }, 5000);
+        });
+        window.addEventListener("pagehide", function () {
+          C.stopPolling(pollId);
+        });
+      })();
+    </script>
+  </body>
+</html>

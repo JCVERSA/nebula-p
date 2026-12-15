@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Connexion — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+  </head>
+  <body>
+    <div class="login-page">
+      <div class="login-wrap">
+        <div class="login-card">
+          <div class="login-logo"><span class="logo">nv</span></div>
+          <h1 class="login-title">NV Control</h1>
+          <p class="login-sub">Supervision du bot — accès réservé.</p>
+          <div class="login-tabs" role="tablist">
+            <button type="button" id="tabOwner" role="tab">Propriétaire</button>
+            <button type="button" id="tabAdmin" role="tab">Sous-admin</button>
+          </div>
+          <form id="loginForm" novalidate>
+            <div id="ownerFields">
+              <div class="field">
+                <label for="tokenInput">Jeton propriétaire</label>
+                <input
+                  type="password"
+                  id="tokenInput"
+                  autocomplete="current-password"
+                  placeholder="NV_TOKEN"
+                  autofocus
+                />
+                <p class="desc">Le jeton du tableau de bord, défini dans <code>nv/.env</code>.</p>
+              </div>
+            </div>
+            <div id="adminFields" hidden>
+              <div class="field">
+                <label for="admUser">Identifiant</label>
+                <input
+                  type="text"
+                  id="admUser"
+                  autocomplete="username"
+                  placeholder="nom du compte"
+                />
+              </div>
+              <div class="field">
+                <label for="admPass">Mot de passe</label>
+                <input
+                  type="password"
+                  id="admPass"
+                  autocomplete="current-password"
+                  placeholder="••••••••"
+                />
+              </div>
+              <div class="field">
+                <label for="admTg">Id Telegram associé <span class="faint">(si exigé)</span></label>
+                <input
+                  type="text"
+                  id="admTg"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  placeholder="ex. 7035744108"
+                />
+              </div>
+            </div>
+            <p class="login-err" id="loginErr" role="alert"></p>
+            <button type="submit" class="btn primary" id="loginBtn" style="width: 100%">
+              Se connecter
+            </button>
+          </form>
+        </div>
+        <p class="login-foot">
+          Les tentatives sont limitées (anti-brute-force) · sessions révocables côté serveur.
+        </p>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var mode = C.loginModePref();
+
+        function switchMode(m) {
+          mode = m;
+          document.getElementById("tabOwner").classList.toggle("on", m === "owner");
+          document.getElementById("tabAdmin").classList.toggle("on", m === "admin");
+          document
+            .getElementById("tabOwner")
+            .setAttribute("aria-selected", m === "owner" ? "true" : "false");
+          document
+            .getElementById("tabAdmin")
+            .setAttribute("aria-selected", m === "admin" ? "true" : "false");
+          document.getElementById("ownerFields").hidden = m !== "owner";
+          document.getElementById("adminFields").hidden = m !== "admin";
+          C.rememberLoginMode(m);
+          var t =
+            m === "owner"
+              ? document.getElementById("tokenInput")
+              : document.getElementById("admUser");
+          if (t) t.focus();
+        }
+        document.getElementById("tabOwner").addEventListener("click", function () {
+          switchMode("owner");
+        });
+        document.getElementById("tabAdmin").addEventListener("click", function () {
+          switchMode("admin");
+        });
+
+        document.getElementById("loginForm").addEventListener("submit", function (e) {
+          e.preventDefault();
+          var err = document.getElementById("loginErr");
+          err.textContent = "";
+          var btn = document.getElementById("loginBtn");
+          btn.disabled = true;
+          var body = {};
+          if (mode === "owner") {
+            body.token = document.getElementById("tokenInput").value.trim();
+          } else {
+            body = {
+              username: document.getElementById("admUser").value.trim(),
+              password: document.getElementById("admPass").value,
+              tgId: document.getElementById("admTg").value.trim(),
+            };
+          }
+          C.api("/api/auth/login", { method: "POST", body: body })
+            .then(function (r) {
+              /* Message UNIQUE, identique que le nom, le mot de passe ou l'id
+         Telegram soit fautif — aucune information exploitable. */
+              if (r.status === 429)
+                throw new Error("Trop de tentatives — réessaie dans une minute.");
+              if (r.status === 503 && r.d && r.d.maintenance) {
+                throw new Error(
+                  (r.d.error || "Maintenance en cours — connexion refusée.") +
+                    " (mode maintenance)",
+                );
+              }
+              if (!r.ok) {
+                if (r.status === 403)
+                  throw new Error(r.d && r.d.error ? r.d.error : "Connexion refusée.");
+                throw new Error("Identifiants invalides.");
+              }
+              /* l'API reste la source de vérité : mustChangePassword imposé
+         par le serveur ; on oriente juste vers le profil. */
+              document.getElementById("tokenInput").value = "";
+              document.getElementById("admPass").value = "";
+              document.getElementById("admTg").value = "";
+              return C.jget("/api/auth/me").then(function (me) {
+                var m = (me.ok && me.d) || {};
+                var url = "dashboard.html";
+                if (m.mustChangePassword) url = "profile.html";
+                else if (!m.ok) url = "dashboard.html";
+                window.location.href = url;
+              });
+            })
+            .catch(function (ex) {
+              err.textContent = ex && ex.message ? ex.message : "Connexion impossible.";
+            })
+            .finally(function () {
+              btn.disabled = false;
+            });
+        });
+
+        /* session déjà valide → dashboard direct */
+        C.jget("/api/status")
+          .then(function (r) {
+            if (r.ok) window.location.href = "dashboard.html";
+          })
+          .catch(function () {});
+        switchMode(mode);
+      })();
+    </script>
+  </body>
+</html>

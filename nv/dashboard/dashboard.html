@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tableau de bord — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+  </head>
+  <body>
+    <!-- coque (sidebar/topbar) injectée par chrome.js : pas de duplication -->
+    <div class="view" data-page="dashboard">
+      <div class="page-head">
+        <div>
+          <h1>🛰️ Tableau de bord</h1>
+          <p class="sub" id="subTitle">État du bot, santé et derniers jobs.</p>
+        </div>
+        <div class="actions" id="botActions"></div>
+      </div>
+
+      <div class="cards" id="statCards"></div>
+
+      <div class="card" id="statusCard">
+        <h2>🛰️ Bot nv <span id="botStateBox"></span></h2>
+        <div id="botDetails"></div>
+      </div>
+
+      <div class="card">
+        <h2>🕘 Jobs récents</h2>
+        <div id="jobsList"></div>
+      </div>
+
+      <div class="card" id="mntCard" hidden>
+        <h2>🧰 Maintenance</h2>
+        <p class="dim" id="mntText"></p>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/chrome.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var CH = window.NVCHROME;
+        var pollId = null;
+        var lastState = "";
+
+        function statCard(k, v, cls) {
+          var s = C.el("div", "stat");
+          s.appendChild(C.el("div", "k", k));
+          s.appendChild(C.el("div", "v" + (cls ? " " + cls : ""), v));
+          return s;
+        }
+
+        function renderStatus(st) {
+          var box = document.getElementById("botStateBox");
+          if (box) C.renderBotState(box, st.bot && st.bot.state);
+          lastState = (st.bot && st.bot.state) || "";
+          var det = document.getElementById("botDetails");
+          det.textContent = "";
+          var grid = C.el("div", "grid-2");
+          [
+            ["Uptime", st.bot ? C.fmtDur(st.bot.uptimeSeconds) : "—"],
+            ["PID", (st.bot && st.bot.pid) || "—"],
+            ["File d'attente", st.queue != null ? C.fmtNum(st.queue) : "—"],
+            ["Liens générés", st.links != null ? C.fmtNum(st.links) : "—"],
+          ].forEach(function (r) {
+            var f = C.el("div", "field");
+            f.appendChild(C.el("label", null, r[0]));
+            f.appendChild(C.el("div", null, r[1]));
+            grid.appendChild(f);
+          });
+          det.appendChild(grid);
+        }
+
+        function renderStats(st) {
+          var host = document.getElementById("statCards");
+          host.textContent = "";
+          var state = (st.bot && st.bot.state) || "";
+          host.appendChild(
+            statCard(
+              "État du bot",
+              {
+                running: "En ligne",
+                starting: "Démarrage",
+                stopped: "Hors ligne",
+                crashed: "Planté",
+                updating: "MAJ",
+              }[state] || "—",
+              state === "running"
+                ? "ok"
+                : state === "stopped" || state === "crashed"
+                  ? "bad"
+                  : "warn",
+            ),
+          );
+          host.appendChild(statCard("File", C.fmtNum(st.queue)));
+          host.appendChild(statCard("Liens", C.fmtNum(st.links)));
+        }
+
+        function renderJobs(st) {
+          var host = document.getElementById("jobsList");
+          host.textContent = "";
+          var jobs = (st.jobs || st.recent || []).slice(0, 8);
+          if (!jobs.length) {
+            host.appendChild(C.el("div", "empty", "Aucun job récent."));
+            return;
+          }
+          jobs.forEach(function (j) {
+            var row = C.el("div", "list-row");
+            var g = C.el("div", "grow");
+            g.appendChild(C.el("div", "name-mono", j.title || j.name || j.id || "job"));
+            g.appendChild(
+              C.el(
+                "div",
+                "muted",
+                (j.startedAt ? C.fmtDate(j.startedAt) : "—") + (j.state ? " · " + j.state : ""),
+              ),
+            );
+            row.appendChild(g);
+            if (j.state)
+              row.appendChild(
+                C.el(
+                  "span",
+                  "tag " +
+                    (j.state === "done" || j.state === "success"
+                      ? "ok"
+                      : j.state === "failed" || j.state === "error"
+                        ? "bad"
+                        : "warn"),
+                  j.state,
+                ),
+              );
+            host.appendChild(row);
+          });
+        }
+
+        function renderActions() {
+          var host = document.getElementById("botActions");
+          host.textContent = "";
+          if (!C.hasPerm("dashboard.overview")) return;
+          var stop = C.el("button", "btn sm danger", "⏹ Arrêter");
+          stop.addEventListener("click", function () {
+            stop.disabled = true;
+            C.jpost("/api/bot/stop", {}).then(function (r) {
+              C.toast(
+                r.ok ? "Arrêt demandé." : "⚠ " + ((r.d && r.d.error) || "refus"),
+                r.ok ? "ok" : "bad",
+              );
+              refresh();
+            });
+          });
+          var restart = C.el("button", "btn sm", "↻ Redémarrer");
+          restart.addEventListener("click", function () {
+            restart.disabled = true;
+            C.jpost("/api/bot/restart", {}).then(function (r) {
+              C.toast(
+                r.ok ? "Redémarrage demandé." : "⚠ " + ((r.d && r.d.error) || "refus"),
+                r.ok ? "ok" : "bad",
+              );
+              refresh();
+            });
+          });
+          var start = C.el("button", "btn sm primary", "▶ Démarrer");
+          start.addEventListener("click", function () {
+            start.disabled = true;
+            C.jpost("/api/bot/start", {}).then(function (r) {
+              C.toast(
+                r.ok ? "Démarrage demandé." : "⚠ " + ((r.d && r.d.error) || "refus"),
+                r.ok ? "ok" : "bad",
+              );
+              refresh();
+            });
+          });
+          if (lastState === "running" || lastState === "starting" || lastState === "updating") {
+            start.disabled = true;
+          } else {
+            stop.disabled = true;
+            restart.disabled = true;
+          }
+          host.appendChild(start);
+          host.appendChild(stop);
+          host.appendChild(restart);
+          if (C.isOwner()) {
+            var upd = C.el("button", "btn sm", "⤒ Mettre à jour");
+            upd.addEventListener("click", function () {
+              if (!window.confirm("Lancer la mise à jour ? Le bot sera arrêté puis relancé."))
+                return;
+              upd.disabled = true;
+              C.jpost("/api/system/update", {}).then(function (r) {
+                C.toast(
+                  r.ok ? "Mise à jour lancée." : "⚠ " + ((r.d && r.d.error) || "refus"),
+                  r.ok ? "ok" : "bad",
+                );
+                refresh();
+              });
+            });
+            host.appendChild(upd);
+          }
+        }
+
+        function refresh() {
+          C.jget("/api/status").then(function (res) {
+            if (!res.ok) {
+              if (res.status !== 401 && res.status !== 503)
+                C.toast("⚠ " + ((res.d && res.d.error) || "état indisponible"), "bad");
+              return;
+            }
+            renderStats(res.d);
+            renderStatus(res.d);
+            renderJobs(res.d);
+            renderActions();
+          });
+        }
+
+        C.init(function (me) {
+          if (!me) return;
+          window.PAGE = "dashboard";
+          CH.mount({ host: document.querySelector('[data-page="dashboard"]') });
+          if (!CH.guard("dashboard")) return;
+          var sub = document.getElementById("subTitle");
+          if (sub && me.kind !== "owner")
+            sub.textContent = "Vue partagée — ton compte n'a pas les commandes du bot.";
+          refresh();
+          pollId = C.startPolling(refresh, 5000);
+        });
+        window.addEventListener("pagehide", function () {
+          C.stopPolling(pollId);
+        });
+      })();
+    </script>
+  </body>
+</html>

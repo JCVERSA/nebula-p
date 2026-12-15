@@ -92,14 +92,60 @@ afterAll(() => {
 });
 
 describe("nv — superviseur : auth + surface HTTP", () => {
-  it("la PAGE dashboard est publique (login dans la page) — l'API reste protégée", async () => {
+  it("la PAGE dashboard est publique — l'API reste protégée", async () => {
+    // 9.59 : application multi-pages. "/" (et "/index.html" historique)
+    // servent la page tableau de bord ; le formulaire de connexion vit
+    // dans login.html (publique). Les DEUX sont servies sans session.
     const page = await request("GET", "/");
     expect(page.status).toBe(200);
     expect(page.headers["content-type"]).toContain("text/html");
-    expect(page.body).toContain("NV Control"); // 9.48 : nouvelle console (page unique, login intégré)
-    expect(page.body).toContain("loginForm"); // le formulaire de connexion vit DANS la page
+    expect(page.body).toContain("NV Control");
     // Pas de secret dans la page servie.
     expect(page.body).not.toContain("test-nv-token");
+
+    const login = await request("GET", "/login.html");
+    expect(login.status).toBe(200);
+    expect(login.headers["content-type"]).toContain("text/html");
+    expect(login.body).toContain("loginForm"); // le formulaire de connexion vit dans SA page
+    expect(login.body).not.toContain("test-nv-token");
+
+    const legacy = await request("GET", "/index.html"); // compat historique
+    expect(legacy.status).toBe(200);
+    expect(legacy.body).toContain("NV Control");
+  });
+
+  it("9.59 — pages multi-pages + assets partagés (cache immuable, HTML no-store)", async () => {
+    // Chaque page protégée est un fichier HTML public SANS données : les
+    // données ne sortent que par /api/* (401 sans session, testé ailleurs).
+    for (const pg of [
+      "/dashboard.html", "/downloads.html", "/links.html", "/users.html", "/env.html",
+      "/metrics.html", "/logs.html", "/audit.html", "/admins.html", "/sessions.html",
+      "/logins.html", "/announcements.html", "/notifications.html", "/backup.html",
+      "/admin-settings.html", "/profile.html",
+    ]) {
+      const res = await request("GET", pg);
+      expect(res.status, pg).toBe(200);
+      expect(res.headers["content-type"], pg).toContain("text/html");
+      expect(String(res.headers["cache-control"] || ""), pg).not.toContain("immutable");
+      expect(res.body, pg).not.toContain("test-nv-token");
+    }
+    // Composants partagés : une seule écriture, servis avec cache.
+    const css = await request("GET", "/assets/css/tokens.css");
+    expect(css.status).toBe(200);
+    expect(css.headers["content-type"]).toContain("text/css");
+    expect(String(css.headers["cache-control"] || "")).toContain("immutable");
+    const js = await request("GET", "/assets/js/core.js");
+    expect(js.status).toBe(200);
+    expect(js.headers["content-type"]).toContain("text/javascript");
+    expect(String(js.headers["cache-control"] || "")).toContain("immutable");
+
+    // Pas de traversée : /assets/../../src/... refusé (pas servi).
+    const trav = await request("GET", "/assets/../..%2fsrc%2fpaths.ts");
+    expect([401, 404]).toContain(trav.status);
+
+    // Type inconnu hors liste blanche : pas servi comme fichier.
+    const noMime = await request("GET", "/assets/../../package.json");
+    expect([401, 404]).toContain(noMime.status);
   });
 
   it("santé publique sans session ; API protégée sans session → 401", async () => {

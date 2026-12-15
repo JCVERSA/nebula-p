@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Audit — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+  </head>
+  <body>
+    <div class="view" data-page="audit">
+      <div class="page-head">
+        <div>
+          <h1>🛡️ Audit</h1>
+          <p class="sub">Journal des actions dashboard (qui a fait quoi, quand).</p>
+        </div>
+        <div class="actions"><button class="btn" id="audRefresh">↻ Rafraîchir</button></div>
+      </div>
+      <div class="card">
+        <h2>Entrées</h2>
+        <div id="audList"></div>
+        <div class="pager" id="audPager"></div>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/chrome.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var CH = window.NVCHROME;
+        var page = 1,
+          PER = 20;
+
+        function load() {
+          C.jget("/api/dash/audit?page=" + page + "&perPage=" + PER).then(function (res) {
+            var list = document.getElementById("audList");
+            list.textContent = "";
+            if (!res.ok) {
+              list.appendChild(
+                C.el("div", "empty", (res.d && res.d.error) || "Chargement impossible."),
+              );
+              return;
+            }
+            var entries = res.d.entries || [];
+            var total = Number(res.d.total || 0);
+            if (!entries.length) list.appendChild(C.el("div", "empty", "Journal vide."));
+            entries.forEach(function (en) {
+              var row = C.el("div", "list-row");
+              var g = C.el("div", "grow");
+              g.appendChild(
+                C.el(
+                  "div",
+                  "name-mono",
+                  (en.actor || "?") +
+                    " → " +
+                    (en.action || "?") +
+                    (en.target ? " · " + en.target : ""),
+                ),
+              );
+              var d = C.el("div", "muted");
+              d.style.fontSize = "11.5px";
+              d.textContent =
+                C.fmtDate(en.at) +
+                " · " +
+                (en.result === "error" || en.result === "denied"
+                  ? "❌ " + en.result
+                  : "✔ " + (en.result || "ok")) +
+                (en.reason ? " · " + en.reason : "");
+              if (en.changes && en.changes.length) {
+                var ch = C.el("div", "faint");
+                ch.style.fontSize = "11.5px";
+                ch.textContent = en.changes
+                  .map(function (c) {
+                    return c.field + ": " + (c.from || "—") + " → " + (c.to || "—");
+                  })
+                  .join(" · ");
+                g.appendChild(ch);
+              }
+              g.appendChild(d);
+              row.appendChild(g);
+              row.appendChild(
+                C.el(
+                  "span",
+                  "tag " + (en.result === "denied" ? "bad" : ""),
+                  en.result === "denied" ? "Refusé" : "OK",
+                ),
+              );
+              list.appendChild(row);
+            });
+            C.renderPager(
+              document.getElementById("audPager"),
+              page,
+              Math.max(1, Math.ceil(total / PER)),
+              function (np) {
+                page = np;
+                load();
+              },
+            );
+          });
+        }
+
+        C.init(function (me) {
+          if (!me) return;
+          window.PAGE = "audit";
+          CH.mount({ host: document.querySelector('[data-page="audit"]') });
+          if (!CH.guard("audit")) return;
+          document.getElementById("audRefresh").addEventListener("click", function () {
+            page = 1;
+            load();
+          });
+          load();
+        });
+      })();
+    </script>
+  </body>
+</html>

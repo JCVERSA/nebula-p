@@ -3,6 +3,7 @@ build/
 dist/
 assets/
 !src/bot/assets/
+!nv/dashboard/assets/
 coverage/
 .DS_Store
 *.log

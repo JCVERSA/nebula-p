@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sessions — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+  </head>
+  <body>
+    <div class="view" data-page="sessions">
+      <div class="page-head">
+        <div>
+          <h1>🔑 Sessions</h1>
+          <p class="sub">
+            Sessions dashboard actives — révocation effective à la prochaine requête.
+          </p>
+        </div>
+        <div class="actions"><button class="btn" id="sesRefresh">↻ Rafraîchir</button></div>
+      </div>
+      <div class="card">
+        <h2>Sessions actives</h2>
+        <div id="sesList"></div>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/chrome.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var CH = window.NVCHROME;
+
+        function load() {
+          C.jget("/api/dash/sessions").then(function (res) {
+            var list = document.getElementById("sesList");
+            list.textContent = "";
+            if (!res.ok) {
+              list.appendChild(
+                C.el("div", "empty", (res.d && res.d.error) || "Chargement impossible."),
+              );
+              return;
+            }
+            var ses = res.d.sessions || [];
+            if (!ses.length) list.appendChild(C.el("div", "empty", "Aucune session active."));
+            ses.forEach(function (se) {
+              var row = C.el("div", "list-row");
+              var g = C.el("div", "grow");
+              g.appendChild(
+                C.el("div", "name-mono", (se.kind === "owner" ? "👤 " : "🛡️ ") + se.username),
+              );
+              var d = C.el("div", "muted");
+              d.style.fontSize = "11.5px";
+              d.textContent =
+                "ouverte " +
+                C.fmtDate(se.createdAt) +
+                " · vue " +
+                C.fmtDate(se.lastSeenAt) +
+                " · expire " +
+                C.fmtDate(se.expiresAt);
+              g.appendChild(d);
+              var d2 = C.el("div", "faint");
+              d2.style.fontSize = "11.5px";
+              d2.textContent =
+                "IP " +
+                (se.ip || "—") +
+                " · " +
+                ([se.browser, se.os, se.device].filter(Boolean).join(" / ") || "—");
+              g.appendChild(d2);
+              row.appendChild(g);
+              row.appendChild(
+                C.el(
+                  "span",
+                  "tag " + (se.kind === "owner" ? "accent" : "ok"),
+                  se.kind === "owner" ? "Propriétaire" : "Admin",
+                ),
+              );
+              var btn = C.el("button", "btn sm danger", "⛔ Révoquer");
+              btn.addEventListener("click", function () {
+                var reason = window.prompt("Raison de la révocation (optionnelle) :", "");
+                if (reason === null) return;
+                C.jpost("/api/dash/sessions/revoke", {
+                  sessionId: se.id,
+                  reason: String(reason || "").slice(0, 120),
+                }).then(function (res) {
+                  C.toast(
+                    res.ok
+                      ? "Session révoquée (prend effet à sa prochaine requête)."
+                      : "⚠ " + ((res.d && res.d.error) || "refus"),
+                    res.ok ? "ok" : "bad",
+                  );
+                  load();
+                });
+              });
+              row.appendChild(btn);
+              list.appendChild(row);
+            });
+          });
+        }
+
+        C.init(function (me) {
+          if (!me) return;
+          window.PAGE = "sessions";
+          CH.mount({ host: document.querySelector('[data-page="sessions"]') });
+          if (!CH.guard("sessions")) return;
+          document.getElementById("sesRefresh").addEventListener("click", load);
+          load();
+        });
+      })();
+    </script>
+  </body>
+</html>

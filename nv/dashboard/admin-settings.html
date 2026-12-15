@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Réglages — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+  </head>
+  <body>
+    <div class="view" data-page="admin-settings">
+      <div class="page-head">
+        <div>
+          <h1>🧰 Réglages</h1>
+          <p class="sub">
+            Maintenance (blocage des sous-admins — le propriétaire garde tout) et catégories de
+            notification.
+          </p>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Mode maintenance <span class="tag" id="mntTag">—</span></h2>
+        <div class="field">
+          <label for="mntMessage">Message affiché aux sous-admins bloqués</label>
+          <textarea
+            id="mntMessage"
+            rows="2"
+            placeholder="Maintenance en cours — retour dans quelques minutes."
+          ></textarea>
+        </div>
+        <div class="modal-actions">
+          <button class="btn warn" id="mntOn">🧰 Activer</button>
+          <button class="btn" id="mntOff">✔ Désactiver</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Catégories de notification</h2>
+        <div id="ntfSettings"></div>
+        <div class="modal-actions">
+          <button class="btn primary" id="ntfSave">💾 Enregistrer</button>
+        </div>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/chrome.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var CH = window.NVCHROME;
+        var notifySettingsCache = null;
+        var accountsData = null;
+
+        function setMntTag(on) {
+          var t = document.getElementById("mntTag");
+          t.textContent = on ? "ACTIVE" : "désactivé";
+          t.className = "tag " + (on ? "warn" : "");
+        }
+        function loadMaintenance() {
+          C.jget("/api/maintenance").then(function (res) {
+            if (!res.ok) return;
+            document.getElementById("mntMessage").value = res.d.message || "";
+            setMntTag(res.d.enabled);
+          });
+        }
+        function setMaintenance(on) {
+          C.jpost("/api/maintenance", {
+            enabled: on,
+            message: document.getElementById("mntMessage").value,
+          }).then(function (res) {
+            C.toast(
+              res.ok
+                ? on
+                  ? "Maintenance activée — sous-admins bloqués."
+                  : "Maintenance désactivée."
+                : "⚠ " + ((res.d && res.d.error) || "refus"),
+              res.ok ? "ok" : "bad",
+            );
+            setMntTag(on);
+          });
+        }
+
+        function loadNotifySettings() {
+          C.jget("/api/dash/notifysettings").then(function (res) {
+            if (!res.ok) return;
+            notifySettingsCache = res.d.categories || {};
+            renderNotifySettings();
+          });
+        }
+        function renderNotifySettings() {
+          var host = document.getElementById("ntfSettings");
+          host.textContent = "";
+          if (!accountsData) {
+            /* charger les comptes pour proposer les destinataires */
+            C.jget("/api/dash/accounts").then(function (res) {
+              if (res.ok) {
+                accountsData = res.d.accounts || [];
+                renderNotifySettings();
+              } else host.appendChild(C.el("div", "empty", "Impossible de charger les comptes."));
+            });
+            return;
+          }
+          Object.keys(C.CAT_LABELS).forEach(function (cat) {
+            var cur = (notifySettingsCache && notifySettingsCache[cat]) || {
+              enabled: true,
+              recipients: [],
+            };
+            var w = C.el("div", "field");
+            w.style.margin = "8px 0";
+            var lab = C.el("label");
+            var cb = C.el("input");
+            cb.type = "checkbox";
+            cb.checked = !!cur.enabled;
+            cb.id = "ntfCat-" + cat;
+            lab.appendChild(cb);
+            lab.appendChild(C.el("span", null, " " + C.CAT_LABELS[cat]));
+            w.appendChild(lab);
+            if (cat !== "security") {
+              var sel = C.el("select");
+              sel.multiple = true;
+              sel.id = "ntfRec-" + cat;
+              sel.style.minHeight = "52px";
+              (accountsData || []).forEach(function (a) {
+                var o = C.el("option", null, a.username + (a.tgId ? " · TG " + a.tgId : ""));
+                o.value = a.username;
+                if ((cur.recipients || []).indexOf(a.username) !== -1) o.selected = true;
+                sel.appendChild(o);
+              });
+              w.appendChild(sel);
+              w.appendChild(
+                C.el(
+                  "div",
+                  "desc",
+                  "Destinataires sous-admins (Ctrl/clic pour choisir). Vide = propriétaire seul.",
+                ),
+              );
+            } else {
+              w.appendChild(
+                C.el(
+                  "div",
+                  "desc",
+                  "Toujours active pour le propriétaire et tous les sous-admins.",
+                ),
+              );
+            }
+            host.appendChild(w);
+          });
+        }
+        function saveNotifySettings() {
+          var categories = {};
+          Object.keys(C.CAT_LABELS).forEach(function (cat) {
+            var cb = document.getElementById("ntfCat-" + cat);
+            var sel = document.getElementById("ntfRec-" + cat);
+            categories[cat] = {
+              enabled: !!(cb && cb.checked),
+              recipients: sel
+                ? Array.prototype.slice.call(sel.selectedOptions).map(function (o) {
+                    return o.value;
+                  })
+                : [],
+            };
+          });
+          C.jpost("/api/dash/notifysettings", { categories: categories }).then(function (res) {
+            C.toast(
+              res.ok
+                ? "Réglages de notification enregistrés."
+                : "⚠ " + ((res.d && res.d.error) || "refus"),
+              res.ok ? "ok" : "bad",
+            );
+          });
+        }
+
+        C.init(function (me) {
+          if (!me) return;
+          window.PAGE = "admin-settings";
+          CH.mount({ host: document.querySelector('[data-page="admin-settings"]') });
+          if (!CH.guard("admin-settings")) return;
+          document.getElementById("mntOn").addEventListener("click", function () {
+            setMaintenance(true);
+          });
+          document.getElementById("mntOff").addEventListener("click", function () {
+            setMaintenance(false);
+          });
+          document.getElementById("ntfSave").addEventListener("click", saveNotifySettings);
+          loadMaintenance();
+          loadNotifySettings();
+        });
+      })();
+    </script>
+  </body>
+</html>

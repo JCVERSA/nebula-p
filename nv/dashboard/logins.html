@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Historique des connexions — NV Control</title>
+    <link rel="stylesheet" href="assets/css/tokens.css" />
+    <link rel="stylesheet" href="assets/css/global.css" />
+    <link rel="stylesheet" href="assets/css/layout.css" />
+  </head>
+  <body>
+    <div class="view" data-page="logins">
+      <div class="page-head">
+        <div>
+          <h1>🕵️ Historique des connexions</h1>
+          <p class="sub">
+            Filtres compte / IP / statut / type / période — exports Markdown et CSV (sans id de
+            session).
+          </p>
+        </div>
+        <div class="actions">
+          <button class="btn" id="logExportMd">⬇ MD</button>
+          <button class="btn" id="logExportCsv">⬇ CSV</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="filters">
+          <div class="field">
+            <label for="logFAccount">Compte</label
+            ><input type="text" id="logFAccount" placeholder="nom" />
+          </div>
+          <div class="field">
+            <label for="logFIp">IP</label><input type="text" id="logFIp" placeholder="1.2.3.4" />
+          </div>
+          <div class="field">
+            <label for="logFStatus">Statut</label>
+            <select id="logFStatus">
+              <option value="">Tous</option>
+              <option value="success">Réussies</option>
+              <option value="failed">Échecs</option>
+              <option value="revoked">Révoquées</option>
+              <option value="expired">Expirées</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="logFKind">Type</label>
+            <select id="logFKind">
+              <option value="">Tous</option>
+              <option value="owner">Propriétaire</option>
+              <option value="admin">Admin</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="logFFrom">Du</label><input type="date" id="logFFrom" />
+          </div>
+          <div class="field"><label for="logFTo">Au</label><input type="date" id="logFTo" /></div>
+          <div class="field" style="max-width: none">
+            <label>&nbsp;</label><button class="btn" id="logRefresh">↻ Appliquer</button>
+          </div>
+        </div>
+        <div id="logList"></div>
+        <div class="pager" id="logPager"></div>
+      </div>
+    </div>
+    <div id="toastHost" hidden></div>
+    <script src="assets/js/core.js"></script>
+    <script src="assets/js/chrome.js"></script>
+    <script>
+      "use strict";
+      (function () {
+        var C = window.NVC;
+        var CH = window.NVCHROME;
+        var page = 1,
+          total = 0,
+          PER = 20;
+
+        function debounce(fn, ms) {
+          var t = null;
+          return function () {
+            var a = arguments,
+              c = this;
+            clearTimeout(t);
+            t = setTimeout(function () {
+              fn.apply(c, a);
+            }, ms);
+          };
+        }
+
+        function query() {
+          var q = "?page=" + page + "&perPage=" + PER;
+          var v = document.getElementById("logFAccount").value.trim();
+          if (v) q += "&account=" + encodeURIComponent(v);
+          v = document.getElementById("logFIp").value.trim();
+          if (v) q += "&ip=" + encodeURIComponent(v);
+          v = document.getElementById("logFStatus").value;
+          if (v) q += "&status=" + encodeURIComponent(v);
+          v = document.getElementById("logFKind").value;
+          if (v) q += "&kind=" + encodeURIComponent(v);
+          v = document.getElementById("logFFrom").value;
+          if (v) q += "&from=" + new Date(v + "T00:00:00").getTime();
+          v = document.getElementById("logFTo").value;
+          if (v) q += "&to=" + new Date(v + "T23:59:59").getTime();
+          return q;
+        }
+
+        function load() {
+          C.jget("/api/dash/logins" + query()).then(function (res) {
+            var list = document.getElementById("logList");
+            list.textContent = "";
+            if (!res.ok) {
+              list.appendChild(
+                C.el("div", "empty", (res.d && res.d.error) || "Chargement impossible."),
+              );
+              return;
+            }
+            var evs = res.d.events || [];
+            total = Number(res.d.total || 0);
+            if (!evs.length)
+              list.appendChild(
+                C.el("div", "empty", "Aucune connexion ne correspond à ces filtres."),
+              );
+            evs.forEach(function (ev) {
+              var row = C.el("div", "list-row");
+              var g = C.el("div", "grow");
+              g.appendChild(
+                C.el(
+                  "div",
+                  "name-mono",
+                  (ev.kind === "owner" ? "👤 " : "🛡️ ") + (ev.account || "?"),
+                ),
+              );
+              var d = C.el("div", "muted");
+              d.style.fontSize = "11.5px";
+              d.textContent =
+                C.fmtDate(ev.at) + " · IP " + (ev.ip || "—") + (ev.reason ? " · " + ev.reason : "");
+              g.appendChild(d);
+              var ua = ev.userAgent ? String(ev.userAgent).slice(0, 60) : "";
+              var d2 = C.el("div", "faint");
+              d2.style.fontSize = "11.5px";
+              var dur = ev.logoutAt
+                ? Math.round((ev.logoutAt - ev.at) / 1000)
+                : ev.revokedAt
+                  ? Math.round((ev.revokedAt - ev.at) / 1000)
+                  : null;
+              d2.textContent = ua + (dur != null ? " · durée " + C.fmtDur(dur) : "");
+              g.appendChild(d2);
+              row.appendChild(g);
+              var st = !ev.success
+                ? "failed"
+                : ev.revokedAt
+                  ? "revoked"
+                  : ev.expiresAt != null && ev.expiresAt <= Date.now()
+                    ? "expired"
+                    : ev.sessionId
+                      ? "active"
+                      : "success";
+              var cls =
+                "tag " +
+                (st === "active" || st === "success" ? "ok" : st === "failed" ? "bad" : "warn");
+              var label =
+                st === "active"
+                  ? "En session"
+                  : st === "success"
+                    ? "Réussie"
+                    : st === "failed"
+                      ? "Échec"
+                      : C.STATUS_LABELS[st] || st;
+              row.appendChild(C.el("span", cls, label));
+              list.appendChild(row);
+            });
+            C.renderPager(
+              document.getElementById("logPager"),
+              page,
+              Math.max(1, Math.ceil(total / PER)),
+              function (np) {
+                page = np;
+                load();
+              },
+            );
+          });
+        }
+
+        function exportLogins(fmt) {
+          var path =
+            "/api/dash/logins/export?format=" +
+            fmt +
+            query()
+              .replace(/&page=[^&]+/, "")
+              .replace(/&perPage=[^&]+/, "");
+          C.api(path).then(function (r) {
+            if (!r.ok) return C.toast("⚠ " + ((r.d && r.d.error) || "export refusé"), "bad");
+            var txt = typeof r.d === "string" ? r.d : JSON.stringify(r.d);
+            var blob = new Blob([txt], { type: fmt === "csv" ? "text/csv" : "text/markdown" });
+            var a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "nv-connexions." + fmt;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function () {
+              URL.revokeObjectURL(a.href);
+            }, 4000);
+            C.toast("Export " + fmt.toUpperCase() + " généré (aucun id de session inclus).", "ok");
+          });
+        }
+
+        C.init(function (me) {
+          if (!me) return;
+          window.PAGE = "logins";
+          CH.mount({ host: document.querySelector('[data-page="logins"]') });
+          if (!CH.guard("logins")) return;
+          document.getElementById("logRefresh").addEventListener("click", function () {
+            page = 1;
+            load();
+          });
+          document.getElementById("logExportMd").addEventListener("click", function () {
+            exportLogins("md");
+          });
+          document.getElementById("logExportCsv").addEventListener("click", function () {
+            exportLogins("csv");
+          });
+          ["#logFAccount", "#logFIp"].forEach(function (id) {
+            document.querySelector(id).addEventListener(
+              "input",
+              debounce(function () {
+                page = 1;
+                load();
+              }, 350),
+            );
+          });
+          ["#logFStatus", "#logFKind", "#logFFrom", "#logFTo"].forEach(function (id) {
+            document.querySelector(id).addEventListener("change", function () {
+              page = 1;
+              load();
+            });
+          });
+          load();
+        });
+      })();
+    </script>
+  </body>
+</html>

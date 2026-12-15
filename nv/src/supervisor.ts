@@ -803,9 +803,65 @@ async function runUpdate(): Promise<{ ok: boolean; error?: string }> {
 // Serveur HTTP public
 // ─────────────────────────────────────────────────────────────────────────────
 
+// 9.59 : pages du dashboard multi-pages. Fichiers servis depuis
+// nv/dashboard — pas de nouvelles dépendances, fs + path existants.
+// HTML : no-store (une page peut intégrer des corrections de coque).
+// Assets versionnés (/assets/…) : cache 7 jours, contenu immuable.
+// Aucune traversée : le chemin est résolu DANS le répertoire du dashboard.
+function serveDashboardFile(
+  pathname: string,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): boolean {
+  // fichiers explicitement servis : pages *.html (à la racine du dossier)
+  // et assets versionnés. Tout le reste passe à la suite du routeur.
+  if (!/^\/[A-Za-z0-9_-]+\.html$/.test(pathname) && !pathname.startsWith("/assets/")) return false;
+  // le fragment d'ancre ( après # ) n'est jamais envoyé au serveur, mais
+  // on ne sert jamais un sous-chemin : login.html/xxx → login.html seul.
+  const cleanPath = pathname.split("#")[0].split("?")[0].replace(/\/+$/, "");
+  if (!cleanPath) return false;
+  const rel = cleanPath.replace(/^\//, "");
+  if (!rel) return false;
+  const root = path.resolve(nvDashboardDir());
+  const file = path.resolve(root, rel);
+  if (file !== root && !file.startsWith(root + path.sep)) return false; // hors racine → refus
+  const isAsset = rel.startsWith("assets/");
+  const ext = path.extname(file).toLowerCase();
+  const mimes: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".txt": "text/plain; charset=utf-8",
+    ".webp": "image/webp",
+    ".woff2": "font/woff2",
+  };
+  const type = mimes[ext];
+  if (!type) return false; // type inconnu : pas servi (aucune dérive)
+  let data: Buffer;
+  try {
+    data = fs.readFileSync(file);
+  } catch {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end("introuvable");
+    return true;
+  }
+  res.writeHead(200, {
+    "content-type": type,
+    "cache-control": isAsset ? "public, max-age=604800, immutable" : "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(req.method === "HEAD" ? undefined : data);
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", "http://local");
-  const pathname = url.pathname;
+  let pathname = url.pathname;
 
   // Liens médias publics (clicables sans session, comme Nebula).
   // 9.50 : + les pages de LOT (/b/<id32hex>) — chemin ÉTROIT (préfixe /b/
@@ -1153,23 +1209,18 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Dashboard (page unique) — PUBLIC : le formulaire de login vit DANS la
-  // page (le jeton n'y transite qu'au POST). Seules les routes /api/* sont
-  // protégées (sinon : page 401 avant même de pouvoir se connecter).
-  if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
-    const file = path.join(nvDashboardDir(), "index.html");
-    try {
-      const html = fs.readFileSync(file, "utf-8");
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-      });
-      res.end(html);
-    } catch {
-      res.writeHead(500, { "content-type": "text/plain" });
-      res.end("dashboard introuvable");
-    }
-    return;
+  // Dashboard (9.59 : application MULTI-PAGES) — fichiers statiques servis
+  // directement depuis nv/dashboard : login.html public (le formulaire de
+  // login vit dans la page, le jeton n'y transite qu'au POST), toutes les
+  // autres pages + assets publics SANS session (une page HTML n'embarque
+  // aucune donnée : les données ne sortent que par /api/*, protégées).
+  // Le fragment après # reste au navigateur ; une requête "login.html/x"
+  // n'accède qu'à login.html.
+  if (req.method === "GET" || req.method === "HEAD") {
+    // Compatibilité : / et /index.html servent le tableau de bord.
+    if (pathname === "/" || pathname === "/index.html") pathname = "/dashboard.html";
+    if (pathname === "/login") pathname = "/login.html";
+    if (serveDashboardFile(pathname, req, res)) return;
   }
 
   const session = sessionFromRequest(req);
