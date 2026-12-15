@@ -11,8 +11,16 @@ import { nvEnvFile } from "./paths.js";
 export interface NvEnv {
   /** Jeton du bot Telegram (@BotFather). Secret. */
   telegramToken: string;
-  /** Id numérique Telegram de l'unique utilisateur servi (bot privé). */
+  /** Id numérique Telegram du propriétaire (accès complet — requis au boot). */
   ownerId: string;
+  /**
+   * 9.53 : ids Telegram des SOUS-ADMINISTRATEURS, séparés par virgules ou
+   * espaces (ex. 111,222). Vide/absent = aucun (comportement d'avant 9.53).
+   * L'owner est exclu de la liste à la résolution (rôle distinct) ; les ids
+   * invalides sont ignorés. Les GUESTS (tous les autres non bannis) ont accès
+   * aux fonctionnalités normales du bot.
+   */
+  authorizedUsers: string;
   /** Jeton d'authentification du dashboard nv. Secret. */
   panelToken: string;
   /** Port HTTP public du superviseur (dashboard + liens). */
@@ -57,6 +65,7 @@ export interface NvEnv {
 export const NV_ENV_KEYS = [
   "NV_TELEGRAM_TOKEN",
   "NV_OWNER_ID",
+  "NV_AUTHORIZED_USERS",
   "NV_TOKEN",
   "NV_PORT",
   "NV_MEDIA_PORT",
@@ -108,6 +117,7 @@ export function readNvEnv(): NvEnv {
   return {
     telegramToken: raw.NV_TELEGRAM_TOKEN || "",
     ownerId: raw.NV_OWNER_ID || "",
+    authorizedUsers: raw.NV_AUTHORIZED_USERS || "",
     panelToken: raw.NV_TOKEN || "",
     port: Number(raw.NV_PORT || 3002) || 3002,
     mediaPort: Number(raw.NV_MEDIA_PORT || 3003) || 3003,

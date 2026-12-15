@@ -525,6 +525,15 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // 9.53 : USER MANAGER — proxifié vers le serveur interne du bot UNIQUEMENT
+  // derrière la session authentifiée du dashboard (owner). Le serveur du bot
+  // écoute sur 127.0.0.1 : aucune de ces routes n'est atteignable directement
+  // de l'extérieur, et sans session le superviseur refuse avant de proxifier.
+  if (/^\/api\/users(\/|$)/.test(pathname)) {
+    proxyToBot(req, res);
+    return;
+  }
+
   if (pathname === "/api/bot/start" && req.method === "POST") {
     const result = await startBot();
     json(res, result.ok ? 200 : 400, result.ok ? { ok: true, message: "Bot lancé." } : result);
@@ -603,6 +612,15 @@ const server = http.createServer(async (req, res) => {
         if (key === "NV_TELEGRAM_TOKEN" && !/^[0-9]+:[A-Za-z0-9_-]{30,}$/.test(trimmed)) {
           json(res, 400, {
             error: "NV_TELEGRAM_TOKEN invalide — format 123456789:AAE… (laisse vide ou •••••••• pour garder l'actuel).",
+          });
+          return;
+        }
+        // 9.53 : liste de sous-administrateurs — ids numériques séparés par
+        // des virgules/espaces (vide = aucun). Entrées invalides refusées
+        // FRANCHEMENT côté serveur (même règle que nv env / le dashboard).
+        if (key === "NV_AUTHORIZED_USERS" && trimmed && !/^(\s*\d+\s*)(,\s*\d+\s*)*$/.test(trimmed)) {
+          json(res, 400, {
+            error: "NV_AUTHORIZED_USERS : ids numériques séparés par des virgules (ex. 111,222) — vide pour aucun.",
           });
           return;
         }

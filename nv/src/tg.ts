@@ -25,20 +25,28 @@ export interface TgCallbackQuery {
   id: string;
   data?: string;
   message?: TgMessage;
-  from?: { id: number; first_name?: string; username?: string };
+  from?: TgUserLite;
 }
 
 export interface TgUpdate {
   update_id: number;
-  message?: TgMessage & { from?: { id: number; first_name?: string; username?: string } };
+  message?: TgMessage & { from?: TgUserLite };
   callback_query?: TgCallbackQuery;
   /** 9.27 (phase 6) : requête inline « @nv_bot <query> » dans un chat quelconque. */
   inline_query?: {
     id: string;
-    from?: { id: number; first_name?: string; username?: string };
+    from?: TgUserLite;
     query?: string;
     offset?: string;
   };
+}
+
+/** 9.53 (multi-utilisateurs) : identité Telegram minimale d'un update. */
+export interface TgUserLite {
+  id: number;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
 }
 
 export class TelegramError extends Error {

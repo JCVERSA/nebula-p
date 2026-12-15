@@ -18,7 +18,16 @@ import fs from "fs";
 import http from "http";
 import { batchPageNotFoundHtml, renderBatchPage, type BatchManifest } from "./batchpages.js";
 
-/** Vue structurelle d'un record du coffre (sans coupler au moteur). */
+/** Vue structurelle d'un job de lot (getAllBatchJobs du moteur). */
+export interface DownloadJobView {
+  id: string;
+  animeTitle: string;
+  season: string;
+  status: string;
+  totalEpisodes: number;
+  episodes: Array<{ epNum: number; status: string; progressPercent: number; sizeMB?: number }>;
+}
+
 export interface TempRecordView {
   token: string;
   filename: string;
@@ -29,14 +38,42 @@ export interface TempRecordView {
   expiresAt: number;
 }
 
-/** Vue structurelle d'un job de lot (getAllBatchJobs du moteur). */
-export interface DownloadJobView {
-  id: string;
-  animeTitle: string;
-  season: string;
-  status: string;
-  totalEpisodes: number;
-  episodes: Array<{ epNum: number; status: string; progressPercent: number; sizeMB?: number }>;
+/**
+ * 9.53 (User Manager) : vue d'un utilisateur pour le dashboard — rôle,
+ * bannissement évalué, statistiques de fait, fichiers du coffre. Les champs
+ * sont des FAITS observés (jamais de statistique fabriquée).
+ */
+export interface AdminUserView {
+  tgId: number;
+  role: "owner" | "subadmin" | "guest";
+  firstName?: string;
+  lastName?: string;
+  username?: string;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  searches: number;
+  downloads: number;
+  episodes: number;
+  banned: false | { kind: "temp" | "perm"; since: number; until?: number; reason?: string; by?: number };
+  favorites: number;
+  watch: number;
+  tempFiles: { count: number; mb: number; active: number };
+}
+
+export interface UserManagerDeps {
+  /** Liste complète (rôles résolus à chaud depuis l'ENV). */
+  listUsers: () => AdminUserView[];
+  /** Bannissement (temporaire avec expiration en minutes, ou permanent). */
+  ban: (tgId: number, kind: "temp" | "perm", minutes: number | undefined, reason: string | undefined) => { ok: boolean; error?: string };
+  unban: (tgId: number) => { ok: boolean; error?: string };
+  /** Sous-administrateur on/off — durable dans nv/.env, effectif immédiatement. */
+  subadmin: (tgId: number, on: boolean) => { ok: boolean; error?: string; count?: number };
+  /** Suppression des DONNÉES PERSONNELLES (jamais les fichiers temporaires). */
+  wipe: (tgId: number) => {
+    ok: boolean;
+    error?: string;
+    report?: Record<string, unknown>;
+  };
 }
 
 export interface BotServerDeps {
@@ -50,6 +87,30 @@ export interface BotServerDeps {
   recentJobs: () => DownloadJobView[];
   listTempRecords: () => TempRecordView[];
   log: (message: string) => void;
+  /** 9.53 : User Manager (proxifié par le superviseur DERRIÈRE sa session owner). */
+  userManager?: UserManagerDeps;
+}
+
+/** Lecture d'un corps JSON borné (16 Ko — des ids et des motifs, pas des fichiers). */
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown> | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > 16_384) return null;
+    chunks.push(chunk as Buffer);
+  }
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function adminError(res: http.ServerResponse, code: number, message: string): void {
+  res.writeHead(code, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify({ ok: false, error: message }));
 }
 
 function landingPage(record: { filename: string; sizeBytes: number; mimeType: string }): string {
@@ -150,7 +211,17 @@ function serveToken(token: string, req: http.IncomingMessage, res: http.ServerRe
 
 /** Démarre le serveur HTTP interne (127.0.0.1) et le rend. */
 export function startBotServer(deps: BotServerDeps): http.Server {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
+    try {
+      await handleBotRequest(req, res, deps);
+    } catch (err) {
+      deps.log(`erreur serveur interne : ${String((err as Error)?.message || err)}`);
+      if (!res.headersSent) adminError(res, 500, "Erreur interne du serveur du bot.");
+      else res.destroy();
+    }
+  });
+
+  async function handleBotRequest(req: http.IncomingMessage, res: http.ServerResponse, deps: BotServerDeps): Promise<void> {
     const url = new URL(req.url || "/", "http://local");
     if (url.pathname === "/api/health") {
       res.writeHead(200, { "content-type": "application/json" });
@@ -189,6 +260,106 @@ export function startBotServer(deps: BotServerDeps): http.Server {
       );
       return;
     }
+    // 9.53 : User Manager — API ADMIN du bot enfant. Ce serveur écoute sur
+    // 127.0.0.1 UNIQUEMENT ; le superviseur ne proxifie ces routes QUE derrière
+    // sa session authentifiée (owner) — aucun accès public direct possible.
+    if (url.pathname === "/api/users" && req.method === "GET") {
+      if (!deps.userManager) {
+        adminError(res, 503, "User Manager indisponible.");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true, users: deps.userManager.listUsers() }));
+      return;
+    }
+    if (url.pathname === "/api/users/ban" && req.method === "POST") {
+      if (!deps.userManager) {
+        adminError(res, 503, "User Manager indisponible.");
+        return;
+      }
+      const body = await readJsonBody(req);
+      const tgId = Math.floor(Number(body?.tgId));
+      const kind = body?.kind === "perm" ? "perm" : body?.kind === "temp" ? "temp" : null;
+      const minutes = Number(body?.minutes);
+      const reason = String(body?.reason || "").slice(0, 120) || undefined;
+      if (!Number.isFinite(tgId) || tgId <= 0 || !kind) {
+        adminError(res, 400, "Paramètres invalides (tgId numérique + kind temp|perm).");
+        return;
+      }
+      if (kind === "temp" && (!Number.isFinite(minutes) || minutes <= 0)) {
+        adminError(res, 400, "Bannissement temporaire : durée en minutes requise (> 0).");
+        return;
+      }
+      const result = deps.userManager.ban(tgId, kind, Number.isFinite(minutes) && minutes > 0 ? minutes : undefined, reason);
+      if (!result.ok) {
+        adminError(res, 400, result.error || "Bannissement refusé.");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true, message: "Bannissement appliqué." }));
+      return;
+    }
+    if (url.pathname === "/api/users/unban" && req.method === "POST") {
+      if (!deps.userManager) {
+        adminError(res, 503, "User Manager indisponible.");
+        return;
+      }
+      const body = await readJsonBody(req);
+      const tgId = Math.floor(Number(body?.tgId));
+      if (!Number.isFinite(tgId) || tgId <= 0) {
+        adminError(res, 400, "tgId invalide.");
+        return;
+      }
+      const result = deps.userManager.unban(tgId);
+      if (!result.ok) {
+        adminError(res, 400, result.error || "Débannissement refusé.");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true, message: "Utilisateur débanni." }));
+      return;
+    }
+    if (url.pathname === "/api/users/subadmin" && req.method === "POST") {
+      if (!deps.userManager) {
+        adminError(res, 503, "User Manager indisponible.");
+        return;
+      }
+      const body = await readJsonBody(req);
+      const tgId = Math.floor(Number(body?.tgId));
+      const on = body?.on === true || body?.on === "true";
+      if (!Number.isFinite(tgId) || tgId <= 0) {
+        adminError(res, 400, "tgId invalide.");
+        return;
+      }
+      const result = deps.userManager.subadmin(tgId, on);
+      if (!result.ok) {
+        adminError(res, 400, result.error || "Modification refusée.");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true, message: on ? "Sous-administrateur ajouté." : "Sous-administrateur retiré.", count: result.count ?? 0 }));
+      return;
+    }
+    if (url.pathname === "/api/users/wipe" && req.method === "POST") {
+      if (!deps.userManager) {
+        adminError(res, 503, "User Manager indisponible.");
+        return;
+      }
+      const body = await readJsonBody(req);
+      const tgId = Math.floor(Number(body?.tgId));
+      if (!Number.isFinite(tgId) || tgId <= 0) {
+        adminError(res, 400, "tgId invalide.");
+        return;
+      }
+      const result = deps.userManager.wipe(tgId);
+      if (!result.ok) {
+        adminError(res, 400, result.error || "Suppression refusée.");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true, message: "Données personnelles supprimées.", report: result.report }));
+      return;
+    }
     const media = /^\/(?:d|api\/media\/download)\/([0-9a-f]{16,64})$/.exec(url.pathname);
     if (media) {
       serveToken(media[1], req, res, deps);
@@ -203,7 +374,7 @@ export function startBotServer(deps: BotServerDeps): http.Server {
     }
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "not found" }));
-  });
+  }
 
   server.listen(deps.mediaPort, "127.0.0.1", () => {
     deps.log(`HTTP interne prêt sur 127.0.0.1:${deps.mediaPort}`);

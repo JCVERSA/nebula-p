@@ -26,6 +26,10 @@ export type NvCallback =
   | { scope: "status" } // état : file, liens, disque
   | { scope: "purge" } // purge → confirmation
   | { scope: "purge!" } // purge → GO
+  // 9.53 (multi-utilisateurs) : purge GLOBALE — OWNER uniquement (vérifiée
+  // côté serveur dans handleCallback, jamais seulement masquée).
+  | { scope: "purgeall" } // purge globale → confirmation (owner)
+  | { scope: "purgeall!" } // purge globale → GO (owner)
   | { scope: "cancel" } // fermer l'écran
   // 9.26 (phases 2-4) : clavier permanent, trends/random, bibliothèque,
   // paramètres, watchlist — toujours quelques octets.
@@ -66,7 +70,12 @@ export type NvCallback =
   | { scope: "histclear!" } // GO
   | { scope: "profile" } // 👤 Mon profil
   | { scope: "watchmenu" } // ouvrir Mes suivis (navigation inline)
-  | { scope: "dlretry" }; // relancer les épisodes échoués du dernier lot
+  | { scope: "dlretry" } // relancer les épisodes échoués du dernier lot
+  // 9.53 (multi-utilisateurs) : navigation ADMIN (owner + sous-admins) —
+  // vérifiée côté serveur dans handleCallback.
+  | { scope: "userlist" } // 👥 liste des utilisateurs (page 0)
+  | { scope: "userpage"; page: number } // 👥 page N
+  | { scope: "userstats" } // 📊 statistiques du bot
 
 export function encodeCb(cb: NvCallback): string {
   switch (cb.scope) {
@@ -100,6 +109,10 @@ export function encodeCb(cb: NvCallback): string {
       return "p";
     case "purge!":
       return "P";
+    case "purgeall":
+      return "pa";
+    case "purgeall!":
+      return "PA";
     case "cancel":
       return "x";
     case "keyboard":
@@ -169,6 +182,12 @@ export function encodeCb(cb: NvCallback): string {
       return "W";
     case "dlretry":
       return "R2";
+    case "userlist":
+      return "ul";
+    case "userpage":
+      return `up|${cb.page}`;
+    case "userstats":
+      return "us";
   }
 }
 
@@ -210,6 +229,10 @@ export function decodeCb(data: string): NvCallback | null {
       return { scope: "purge" };
     case "P":
       return { scope: "purge!" };
+    case "pa":
+      return { scope: "purgeall" };
+    case "PA":
+      return { scope: "purgeall!" };
     case "x":
       return { scope: "cancel" };
     case "K":
@@ -308,6 +331,12 @@ export function decodeCb(data: string): NvCallback | null {
       return { scope: "watchmenu" };
     case "R2":
       return { scope: "dlretry" };
+    case "ul":
+      return { scope: "userlist" };
+    case "up":
+      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "userpage", page: Number(parts[1]) } : null;
+    case "us":
+      return { scope: "userstats" };
     default:
       return null;
   }

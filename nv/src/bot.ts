@@ -1,3 +1,4 @@
+import fs from "fs";
 import {
   TelegramApi,
   TelegramError,
@@ -8,9 +9,20 @@ import {
   menuReplyMarkup,
   nextPollDelayMs,
 } from "./tg.js";
-import { isOwnerFrom } from "./access.js";
+import { isAdminFrom, isOwnerFrom, parseAuthorizedIds } from "./access.js";
 import { ensureNvDirs, nvEnvFile } from "./paths.js";
-import { readNvEnv } from "./env.js";
+import { readNvEnv, readNvEnvFile, writeNvEnvFile } from "./env.js";
+import {
+  banUser,
+  bumpUserStats,
+  isUserBanned,
+  parseBanDuration,
+  roleOf,
+  touchUser,
+  unbanUser,
+  userViews,
+  wipeUserPersonalData,
+} from "./users.js";
 import {
   MAX_RESULT_BUTTONS,
   decodeCb,
@@ -39,7 +51,8 @@ import {
   initNvDelivery,
   nvDeliveryStats,
   type NvEpisodeOutcome,
-  nvPurge,
+  nvPurgeAll,
+  nvPurgeOwnedBy,
   nvRecentJobs,
   runNvBatch,
 } from "./delivery.js";
@@ -57,7 +70,9 @@ import {
   checkWatchUpdates,
   findWatch,
   listWatch,
+  countWatchOf,
   removeWatch,
+  removeWatchOf,
   toggleWatchNotify,
   watchKey,
   type WatchEntry,
@@ -72,7 +87,7 @@ import {
   findFavorite,
   formatFromSeasonName,
   listFavorites,
-  clearHistory,
+  clearHistoryOf,
   deleteHistoryByAt,
   deleteHistoryItem,
   findDownloadByAt,
@@ -84,6 +99,11 @@ import {
   recordSearch,
   recordView,
   removeFavorite,
+  countFavoritesOf,
+  removeFavoritesOf,
+  searchesOf,
+  viewsOf,
+  wipeHistoryOf,
   type FavFilters,
   type FavoriteEntry,
   type HistoryTab,
@@ -113,8 +133,43 @@ import {
  * immédiate du lien de CHAQUE épisode dès qu'il est prêt.
  */
 
-const env = readNvEnv();
+let env = readNvEnv();
 const log = (message: string) => console.log(`[nv] ${message}`);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9.53 (multi-utilisateurs) : RÔLES résolus à chaud depuis nv/.env.
+// refreshEnv() recharge le fichier quand son mtime change — un sous-admin
+// ajouté/retiré (User Manager, `nv env`, éditeur du dashboard) devient
+// effectif SANS redémarrage du bot. Seuls les rôles/bans sont concernés :
+// token/ports restent lus au boot comme avant (redémarrage = ancien usage).
+// ─────────────────────────────────────────────────────────────────────────────
+let subAdminIds = parseAuthorizedIds(env.authorizedUsers, env.ownerId);
+let envMtimeMs = 0;
+try {
+  envMtimeMs = fs.statSync(nvEnvFile()).mtimeMs;
+} catch {}
+
+function refreshEnv(): void {
+  try {
+    const mtime = fs.statSync(nvEnvFile()).mtimeMs;
+    if (mtime === envMtimeMs) return;
+    envMtimeMs = mtime;
+    const next = readNvEnv();
+    const nextSubs = parseAuthorizedIds(next.authorizedUsers, next.ownerId);
+    const ownerChanged = next.ownerId !== env.ownerId;
+    env = next;
+    subAdminIds = nextSubs;
+    log(`nv/.env rechargé à chaud${ownerChanged ? " (NV_OWNER_ID a changé — redémarre pour un effet complet)" : ""} : ${subAdminIds.length} sous-admin(s)`);
+  } catch {
+    // .env illisible/instantanément absent : on garde l'état courant (sûr).
+  }
+}
+
+/** Rôle effectif du demandeur (owner/subadmin/guest — jamais stocké). */
+const roleOfFrom = (fromId: number): "owner" | "subadmin" | "guest" => roleOf(fromId, env.ownerId, subAdminIds);
+const isOwner = (fromId: number): boolean => isOwnerFrom(fromId, env.ownerId);
+const isAdmin = (fromId: number): boolean => isAdminFrom(fromId, env.ownerId, subAdminIds);
+
 
 if (!env.telegramToken) {
   console.error(`[nv] NV_TELEGRAM_TOKEN manquant — règle-le dans ${nvEnvFile()} puis relance.`);
@@ -194,6 +249,12 @@ interface NvChatSession {
   retryFailed?: { quality: string; episodes: number[] };
   /** Onglet d'historique affiché (les callbacks histdel/histclear le portent). */
   histTab?: HistoryTab;
+  /**
+   * 9.53 (multi-utilisateurs) : dernier usage de la session mémoire — le balayage
+   * périodique retire les sessions INACTIVES (le bot étant désormais public, le
+   * nombre de chats n'est plus borné par l'owner unique).
+   */
+  lastUsedAt?: number;
 }
 
 /**
@@ -210,8 +271,34 @@ const sessionsOf = (chatId: number): NvChatSession => {
     session = { selected: new Set(), total: 0, awaitRange: false, lastRandomPicks: [], favFilters: { ...DEFAULT_FAV_FILTERS } };
     sessions.set(chatId, session);
   }
+  session.lastUsedAt = Date.now();
   return session;
 };
+
+/**
+ * 9.53 : balayage des sessions mémoire inactives — le bot public voit un
+ * nombre de chats non borné ; chaque session porte résultats/saisons/grille.
+ * Une session sans lot en cours et inutilisée depuis 2 h est retirée (aucune
+ * donnée persistante n'est touchée : favoris/suivis/historique vivent sur
+ * disque, l'utilisateur repart d'un écran propre à son prochain message).
+ */
+const SESSION_IDLE_MS = 2 * 60 * 60 * 1000;
+function sweepIdleSessions(now = Date.now()): number {
+  let removed = 0;
+  for (const [chatId, session] of sessions) {
+    if (session.batchInFlight) continue; // un lot vit dedans — jamais touché
+    if (now - (session.lastUsedAt ?? now) > SESSION_IDLE_MS) {
+      sessions.delete(chatId);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+const sessionSweeper = setInterval(() => {
+  const removed = sweepIdleSessions();
+  if (removed > 0) log(`${removed} session(s) mémoire inutilisée(s) retirée(s)`);
+}, 10 * 60_000);
+sessionSweeper.unref();
 
 function newNovaboxSession(animeTitle: string, animeUrl: string): AnimeSession {
   return {
@@ -269,13 +356,21 @@ async function editScreen(chatId: number, chat: NvChatSession, messageId: number
   await sendScreen(chatId, chat, text, rows);
 }
 
-async function showMenu(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+async function showMenu(chatId: number, chat: NvChatSession, messageId?: number, fromId?: number): Promise<void> {
   const rows: TgButton[][] = [];
   if (env.publicUrl) rows.push([{ text: "📊 Dashboard", url: `${env.publicUrl}/` }]);
   rows.push([
     { text: "📥 File & liens", callback_data: encodeCb({ scope: "status" }) },
     { text: "🧹 Purge", callback_data: encodeCb({ scope: "purge" }) },
   ]);
+  // 9.53 : navigation administrative — visible des ADMIN uniquement (owner +
+  // sous-admins) ; chaque action reste vérifiée côté serveur au callback.
+  if (fromId != null && isAdmin(fromId)) {
+    rows.push([
+      { text: "👥 Utilisateurs", callback_data: encodeCb({ scope: "userlist" }) },
+      { text: "📊 Statistiques", callback_data: encodeCb({ scope: "userstats" }) },
+    ]);
+  }
   // 9.27 : accès rapide au mode inline depuis le menu (écran inline).
   if (botUsername) {
     rows.push([{ text: `🔎 Mode Inline (@${truncate(botUsername, 20)})`, switch_inline_query: "" }]);
@@ -303,11 +398,12 @@ async function showMenu(chatId: number, chat: NvChatSession, messageId?: number)
 // Flux : recherche → anime → (policy langue) → saisons → épisodes → qualité
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function startSearch(chatId: number, query: string): Promise<void> {
+async function startSearch(chatId: number, query: string, fromId?: number): Promise<void> {
   const chat = sessionsOf(chatId);
   chat.selected.clear();
   chat.randomPulse = false;
-  recordSearch(query); // 9.32 : historique personnel (borné à 15)
+  recordSearch(query, fromId); // 9.32/9.53 : historique personnel (borné, attribué)
+  if (fromId) bumpUserStats(fromId, { searches: 1 });
   // 9.42 : drapeau de catalogue en tête (« va naruto ») — l'utilisateur
   // choisit LUI-MÊME l'autre catalogue quand le défaut est bloqué (le
   // mono-source 8.69 reste la règle : aucun repli automatique).
@@ -362,7 +458,7 @@ async function startSearch(chatId: number, query: string): Promise<void> {
       })),
     };
     if (results.length === 1) {
-      await selectAnime(chatId, chat, { title: results[0].title, url: results[0].url });
+      await selectAnime(chatId, chat, { title: results[0].title, url: results[0].url }, undefined, undefined, fromId);
       return;
     }
     const shown = Math.min(results.length, MAX_RESULT_BUTTONS);
@@ -423,7 +519,7 @@ const normTitle = (t: string): string =>
  * (startBatch : file, gardes, livraison, historique, page de lot).
  * Ambiguïtés → écrans EXISTANTS + note (jamais de choix silencieux).
  */
-async function runDirectDownload(chatId: number, chat: NvChatSession, direct: DirectRequest): Promise<void> {
+async function runDirectDownload(chatId: number, chat: NvChatSession, direct: DirectRequest, fromId?: number): Promise<void> {
   if (chat.batchInFlight) {
     await api.sendMessage(
       chatId,
@@ -522,7 +618,7 @@ async function runDirectDownload(chatId: number, chat: NvChatSession, direct: Di
 
   // Animé identifié → câblage complet (saisons, affiche, historique) puis
   // résolution saison/épisode/qualité sans écrans.
-  await selectAnime(chatId, chat, chosen, direct.lang ?? rtConfig.defaultLang, direct);
+  await selectAnime(chatId, chat, chosen, direct.lang ?? rtConfig.defaultLang, direct, fromId);
 }
 
 /**
@@ -530,7 +626,7 @@ async function runDirectDownload(chatId: number, chat: NvChatSession, direct: Di
  * affichée) : saison → épisode → qualité → startBatch (le lot réel, avec
  * toutes ses protections). Chaque ambiguïté retombe sur l'écran existant.
  */
-async function continueDirectDownload(chatId: number, chat: NvChatSession, direct: DirectRequest): Promise<void> {
+async function continueDirectDownload(chatId: number, chat: NvChatSession, direct: DirectRequest, fromId?: number): Promise<void> {
   const novabox = chat.novabox;
   if (!novabox) return;
   const seasons = (novabox.seasons ?? []) as PolicySeason[];
@@ -591,11 +687,11 @@ async function continueDirectDownload(chatId: number, chat: NvChatSession, direc
       if (screenId) await showQualityScreen(chatId, chat, screenId);
       return;
     }
-    await startBatch(chatId, chat, direct.quality);
+    await startBatch(chatId, chat, direct.quality, undefined, fromId);
     return;
   }
   const defaultQuality = env.defaultQuality === "720P" ? "720P" : "480P";
-  await startBatch(chatId, chat, defaultQuality);
+  await startBatch(chatId, chat, defaultQuality, undefined, fromId);
 }
 
 async function selectAnime(
@@ -605,6 +701,8 @@ async function selectAnime(
   preferLang?: "VF" | "VOSTFR",
   /** 9.50 : demande directe — après le câblage, on résout saison/épisode/qualité sans écrans. */
   direct?: DirectRequest,
+  /** 9.53 : demandeur (from.id) — attribution des fichiers livrés (purge personnelle). */
+  fromId?: number,
 ): Promise<void> {
   const novabox = newNovaboxSession(chosen.title, chosen.url);
   novabox.userSearchQuery = chat.novabox?.userSearchQuery; // conservé pour « ⬅️ Résultats »
@@ -683,7 +781,7 @@ async function selectAnime(
     }
     // 9.50 : demande directe → résolution automatique (la fiche reste visible).
     if (direct) {
-      await continueDirectDownload(chatId, chat, direct);
+      await continueDirectDownload(chatId, chat, direct, fromId);
       return;
     }
     await showSeasons(chatId, chat, result.header ? result.header.replace(/\*/g, "") : undefined);
@@ -1056,7 +1154,7 @@ async function probeRealQualities(
 // Batch : le cœur novabox (delivery.ts) + livraison TÉLÉGRAM immédiate
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function startBatch(chatId: number, chat: NvChatSession, quality: string, screenMessageId?: number): Promise<void> {
+async function startBatch(chatId: number, chat: NvChatSession, quality: string, screenMessageId?: number, fromId?: number): Promise<void> {
   const novabox = chat.novabox;
   const sel = Array.from(chat.selected).sort((a, b) => a - b);
   if (sel.length === 0 || !novabox || !novabox.episodes || !novabox.selectedSeason) return;
@@ -1113,7 +1211,7 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
     episodes: novabox.episodes,
     labels: novabox.episodeListLabels,
   };
-  void runBatchTask(chatId, chat, params, messageId, header, sel, quality);
+  void runBatchTask(chatId, chat, { ...params, ownerTgId: fromId }, messageId, header, sel, quality);
 }
 
 /**
@@ -1132,6 +1230,7 @@ async function runBatchTask(
     episodeNumbers: number[];
     episodes: Record<number, string[]>;
     labels?: Record<number, { host: string; language: string }>;
+    ownerTgId?: number;
   },
   messageId: number,
   header: string,
@@ -1271,6 +1370,11 @@ async function runBatchTask(
     failedEps: result.failed,
     batchId,
   }); // 9.32/9.50 : historique des lots terminés + références d'épisodes
+  // 9.53 : statistiques de fait du demandeur (User Manager) — rien si le lot
+  // a été lancé avant 9.53 sans attribution.
+  if (params.ownerTgId) {
+    bumpUserStats(params.ownerTgId, { downloads: 1, episodes: result.links.length });
+  }
 
   chat.selected.clear();
   chat.awaitRange = false;
@@ -1433,16 +1537,77 @@ async function showStatus(chatId: number, chat: NvChatSession, messageId?: numbe
   else await sendScreen(chatId, chat, lines.join("\n"), rows);
 }
 
-async function showPurgeConfirm(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+/**
+ * 9.53 : /purge = purge PERSONNELLE. L'écran n'annonce QUE les fichiers du
+ * demandeur (les autres utilisateurs ne sont jamais comptés ni touchés) ;
+ * l'owner voit en plus le total du coffre et l'option globale (vérifiée
+ * côté serveur au clic — jamais seulement masquée).
+ */
+async function showPurgeConfirm(chatId: number, chat: NvChatSession, fromId: number, messageId?: number): Promise<void> {
+  const records = listTempRecords();
+  const mine = records.filter((r) => r.ownerTgId === fromId);
+  const mineMB = mine.reduce((acc, r) => acc + (r.sizeMB || 0), 0);
+  const activeMine = mine.filter((r) => r.jobId && jobIsActive(r.jobId)).length;
   const stats = nvDeliveryStats();
+  const owner = isOwner(fromId);
   const text =
-    `${NV_MARK} 🧹 <b>Purge du coffre</b>\n\n` +
-    `• ${stats.links} lien(s) actif(s) · ${fmtMB(stats.totalMB)} au coffre\n` +
-    `• Un lot EN COURS n'est pas annulable (ses épisodes peuvent être différés).\n\n` +
-    `<i>Immédiat et irréversible.</i>`;
+    `${NV_MARK} 🧹 <b>Purge — tes fichiers</b>\n\n` +
+    `• <b>${mine.length}</b> fichier(s) à toi au coffre · ${fmtMB(Math.round(mineMB * 10) / 10)}\n` +
+    (activeMine > 0 ? `• ⏳ ${activeMine} en cours de lot — épargnés\n` : "") +
+    `• Les fichiers des autres utilisateurs ne sont <b>jamais</b> touchés.\n` +
+    (owner
+      ? `\n👑 Coffre complet : ${stats.links} lien(s) · ${fmtMB(stats.totalMB)} — <b>/purgeall</b> pour tout purger.`
+      : "") +
+    `\n\n<i>Immédiat et irréversible. Les liens expirés ne sont jamais réactivés.</i>`;
   const rows: TgButton[][] = [
     [
-      { text: "🔴 Purger maintenant", callback_data: encodeCb({ scope: "purge!" }) },
+      { text: "🔴 Purger mes fichiers", callback_data: encodeCb({ scope: "purge!" }) },
+      { text: "Annuler", callback_data: encodeCb({ scope: "cancel" }) },
+    ],
+  ];
+  if (owner) {
+    rows.push([
+      { text: "🗑️ Purger TOUT le coffre", callback_data: encodeCb({ scope: "purgeall" }) },
+    ]);
+  }
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+/** Job de lot vivant ? (une purge épargne toujours les téléchargements en vol). */
+function jobIsActive(jobId: string | undefined): boolean {
+  if (!jobId) return false;
+  return nvRecentJobs().some((j) => j.id === jobId && (j.status === "downloading" || j.status === "packaging"));
+}
+
+/** Purge personnelle — fichiers attribués au demandeur UNIQUEMENT. */
+async function runPurge(chatId: number, chat: NvChatSession, messageId: number, fromId: number): Promise<void> {
+  const result = nvPurgeOwnedBy(fromId);
+  const lines: string[] = [`${NV_MARK} 🧹 <b>Purge personnelle effectuée</b>`];
+  lines.push(`🗑️ ${result.deletedCount} fichier(s) supprimé(s) · ${fmtMB(result.freedMB)} libérés`);
+  if (result.activeSkipped > 0) lines.push(`⏳ ${result.activeSkipped} fichier(s) épargné(s) — lot en cours`);
+  if (result.failedCount > 0) lines.push(`⚠️ ${result.failedCount} suppression(s) échouée(s)`);
+  if (result.othersCount > 0 || result.unknownCount > 0) {
+    lines.push(`🔒 Fichiers non concernés : ${result.othersCount} d'autres utilisateur(s) · ${result.unknownCount} sans propriétaire identifiable`);
+  }
+  await api.editMessageText(chatId, messageId, lines.join("\n"));
+  chat.screen = undefined;
+}
+
+/** Confirmation de la purge GLOBALE (owner uniquement — re-vérifiée au GO). */
+async function showPurgeAllConfirm(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+  const stats = nvDeliveryStats();
+  const records = listTempRecords();
+  const active = records.filter((r) => jobIsActive(r.jobId)).length;
+  const text =
+    `${NV_MARK} 🗑️ <b>Purge GLOBALE du coffre</b>\n\n` +
+    `• ${stats.links} lien(s) · ${fmtMB(stats.totalMB)} — TOUS les utilisateurs\n` +
+    (active > 0 ? `• ⏳ ${active} fichier(s) de lot(s) en cours seront épargnés\n` : "") +
+    `• Suivie du nettoyage global (expirés, orphelins, débris tmp).\n\n` +
+    `<i>Immédiat et irréversible — action de propriétaire.</i>`;
+  const rows: TgButton[][] = [
+    [
+      { text: "🔴 Purger tout le coffre", callback_data: encodeCb({ scope: "purgeall!" }) },
       { text: "Annuler", callback_data: encodeCb({ scope: "cancel" }) },
     ],
   ];
@@ -1450,40 +1615,252 @@ async function showPurgeConfirm(chatId: number, chat: NvChatSession, messageId?:
   else await sendScreen(chatId, chat, text, rows);
 }
 
-async function runPurge(chatId: number, chat: NvChatSession, messageId: number): Promise<void> {
-  const result = nvPurge();
-  await api.editMessageText(
+/** Purge globale — OWNER uniquement (double vérification serveur ici). */
+async function runPurgeAll(chatId: number, messageId: number, fromId: number): Promise<void> {
+  if (!isOwner(fromId)) {
+    await api.editMessageText(chatId, messageId, "⛔ Purge globale réservée au propriétaire.");
+    return;
+  }
+  const result = nvPurgeAll();
+  const lines: string[] = [`${NV_MARK} 🗑️ <b>Purge globale effectuée</b>`];
+  lines.push(`🗑️ ${result.deletedCount} élément(s) supprimé(s) · ${fmtMB(result.freedMB)} libérés`);
+  if (result.sweptCount > 0) lines.push(`🧹 dont ${result.sweptCount} expiré(s)/orphelin(s)`);
+  if (result.activeSkipped > 0) lines.push(`⏳ ${result.activeSkipped} fichier(s) épargné(s) — lot(s) en cours`);
+  if (result.failedCount > 0) lines.push(`⚠️ ${result.failedCount} suppression(s) échouée(s)`);
+  await api.editMessageText(chatId, messageId, lines.join("\n"));
+  log(`purge globale par owner ${fromId} : ${result.deletedCount} élément(s), ${result.freedMB} Mo`);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9.53 : ADMINISTRATION — statistiques, utilisateurs, bannissements,
+// sous-administrateurs (Telegram). Consultation : owner + sous-admins.
+// Modération (ban/unban/subadmin) et purge globale : OWNER uniquement,
+// vérifié CÔTÉ SERVEUR à chaque action. Les mêmes actions sont exposées au
+// User Manager du dashboard (botserver, session owner uniquement).
+// ─────────────────────────────────────────────────────────────────────────────
+
+const USERS_PER_PAGE = 8;
+
+const ROLE_LABEL: Record<string, string> = { owner: "👑 owner", subadmin: "🛡️ sous-admin", guest: "👤 guest" };
+
+function banLabel(ban: false | { kind: string; until?: number; reason?: string }): string {
+  if (!ban) return "actif";
+  if (ban.kind === "perm") return "⛔ banni (permanent)";
+  const left = Math.max(0, Math.ceil(((ban.until ?? 0) - Date.now()) / 60000));
+  return `⛔ banni (${left} min restant${left > 1 ? "s" : ""})`;
+}
+
+/** Fichiers du coffre attribués à un utilisateur (vue honnête). */
+function tempFilesOf(tgId: number): { count: number; mb: number; active: number } {
+  const recs = listTempRecords().filter((r) => r.ownerTgId === tgId);
+  return {
+    count: recs.length,
+    mb: Math.round(recs.reduce((acc, r) => acc + (r.sizeMB || 0), 0) * 10) / 10,
+    active: recs.filter((r) => jobIsActive(r.jobId)).length,
+  };
+}
+
+async function showAdminStats(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+  const views = userViews(env.ownerId, subAdminIds);
+  const stats = nvDeliveryStats();
+  const jobs = nvRecentJobs();
+  const running = jobs.find((j) => j.status === "downloading" || j.status === "packaging");
+  const banned = views.filter((u) => u.banned).length;
+  const lines: string[] = [`${NV_MARK} 📊 <b>Statistiques du bot</b>`, ""];
+  lines.push(kv("👥", `${views.length} utilisateur(s) connu(s)`));
+  lines.push(kv("👑", `${views.filter((u) => u.role === "owner").length} owner · ${views.filter((u) => u.role === "subadmin").length} sous-admin · ${views.filter((u) => u.role === "guest").length} guest`));
+  lines.push(kv("⛔", `${banned} banni(s)`));
+  lines.push(kv("⬇️", `${views.reduce((a, u) => a + u.downloads, 0)} lot(s) · ${views.reduce((a, u) => a + u.episodes, 0)} épisode(s) livré(s)`));
+  lines.push(kv("🔎", `${views.reduce((a, u) => a + u.searches, 0)} recherche(s)`));
+  lines.push(kv("🔗", `${stats.links} lien(s) actif(s) · ${fmtMB(stats.totalMB)} au coffre`));
+  if (running) lines.push(kv("▶️", `Lot en cours : ${esc(cut(running.animeTitle, 26))} · ${running.episodes.filter((e) => e.status === "completed").length}/${running.totalEpisodes}`));
+  else lines.push(kv("▶️", "Aucun lot en cours"));
+  const rows: TgButton[][] = [
+    [
+      { text: "👥 Utilisateurs", callback_data: encodeCb({ scope: "userlist" }) },
+      { text: "🔄 Actualiser", callback_data: encodeCb({ scope: "userstats" }) },
+    ],
+    [{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }],
+  ];
+  const text = lines.join("\n");
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+async function showUserList(chatId: number, chat: NvChatSession, page: number, messageId?: number): Promise<void> {
+  const views = userViews(env.ownerId, subAdminIds).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  const pages = Math.max(1, Math.ceil(views.length / USERS_PER_PAGE));
+  const safe = Math.max(0, Math.min(page, pages - 1));
+  const slice = views.slice(safe * USERS_PER_PAGE, safe * USERS_PER_PAGE + USERS_PER_PAGE);
+  const lines: string[] = [`${NV_MARK} 👥 <b>Utilisateurs</b> — ${views.length} connu(s)`, ""];
+  if (slice.length === 0) lines.push("Aucun utilisateur enregistré pour l'instant.");
+  for (const u of slice) {
+    const name = u.username ? `@${u.username}` : esc(cut(u.firstName || String(u.tgId), 18));
+    lines.push(`${ROLE_LABEL[u.role]} · <b>${name}</b> · <code>${u.tgId}</code>\n   ${banLabel(u.banned)} · ${u.downloads} lot(s) · vu ${watchStamp(u.lastSeenAt, env.watchTz)}`);
+  }
+  if (pages > 1) lines.push("", `<i>Page ${safe + 1}/${pages}</i>`);
+  lines.push("", "<i>Fiche : /userinfo &lt;id&gt; · bannissement : /ban (owner)</i>");
+  const rows: TgButton[][] = [];
+  if (pages > 1) {
+    const nav: TgButton[] = [];
+    if (safe > 0) nav.push({ text: "⏪", callback_data: encodeCb({ scope: "userpage", page: safe - 1 }) });
+    if (safe < pages - 1) nav.push({ text: "⏩", callback_data: encodeCb({ scope: "userpage", page: safe + 1 }) });
+    if (nav.length > 0) rows.push(nav);
+  }
+  rows.push([{ text: "📊 Statistiques", callback_data: encodeCb({ scope: "userstats" }) }]);
+  rows.push([{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }]);
+  const text = lines.join("\n");
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+async function showUserCard(chatId: number, chat: NvChatSession, tgId: number, messageId?: number): Promise<void> {
+  const view = userViews(env.ownerId, subAdminIds).find((u) => u.tgId === tgId);
+  if (!view) {
+    await api.sendMessage(chatId, `◆ Utilisateur ${tgId} inconnu (il n'a jamais utilisé le bot).`);
+    return;
+  }
+  const temp = tempFilesOf(tgId);
+  const lines: string[] = [`${NV_MARK} 👤 <b>Fiche utilisateur</b>`, ""];
+  lines.push(kv("🆔", `<code>${view.tgId}</code>`));
+  if (view.firstName || view.lastName) lines.push(kv("Nom", `${esc(cut([view.firstName, view.lastName].filter(Boolean).join(" "), 40))}`));
+  if (view.username) lines.push(kv("Pseudo", `@${esc(view.username)}`));
+  lines.push(kv("Rôle", ROLE_LABEL[view.role]));
+  lines.push(kv("Statut", banLabel(view.banned)));
+  if (view.banned) {
+    lines.push(kv("Depuis", watchStamp(view.banned.since, env.watchTz)));
+    if (view.banned.until) lines.push(kv("Jusqu'à", watchStamp(view.banned.until, env.watchTz)));
+    if (view.banned.reason) lines.push(kv("Motif", esc(cut(view.banned.reason, 60))));
+    if (view.banned.by) lines.push(kv("Par", `<code>${view.banned.by}</code>`));
+  }
+  lines.push(kv("🔎", `${view.searches} recherche(s)`));
+  lines.push(kv("⬇️", `${view.downloads} lot(s) · ${view.episodes} épisode(s)`));
+  lines.push(kv("⭐", `${countFavoritesOf(tgId)} favori(s)`));
+  lines.push(kv("🔔", `${countWatchOf(tgId)} suivi(s)`));
+  lines.push(kv("📥", `${temp.count} fichier(s) au coffre · ${fmtMB(temp.mb)}${temp.active > 0 ? ` · ${temp.active} en cours` : ""}`));
+  lines.push(kv("Vu", `${watchStamp(view.lastSeenAt, env.watchTz)} (1ʳᵉ fois ${watchStamp(view.firstSeenAt, env.watchTz)})`));
+  const rows: TgButton[][] = [[
+    { text: "👥 Liste", callback_data: encodeCb({ scope: "userlist" }) },
+    { text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) },
+  ]];
+  const text = lines.join("\n");
+  if (messageId) await editScreen(chatId, chat, messageId, text, rows);
+  else await sendScreen(chatId, chat, text, rows);
+}
+
+/** /ban &lt;id&gt; [durée 30m|2h|7j|perm] [motif] — OWNER uniquement. */
+async function handleBanCommand(chatId: number, trimmed: string, fromId: number): Promise<void> {
+  const parts = trimmed.split(/\s+/);
+  const target = parts[1] || "";
+  if (!/^\d+$/.test(target)) {
+    await api.sendMessage(
+      chatId,
+      "◆ Usage : <b>/ban &lt;id&gt; [durée] [motif]</b>\nDurée : <code>30m</code> · <code>2h</code> · <code>1j</code> · <code>7j</code> · <code>perm</code> (défaut si absent : permanent)\nExemple : <code>/ban 111222333 2h spam</code>",
+    );
+    return;
+  }
+  const durationArg = parts[2] || "perm";
+  const parsed = parseBanDuration(durationArg, Date.now());
+  if (!parsed) {
+    await api.sendMessage(chatId, "◆ Durée incomprise — formats : <code>30m</code>, <code>1h30</code>, <code>2h</code>, <code>7j</code>, <code>perm</code>.");
+    return;
+  }
+  const reason = parts.slice(3).join(" ").slice(0, 120) || undefined;
+  const result = banUser(Number(target), { kind: parsed.kind, since: Date.now(), ...(parsed.until ? { until: parsed.until } : {}), ...(reason ? { reason } : {}), by: fromId }, [env.ownerId]);
+  if (!result.ok) {
+    await api.sendMessage(chatId, `⚠️ ${result.error}`);
+    return;
+  }
+  const until = parsed.until ? ` — expire ${watchStamp(parsed.until, env.watchTz)}` : " — permanent";
+  await api.sendMessage(chatId, `✅ Utilisateur <code>${target}</code> banni${until}${reason ? `\n📝 Motif : ${esc(reason)}` : ""}`);
+  log(`ban ${target} (${parsed.kind}) par owner ${fromId}`);
+}
+
+/**
+ * /subadmin &lt;id&gt; on|off — OWNER uniquement. Met à jour DURABLEMENT
+ * NV_AUTHORIZED_USERS (nv/.env) et l'applique IMMÉDIATEMENT (refreshEnv) :
+ * aucun redémarrage nécessaire.
+ */
+async function handleSubAdminCommand(chatId: number, trimmed: string): Promise<void> {
+  const parts = trimmed.split(/\s+/);
+  const target = parts[1] || "";
+  const action = (parts[2] || "").toLowerCase();
+  if (!/^\d+$/.test(target) || (action !== "on" && action !== "off")) {
+    await api.sendMessage(chatId, "◆ Usage : <b>/subadmin &lt;id&gt; on|off</b>\nExemple : <code>/subadmin 111222333 on</code>");
+    return;
+  }
+  const result = setSubAdmin(Number(target), action === "on");
+  if (!result.ok) {
+    await api.sendMessage(chatId, `⚠️ ${result.error}`);
+    return;
+  }
+  await api.sendMessage(
     chatId,
-    messageId,
-    `${NV_MARK} 🧹 <b>Purge effectuée</b>\n${fmtMB(result.freedMB)} libérés · ${result.deletedCount} élément(s) retiré(s).`,
+    action === "on"
+      ? `✅ <code>${target}</code> est sous-administrateur (${result.count} au total) — effectif immédiatement.`
+      : `✅ <code>${target}</code> n'est plus sous-administrateur (${result.count} restant(s)).`,
   );
-  chat.screen = undefined;
+}
+
+/**
+ * Sous-administrateur on/off : écriture DURABLE dans nv/.env
+ * (NV_AUTHORIZED_USERS) + rechargement à chaud. L'owner est refusé (il est
+ * au-dessus des sous-admins, jamais « rétrogradé » ni listé).
+ */
+export function setSubAdmin(tgId: number, on: boolean): { ok: boolean; error?: string; count: number } {
+  const id = String(Math.floor(Number(tgId)));
+  if (!/^\d+$/.test(id) || id === "0") return { ok: false, error: "Id Telegram invalide.", count: 0 };
+  if (id === String(env.ownerId || "").trim()) {
+    return { ok: false, error: "Le propriétaire a déjà tous les droits (rôle distinct).", count: 0 };
+  }
+  let values: Record<string, string> = {};
+  try {
+    values = readNvEnvFile();
+  } catch {
+    values = {};
+  }
+  const current = parseAuthorizedIds(values.NV_AUTHORIZED_USERS || "", env.ownerId);
+  const next = on ? (current.includes(id) ? current : [...current, id]) : current.filter((x) => x !== id);
+  values.NV_AUTHORIZED_USERS = next.join(",");
+  writeNvEnvFile(values);
+  envMtimeMs = 0; // force le rechargement (mtime seul peut coïncider)
+  refreshEnv();
+  return { ok: true, count: subAdminIds.length };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 9.26 (phase 2) : ⚙️ Paramètres + 📚 Bibliothèque
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function showSettings(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
+/**
+ * 9.53 : les réglages langue/notifications sont GLOBAUX (tous les
+ * utilisateurs) — leurs boutons ne sont proposés qu'aux ADMIN et l'action
+ * reste vérifiée côté serveur (handleCallback setlang/notify). Le clavier
+ * reste un réglage PERSONNEL (par chat) : ouvert à tous.
+ */
+async function showSettings(chatId: number, chat: NvChatSession, messageId?: number, fromId?: number): Promise<void> {
   const lang = rtConfig.defaultLang === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR";
   const notify = rtConfig.notify ? "🔔 Activées" : "🔕 Désactivées";
+  const admin = fromId != null && isAdmin(fromId);
   const text =
     `${NV_MARK} ⚙️ <b>Paramètres</b>\n\n` +
     `🌐 Langue par défaut : <b>${lang}</b>\n` +
     `🔔 Notifications de suivi : <b>${notify}</b>\n` +
-    `⌨️ Clavier de navigation : <i>masquable ci-dessous</i>\n\n` +
-    `<i>Le clavier se ré-affiche avec /start.</i>`;
-  const rows: TgButton[][] = [
-    [
+    `⌨️ Clavier de navigation : <i>masquable ci-dessous</i>\n` +
+    (admin ? "" : "\n<i>🌐/🔔 : réglages globaux — administrateurs uniquement.</i>\n") +
+    `\n<i>Le clavier se ré-affiche avec /start.</i>`;
+  const rows: TgButton[][] = [];
+  if (admin) {
+    rows.push([
       { text: "🇫🇷 VF", callback_data: encodeCb({ scope: "setlang", lang: "VF" }) },
       { text: "🇯🇵 VOSTFR", callback_data: encodeCb({ scope: "setlang", lang: "VOSTFR" }) },
-    ],
-    [
+    ]);
+    rows.push([
       { text: rtConfig.notify ? "🔕 Désactiver les notifications" : "🔔 Activer les notifications", callback_data: encodeCb({ scope: "notify" }) },
-    ],
-    [{ text: "⌨️ Masquer le clavier", callback_data: encodeCb({ scope: "hidekb" }) }],
-    [{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }],
-  ];
+    ]);
+  }
+  rows.push([{ text: "⌨️ Masquer le clavier", callback_data: encodeCb({ scope: "hidekb" }) }]);
+  rows.push([{ text: "◆ Menu", callback_data: encodeCb({ scope: "menu" }) }]);
   if (messageId) await editScreen(chatId, chat, messageId, text, rows);
   else await sendScreen(chatId, chat, text, rows);
 }
@@ -1496,7 +1873,12 @@ async function showSettings(chatId: number, chat: NvChatSession, messageId?: num
 async function showLibrary(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
   const favCount = listFavorites(chatId).length;
   const watchCount = listWatch().filter((e) => e.chatId === chatId).length;
-  const history = listHistory();
+  // 9.53 : comptage SCOPÉ au chat (recherches/consultés) comme les lots.
+  const history = {
+    searches: searchesOf(chatId),
+    views: viewsOf(chatId),
+    downloads: listDownloadHistory(chatId),
+  };
   const stats = nvDeliveryStats();
   const text =
     `${NV_MARK} 📚 <b>Bibliothèque</b>\n` +
@@ -1587,7 +1969,12 @@ async function showFavorites(chatId: number, chat: NvChatSession, page: number, 
 async function showProfile(chatId: number, chat: NvChatSession, messageId?: number): Promise<void> {
   const favCount = listFavorites(chatId).length;
   const watch = listWatch().filter((e) => e.chatId === chatId);
-  const history = listHistory();
+  // 9.53 : profil SCOPÉ au chat (recherches/consultés), comme le reste.
+  const history = {
+    searches: searchesOf(chatId),
+    views: viewsOf(chatId),
+    downloads: listDownloadHistory(chatId),
+  };
   const stats = nvDeliveryStats();
   const lines: string[] = [`${NV_MARK} 👤 <b>Mon profil</b>`, ""];
   lines.push(kv("⭐", `${favCount} favori(s)`));
@@ -1674,7 +2061,7 @@ async function showTrends(chatId: number, chat: NvChatSession, page: number, mes
   else await sendScreen(chatId, chat, text, rows);
 }
 
-async function randomPick(chatId: number, chat: NvChatSession): Promise<void> {
+async function randomPick(chatId: number, chat: NvChatSession, fromId?: number): Promise<void> {
   const pool: TrendEntry[] = await fetchTrending();
   if (pool.length === 0) {
     await api.sendMessage(
@@ -1690,7 +2077,7 @@ async function randomPick(chatId: number, chat: NvChatSession): Promise<void> {
   chat.randomPulse = true;
   chat.posterUrl = entry.posterUrl ?? undefined; // connue de la page — zéro requête
   log(`random : ${entry.title}${entry.status ? ` (${entry.status})` : ""}`);
-  await selectAnime(chatId, chat, { title: entry.title, url: entry.url });
+  await selectAnime(chatId, chat, { title: entry.title, url: entry.url }, undefined, undefined, fromId);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1859,8 +2246,13 @@ async function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<
  * best-effort borné (2,2 s, 6 titres, page 1 uniquement).
  */
 async function handleInlineQuery(queryId: string, fromId: number, query: string, offset: string): Promise<void> {
-  if (!isOwnerFrom(fromId, env.ownerId)) {
-    await api.answerInlineQuery(queryId, []); // bot privé : aucune fuite
+  // 9.53 (multi-utilisateurs) : le mode inline est ouvert à tous les
+  // utilisateurs NON BANNIS (les guests y accèdent comme aux autres
+  // fonctionnalités normales). Un banni reçoit une réponse vide — aucune
+  // fuite, aucun message d'erreur qui confirmerait son statut.
+  refreshEnv();
+  if (fromId && isUserBanned(fromId, Date.now())) {
+    await api.answerInlineQuery(queryId, []);
     return;
   }
   const q = query.trim().slice(0, 80);
@@ -1964,13 +2356,19 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
 const HIST_PER_TAB = 8;
 
 async function showHistory(chatId: number, chat: NvChatSession, tab: HistoryTab, messageId?: number, confirmClear = false): Promise<void> {
-  const history = listHistory();
+  // 9.53 : onglets SCOPÉS au chat (recherches/consultés aussi — un autre
+  // utilisateur ne voit plus les entrées du demandeur).
+  const history = {
+    searches: searchesOf(chatId),
+    views: viewsOf(chatId),
+    downloads: listDownloadHistory(chatId),
+  };
   // 9.51 (audit F7) : le compteur « Lots » est SCOPÉ au chat comme la
   // liste (avant : total global ≠ liste affichée).
   const tabs: { id: HistoryTab; label: string; count: number }[] = [
     { id: "search", label: "🔎 Recherches", count: history.searches.length },
     { id: "view", label: "👁 Consultés", count: history.views.length },
-    { id: "dl", label: "⬇️ Lots", count: listDownloadHistory(chatId).length },
+    { id: "dl", label: "⬇️ Lots", count: history.downloads.length },
   ];
   const safeTab = tabs.some((t) => t.id === tab) ? tab : "view";
   chat.histTab = safeTab;
@@ -2132,7 +2530,17 @@ const BOT_COMMANDS: { command: string; description: string }[] = [
   { command: "ping", description: "◆ Test" },
 ];
 
-async function sendHelp(chatId: number): Promise<void> {
+async function sendHelp(chatId: number, fromId?: number): Promise<void> {
+  const role = fromId != null ? roleOfFrom(fromId) : "guest";
+  const adminLines =
+    role === "guest"
+      ? ""
+      : `\n<b>Administration</b>\n` +
+        `👥 /users — utilisateurs · /userinfo &lt;id&gt; — fiche\n` +
+        `📊 /stats — statistiques du bot` +
+        (role === "owner"
+          ? `\n🛡️ /ban &lt;id&gt; [durée] [motif] · /unban &lt;id&gt; — bannissements\n👥 /subadmin &lt;id&gt; on|off — sous-admins\n🗑️ /purgeall — purge globale du coffre`
+          : "");
   await api.sendMessage(
     chatId,
     `${NV_MARK} <b>Mode d'emploi</b>\n\n` +
@@ -2140,15 +2548,17 @@ async function sendHelp(chatId: number): Promise<void> {
       `1️⃣ Écris le nom d'un animé — <b>langue par défaut : ${rtConfig.defaultLang === "VF" ? "🇫🇷 VF" : "🇯🇵 VOSTFR"}</b> (bascule possible aux écrans saisons).\n` +
       `2️⃣ Choisis les épisodes dans la grille (sélection multiple, <b>Tout</b>, <b>Plage</b> 1-12).\n` +
       `3️⃣ Choisis la qualité — chaque épisode arrive <b>dès qu'il est prêt</b> (lien 30 min).\n` +
-      `4️⃣ L'étiquette qualité est <b>vérifiée sur le fichier livré</b>, corrigée si la source ment.\n\n` +
-      `Commandes : /etat · /purge · /annuler`,
+      `4️⃣ L'étiquette qualité est <b>vérifiée sur le fichier livré</b>, corrigée si la source ment.\n` +
+      `\n🧹 /purge supprime TES fichiers du coffre (jamais ceux des autres).` +
+      `\nCommandes : /etat · /purge · /annuler${adminLines}`,
   );
 }
 
-async function handleMessage(chatId: number, text: string): Promise<void> {
+async function handleMessage(chatId: number, text: string, fromId: number): Promise<void> {
   const trimmed = text.trim();
   const chat = sessionsOf(chatId);
   const cmd = trimmed.split(/[\s@]/)[0].toLowerCase();
+  const role = roleOfFrom(fromId);
 
   // 9.26 (phase 2) : boutons du CLAVIER PERMANENT — la navigation principale.
   // Chaque bouton est un message texte : on route AVANT tout le reste. La
@@ -2157,7 +2567,7 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
   switch (trimmed) {
     case "🔎 Rechercher": {
       // 9.32 : raccourcis des recherches récentes (faits réels de l'historique).
-      const recent = listHistory().searches.slice(0, 6);
+      const recent = searchesOf(chatId).slice(0, 6);
       if (recent.length === 0) {
         await api.sendMessage(chatId, "🔎 Envoie le <b>nom de l'animé</b> à chercher :");
         return;
@@ -2175,7 +2585,7 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
       await showTrends(chatId, chat, 0);
       return;
     case "🎲 Random":
-      await randomPick(chatId, chat);
+      await randomPick(chatId, chat, fromId);
       return;
     case "📚 Bibliothèque":
       await showLibrary(chatId, chat);
@@ -2187,10 +2597,10 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
       await showStatus(chatId, chat);
       return;
     case "⚙️ Paramètres":
-      await showSettings(chatId, chat);
+      await showSettings(chatId, chat, undefined, fromId);
       return;
     case "❔ Aide":
-      await sendHelp(chatId);
+      await sendHelp(chatId, fromId);
       return;
   }
 
@@ -2205,10 +2615,10 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
     })();
     if (payload && payload !== "inline" && /^[a-z0-9-]{2,60}$/i.test(payload)) {
       const url = `${samaOrigin().replace(/\/?$/, "/")}catalogue/${payload.toLowerCase()}/`;
-      await selectAnime(chatId, chat, { title: slugToTitle(payload.toLowerCase()), url });
+      await selectAnime(chatId, chat, { title: slugToTitle(payload.toLowerCase()), url }, undefined, undefined, fromId);
       return;
     }
-    await showMenu(chatId, chat);
+    await showMenu(chatId, chat, undefined, fromId);
     // Accès rapide au mode inline : bouton switch_inline (ouvre le sélecteur
     // de conversation avec @nv_bot pré-rempli). Un message de plus, uniquement
     // à /start — clavier de réponse et clavier inline ne se mélangent pas.
@@ -2224,7 +2634,7 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
     return;
   }
   if (cmd === "/aide" || cmd === "/help") {
-    await sendHelp(chatId);
+    await sendHelp(chatId, fromId);
     return;
   }
   if (cmd === "/etat" || cmd === "/status") {
@@ -2232,7 +2642,84 @@ async function handleMessage(chatId: number, text: string): Promise<void> {
     return;
   }
   if (cmd === "/purge") {
-    await showPurgeConfirm(chatId, chat);
+    // 9.53 : purge PERSONNELLE — fichiers du coffre attribués au DEMANDEUR
+    // (owner, sous-admin ou guest : même règle, mêmes protections).
+    await showPurgeConfirm(chatId, chat, fromId);
+    return;
+  }
+  if (cmd === "/purgeall") {
+    // 9.53 : purge GLOBALE — OWNER UNIQUEMENT (vérifié côté serveur, un
+    // sous-admin ou un guest qui tape la commande est refusé FRANCHEMENT).
+    if (role !== "owner") {
+      await api.sendMessage(chatId, "⛔ /purgeall est réservée au propriétaire — /purge ne supprime que TES fichiers.");
+      return;
+    }
+    await showPurgeAllConfirm(chatId, chat);
+    return;
+  }
+  if (cmd === "/stats") {
+    if (role === "guest") {
+      await api.sendMessage(chatId, "⛔ Statistiques réservées aux administrateurs.");
+      return;
+    }
+    await showAdminStats(chatId, chat);
+    return;
+  }
+  if (cmd === "/users") {
+    if (role === "guest") {
+      await api.sendMessage(chatId, "⛔ Liste des utilisateurs réservée aux administrateurs.");
+      return;
+    }
+    await showUserList(chatId, chat, 0);
+    return;
+  }
+  if (cmd === "/userinfo") {
+    if (role === "guest") {
+      await api.sendMessage(chatId, "⛔ Fiche utilisateur réservée aux administrateurs.");
+      return;
+    }
+    const target = Number(trimmed.split(/\s+/)[1]);
+    if (!/^\d+$/.test(String(trimmed.split(/\s+/)[1] || ""))) {
+      await api.sendMessage(chatId, "◆ Usage : <b>/userinfo &lt;id Telegram&gt;</b> (id numérique, cf. /users).");
+      return;
+    }
+    await showUserCard(chatId, chat, target);
+    return;
+  }
+  if (cmd === "/ban") {
+    if (role !== "owner") {
+      await api.sendMessage(chatId, "⛔ Le bannissement est réservé au propriétaire.");
+      return;
+    }
+    await handleBanCommand(chatId, trimmed, fromId);
+    return;
+  }
+  if (cmd === "/unban") {
+    if (role !== "owner") {
+      await api.sendMessage(chatId, "⛔ Le débannissement est réservé au propriétaire.");
+      return;
+    }
+    const target = trimmed.split(/\s+/)[1] || "";
+    if (!/^\d+$/.test(target)) {
+      await api.sendMessage(chatId, "◆ Usage : <b>/unban &lt;id Telegram&gt;</b>");
+      return;
+    }
+    const result = unbanUser(Number(target), [env.ownerId]);
+    await api.sendMessage(
+      chatId,
+      result.ok
+        ? `✅ Utilisateur ${target} débanni.`
+        : `⚠️ ${result.error}`,
+    );
+    if (result.ok) log(`unban ${target} par owner ${fromId}`);
+    return;
+  }
+  if (cmd === "/subadmin") {
+    if (role !== "owner") {
+      await api.sendMessage(chatId, "⛔ La gestion des sous-administrateurs est réservée au propriétaire.");
+      return;
+    }
+    await handleSubAdminCommand(chatId, trimmed);
     return;
   }
   if (cmd === "/annuler" || cmd === "/cancel") {
@@ -2286,13 +2773,19 @@ if (chat.awaitRange) {
   // interceptés.
   const direct = parseDirectRequest(trimmed);
   if (direct) {
-    await runDirectDownload(chatId, chat, direct);
+    await runDirectDownload(chatId, chat, direct, fromId);
     return;
   }
-  await startSearch(chatId, trimmed.slice(0, 80));
+  await startSearch(chatId, trimmed.slice(0, 80), fromId);
 }
 
-async function handleCallback(chatId: number, messageId: number, data: string, callbackId: string): Promise<void> {
+/**
+ * 9.53 : les callbacks portent l'identité du CLIQUEUR (from.id) — chaque
+ * action sensible est vérifiée CÔTÉ SERVEUR (banni refusé en amont par
+ * dispatchUpdate ; admin/owner vérifiés ici — un callback forgé ou un bouton
+ * residual d'un ancien message ne contourne JAMAIS les permissions).
+ */
+async function handleCallback(chatId: number, messageId: number, data: string, callbackId: string, fromId: number): Promise<void> {
   const cb = decodeCb(data);
   if (!cb) {
     await api.answerCallbackQuery(callbackId);
@@ -2306,7 +2799,7 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         const chosen = results[cb.index];
         if (chosen) {
           await api.answerCallbackQuery(callbackId);
-          await selectAnime(chatId, chat, { title: chosen.title, url: chosen.url });
+          await selectAnime(chatId, chat, { title: chosen.title, url: chosen.url }, undefined, undefined, fromId);
         } else {
           await api.answerCallbackQuery(callbackId, "Résultat expiré — refais ta recherche");
         }
@@ -2357,13 +2850,13 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         return;
       case "dl":
         await api.answerCallbackQuery(callbackId, "Lot lancé");
-        await startBatch(chatId, chat, cb.quality, messageId);
+        await startBatch(chatId, chat, cb.quality, messageId, fromId);
         return;
       case "back":
         await api.answerCallbackQuery(callbackId);
         if (cb.to === "res") {
           if ((chat.novabox?.searchResults ?? []).length > 1) await startSearch(chatId, chat.novabox?.userSearchQuery || "anime");
-          else await showMenu(chatId, chat, messageId);
+          else await showMenu(chatId, chat, messageId, fromId);
         } else if (cb.to === "lang" || cb.to === "sez") {
           await showSeasons(chatId, chat);
         } else {
@@ -2372,7 +2865,7 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         return;
       case "menu":
         await api.answerCallbackQuery(callbackId);
-        await showMenu(chatId, chat, messageId);
+        await showMenu(chatId, chat, messageId, fromId);
         return;
       case "status":
         await api.answerCallbackQuery(callbackId);
@@ -2380,11 +2873,29 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         return;
       case "purge":
         await api.answerCallbackQuery(callbackId);
-        await showPurgeConfirm(chatId, chat, messageId);
+        await showPurgeConfirm(chatId, chat, fromId, messageId);
         return;
       case "purge!":
         await api.answerCallbackQuery(callbackId, "Purge…");
-        await runPurge(chatId, chat, messageId);
+        await runPurge(chatId, chat, messageId, fromId);
+        return;
+      case "purgeall":
+        // OWNER uniquement — un callback forgé par un autre utilisateur est
+        // refusé ICI, côté serveur (le bouton n'est même pas affiché ailleurs).
+        if (!isOwner(fromId)) {
+          await api.answerCallbackQuery(callbackId, "⛔ Réservé au propriétaire");
+          return;
+        }
+        await api.answerCallbackQuery(callbackId);
+        await showPurgeAllConfirm(chatId, chat, messageId);
+        return;
+      case "purgeall!":
+        if (!isOwner(fromId)) {
+          await api.answerCallbackQuery(callbackId, "⛔ Réservé au propriétaire");
+          return;
+        }
+        await api.answerCallbackQuery(callbackId, "Purge globale…");
+        await runPurgeAll(chatId, messageId, fromId);
         return;
       case "keyboard":
         await api.answerCallbackQuery(callbackId);
@@ -2396,19 +2907,28 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         return;
       case "settings":
         await api.answerCallbackQuery(callbackId);
-        await showSettings(chatId, chat, messageId);
+        await showSettings(chatId, chat, messageId, fromId);
         return;
       case "setlang":
+        // 9.53 : réglage GLOBAL (tous les utilisateurs) → admins seulement.
+        if (!isAdmin(fromId)) {
+          await api.answerCallbackQuery(callbackId, "⛔ Réglage global — administrateurs uniquement");
+          return;
+        }
         rtConfig.defaultLang = cb.lang;
         saveSettings(rtConfig);
         await api.answerCallbackQuery(callbackId, `Langue par défaut : ${cb.lang}`);
-        await showSettings(chatId, chat, messageId);
+        await showSettings(chatId, chat, messageId, fromId);
         return;
       case "notify":
+        if (!isAdmin(fromId)) {
+          await api.answerCallbackQuery(callbackId, "⛔ Réglage global — administrateurs uniquement");
+          return;
+        }
         rtConfig.notify = !rtConfig.notify;
         saveSettings(rtConfig);
         await api.answerCallbackQuery(callbackId, rtConfig.notify ? "Notifications activées" : "Notifications désactivées");
-        await showSettings(chatId, chat, messageId);
+        await showSettings(chatId, chat, messageId, fromId);
         return;
       case "library":
         await api.answerCallbackQuery(callbackId);
@@ -2424,7 +2944,7 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         return;
       case "random":
         await api.answerCallbackQuery(callbackId, "🎲 Autre pioche…");
-        await randomPick(chatId, chat);
+        await randomPick(chatId, chat, fromId);
         return;
       case "watch": {
         const target = watchTargetOf(chat);
@@ -2460,7 +2980,7 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         await api.answerCallbackQuery(callbackId);
         if (entry) {
           // La fiche s'ouvre dans la LANGUE du suivi.
-          await selectAnime(chatId, chat, { title: entry.title, url: entry.url }, entry.lang);
+          await selectAnime(chatId, chat, { title: entry.title, url: entry.url }, entry.lang, undefined, fromId);
         } else {
           await api.sendMessage(chatId, "◆ Ce suivi n'existe plus — affiche 🔔 Mes suivis à nouveau.");
         }
@@ -2531,7 +3051,7 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
       case "favopen": {
         const entry = chat.favSnapshot?.[cb.index];
         await api.answerCallbackQuery(callbackId);
-        if (entry) await selectAnime(chatId, chat, { title: entry.title, url: entry.url }, entry.lang);
+        if (entry) await selectAnime(chatId, chat, { title: entry.title, url: entry.url }, entry.lang, undefined, fromId);
         else await api.sendMessage(chatId, "◆ Favori expiré — réaffiche la liste.");
         return;
       }
@@ -2571,7 +3091,7 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         // VIEUX boutons restent cliquables — dégradation gracieuse).
         const entry = cb.at != null ? findViewByAt(cb.at) : listHistory().views[cb.index ?? -1];
         await api.answerCallbackQuery(callbackId);
-        if (entry) await selectAnime(chatId, chat, { title: entry.title, url: entry.url });
+        if (entry) await selectAnime(chatId, chat, { title: entry.title, url: entry.url }, undefined, undefined, fromId);
         else await api.sendMessage(chatId, "◆ Entrée d'historique expirée.");
         return;
       }
@@ -2605,9 +3125,11 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         return;
       case "histclear!": {
         // L'onglet courant est porté par le callback « hist » précédent ;
-        // on efface les TROIS onglets (confirmation explicite « tout »).
-        clearHistory("all");
-        await api.answerCallbackQuery(callbackId, "Historique effacé");
+        // on efface les TROIS onglets. 9.53 : effacement SCOPÉ au chat du
+        // demandeur — les entrées des autres utilisateurs survivent.
+        const cleared = clearHistoryOf(chatId);
+        const total = cleared.views + cleared.searches + cleared.downloads;
+        await api.answerCallbackQuery(callbackId, total > 0 ? `${total} entrée(s) effacée(s)` : "Rien à effacer");
         await showHistory(chatId, chat, "view", messageId);
         return;
       }
@@ -2628,9 +3150,27 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         await api.answerCallbackQuery(callbackId, `Relance de ${retry.episodes.length} épisode(s)…`);
         chat.selected = new Set(retry.episodes);
         chat.retryFailed = undefined;
-        await startBatch(chatId, chat, retry.quality);
+        await startBatch(chatId, chat, retry.quality, undefined, fromId);
         return;
       }
+      case "userlist":
+      case "userpage":
+        // 9.53 : navigation ADMIN — re-vérifiée ici (bouton forgé = refus).
+        if (!isAdmin(fromId)) {
+          await api.answerCallbackQuery(callbackId, "⛔ Réservé aux administrateurs");
+          return;
+        }
+        await api.answerCallbackQuery(callbackId);
+        await showUserList(chatId, chat, cb.scope === "userpage" ? cb.page : 0, messageId);
+        return;
+      case "userstats":
+        if (!isAdmin(fromId)) {
+          await api.answerCallbackQuery(callbackId, "⛔ Réservé aux administrateurs");
+          return;
+        }
+        await api.answerCallbackQuery(callbackId);
+        await showAdminStats(chatId, chat, messageId);
+        return;
       case "cancel":
         sessions.delete(chatId);
         await api.editMessageText(chatId, messageId, "◆ Fermé — le nom d'un animé suffit pour relancer.");
@@ -2661,6 +3201,45 @@ const server = startBotServer({
   recentJobs: nvRecentJobs,
   listTempRecords,
   log,
+  // 9.53 : User Manager — les actions passent par le serveur interne
+  // (127.0.0.1), proxifié par le SUPERVISEUR derrière SA session owner.
+  // Toutes les vérifications de rôle/propriétaire sont refaites ICI.
+  userManager: {
+    listUsers: () => {
+      const records = listTempRecords();
+      return userViews(env.ownerId, subAdminIds).map((u) => {
+        const mine = records.filter((r) => r.ownerTgId === u.tgId);
+        return {
+          ...u,
+          favorites: countFavoritesOf(u.tgId),
+          watch: countWatchOf(u.tgId),
+          tempFiles: {
+            count: mine.length,
+            mb: Math.round(mine.reduce((acc, r) => acc + (r.sizeMB || 0), 0) * 10) / 10,
+            active: mine.filter((r) => jobIsActive(r.jobId)).length,
+          },
+        };
+      });
+    },
+    ban: (tgId, kind, minutes, reason) => {
+      // Le propriétaire ne peut pas être banni (vérifié dans banUser).
+      const until = kind === "temp" && minutes ? Date.now() + minutes * 60_000 : undefined;
+      return banUser(tgId, { kind, since: Date.now(), ...(until ? { until } : {}), ...(reason ? { reason } : {}), by: Number(env.ownerId) || undefined }, [env.ownerId]);
+    },
+    unban: (tgId) => unbanUser(tgId, [env.ownerId]),
+    subadmin: (tgId, on) => setSubAdmin(tgId, on),
+    wipe: (tgId) => {
+      const result = wipeUserPersonalData(tgId, [env.ownerId], {
+        removeFavoritesOf,
+        removeWatchOf,
+        wipeHistoryOf,
+      });
+      // La session mémoire du chat privé de l'utilisateur est fermée aussi
+      // (données volatiles de navigation — rien de persistant).
+      sessions.delete(tgId);
+      return { ok: true, report: result as unknown as Record<string, unknown> };
+    },
+  },
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2712,7 +3291,9 @@ async function connectForever(): Promise<void> {
     }
     if (me) {
       botUsername = me.username ?? "";
-      log(`bot Telegram connecté : @${botUsername || "?"} (owner ${env.ownerId})`);
+      log(
+        `bot Telegram connecté : @${botUsername || "?"} (owner ${env.ownerId} · ${subAdminIds.length} sous-admin(s) · accès public, bannis refusés)`,
+      );
       return;
     }
     log(`getMe indisponible : ${reason} — nouvel essai dans ${Math.round(delay / 1000)} s`);
@@ -2816,7 +3397,9 @@ function enqueueChatTask(chatId: number, task: () => Promise<void>): void {
     } catch (e: any) {
       log(`erreur update : ${String(e?.message || e)}`);
     } finally {
-      chatPendingCount.set(chatId, Math.max(0, (chatPendingCount.get(chatId) ?? 1) - 1));
+      const rest = Math.max(0, (chatPendingCount.get(chatId) ?? 1) - 1);
+      if (rest === 0) chatPendingCount.delete(chatId); // 9.53 : pas de fuite par chat
+      else chatPendingCount.set(chatId, rest);
     }
   };
   const next = prev.then(run, run);
@@ -2844,10 +3427,21 @@ function isDuplicateLaunch(chatId: number, data: string): boolean {
   return Boolean(last && last.data === data && now - last.at < 1200);
 }
 
-let nonOwnerSeen = 0;
-let nonOwnerLastLogAt = 0;
+let bannedSeen = 0;
+let bannedLastLogAt = 0;
 
+/**
+ * 9.53 (multi-utilisateurs) : LA PORTE du bot.
+ *   - OWNER / sous-admins / guests : tous servis (fonctionnalités normales) ;
+ *   - BANNIS (temporaire non expiré ou permanent) : refusés AVANT tout
+ *     traitement — message, callback, inline — vérification SERVEUR, jamais
+ *     un simple masquage de boutons. Le bannissement survit aux
+ *     redémarrages (nv/data/users.json) et expire automatiquement.
+ * L'identité observée (prénom/username) alimente le registre (User Manager) ;
+ *     les utilisateurs inconnus (chats de service) restent ignorés.
+ */
 function dispatchUpdate(update: TgUpdate): void {
+  refreshEnv(); // rôles à chaud (NV_AUTHORIZED_USERS modifié sans redémarrage)
   if (update.inline_query) {
     const q = update.inline_query;
     runGuarded("inline", () =>
@@ -2855,23 +3449,25 @@ function dispatchUpdate(update: TgUpdate): void {
     );
     return;
   }
-  const fromId = update.message?.from?.id ?? update.callback_query?.from?.id;
+  const from = update.message?.from ?? update.callback_query?.from;
+  const fromId = from?.id;
   const chatId = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
-  if (!isOwnerFrom(fromId, env.ownerId) || chatId == null) {
-    // 9.51 (audit P-4) : un bot public est scanné en continu — une ligne par
-    // update faisait tourner le ring buffer (600 lignes) en quelques minutes
-    // et noyait les VRAIES lignes. Compteur + fenêtre 60 s.
-    if (fromId != null) {
-      nonOwnerSeen += 1;
-      const now = Date.now();
-      if (now - nonOwnerLastLogAt > 60_000) {
-        log(`ignoré : ${nonOwnerSeen} update(s) non-owner en 60 s (bot privé)`);
-        nonOwnerSeen = 0;
-        nonOwnerLastLogAt = now;
-      }
+  if (fromId == null || chatId == null) return; // identité inconnue : ignoré
+  const ban = isUserBanned(fromId, Date.now());
+  if (ban) {
+    // 9.51 (audit P-4, conservé) : un bot public est scanné en continu —
+    // une ligne par update noyait le ring buffer. Compteur + fenêtre 60 s.
+    bannedSeen += 1;
+    const now = Date.now();
+    if (now - bannedLastLogAt > 60_000) {
+      const remaining = ban.until ? ` — expire ${new Date(ban.until).toISOString()}` : " — permanent";
+      log(`refusé : ${bannedSeen} update(s) d'utilisateur(s) banni(s) en 60 s${remaining}`);
+      bannedSeen = 0;
+      bannedLastLogAt = now;
     }
     return;
   }
+  touchUser(from ?? { id: fromId }); // registre (identité + activité, throttlé)
   if (update.callback_query?.data) {
     const cb = update.callback_query;
     const data: string = cb.data || "";
@@ -2881,12 +3477,12 @@ function dispatchUpdate(update: TgUpdate): void {
       return;
     }
     enqueueChatTask(chatId, () =>
-      handleCallback(chatId, cb.message?.message_id ?? 0, data, cb.id),
+      handleCallback(chatId, cb.message?.message_id ?? 0, data, cb.id, fromId),
     );
     return;
   }
   if (update.message?.text) {
-    enqueueChatTask(chatId, () => handleMessage(chatId, update.message!.text!));
+    enqueueChatTask(chatId, () => handleMessage(chatId, update.message!.text!, fromId));
   }
 }
 

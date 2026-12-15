@@ -73,6 +73,12 @@ export interface NvBatchParams {
   episodeNumbers: number[];
   episodes: Record<number, string[]>;
   labels?: Record<number, { host: string; language: string }>;
+  /**
+   * 9.53 : id Telegram du demandeur (from.id) — chaque fichier livré est
+   * attribué à CE propriétaire (purge personnelle filtrée). Absent sur les
+   * lots lancés avant 9.53 : attribution inconnue → purge globale seulement.
+   */
+  ownerTgId?: number;
 }
 
 export interface NvBatchDeps {
@@ -112,6 +118,80 @@ export function nvPurge(): { deletedCount: number; freedMB: number } {
   const zip = cleanupExpiredZipFiles();
   const freedMB = (result.deletedBytes + zip.freedBytes) / 1048576;
   return { deletedCount: result.deletedCount + zip.cleanedFiles, freedMB: Math.round(freedMB * 10) / 10 };
+}
+
+/**
+ * 9.53 : ids des jobs de lot EN COURS (fichiers en vol — une purge ne doit
+ * jamais saboter un téléchargement actif, cf. spec purge §4).
+ */
+function activeJobIds(): Set<string> {
+  return new Set(
+    getAllBatchJobs()
+      .filter((j) => j.status === "downloading" || j.status === "packaging")
+      .map((j) => j.id),
+  );
+}
+
+export interface NvPurgeReport {
+  deletedCount: number;
+  freedMB: number;
+  failedCount: number;
+  /** Fichiers du demandeur épargnés : leur lot est encore en cours. */
+  activeSkipped: number;
+  /** Fichiers attribués à d'autres utilisateurs (jamais touchés ici). */
+  othersCount: number;
+  /** Fichiers sans propriétaire identifiable (pré-9.53) — purge globale seulement. */
+  unknownCount: number;
+}
+
+/**
+ * 9.53 — PURGE PERSONNELLE (/purge) : supprime UNIQUEMENT les fichiers du
+ * coffre attribués au demandeur (ownerTgId = from.id). Les fichiers des
+ * autres utilisateurs, les fichiers sans propriétaire identifiable et ceux
+ * d'un lot EN COURS sont épargnés (comptés honnêtement dans le rapport).
+ */
+export function nvPurgeOwnedBy(ownerTgId: number): NvPurgeReport {
+  const active = activeJobIds();
+  const records = listTempRecords();
+  const mine = records.filter((r) => r.ownerTgId === Math.floor(Number(ownerTgId)));
+  const mineActive = mine.filter((r) => r.jobId && active.has(r.jobId));
+  const minePurgeable = mine.filter((r) => !(r.jobId && active.has(r.jobId)));
+  const othersCount = records.filter((r) => r.ownerTgId !== undefined && r.ownerTgId !== Math.floor(Number(ownerTgId))).length;
+  const unknownCount = records.filter((r) => r.ownerTgId === undefined).length;
+  const result = purgeTempRecords(minePurgeable.map((r) => r.token));
+  return {
+    deletedCount: result.deletedCount,
+    freedMB: Math.round((result.deletedBytes / 1048576) * 10) / 10,
+    failedCount: result.failedCount,
+    activeSkipped: mineActive.length,
+    othersCount,
+    unknownCount,
+  };
+}
+
+/**
+ * 9.53 — PURGE GLOBALE (/purgeall, OWNER uniquement) : tous les fichiers du
+ * coffre (tous propriétaires, y compris les sans-propriétaire pré-9.53) SAUF
+ * ceux d'un lot en cours, puis le nettoyage global habituel (expirés,
+ * orphelins, débris — cf. cleanupExpiredZipFiles, inchangé).
+ */
+export function nvPurgeAll(): NvPurgeReport & { sweptCount: number } {
+  const active = activeJobIds();
+  const records = listTempRecords();
+  const purgeable = records.filter((r) => !(r.jobId && active.has(r.jobId)));
+  const activeSkipped = records.length - purgeable.length;
+  const result = purgeTempRecords(purgeable.map((r) => r.token));
+  const zip = cleanupExpiredZipFiles();
+  const freedBytes = result.deletedBytes + zip.freedBytes;
+  return {
+    deletedCount: result.deletedCount + zip.cleanedFiles,
+    freedMB: Math.round((freedBytes / 1048576) * 10) / 10,
+    failedCount: result.failedCount,
+    activeSkipped,
+    othersCount: 0,
+    unknownCount: 0,
+    sweptCount: zip.cleanedFiles,
+  };
 }
 
 export function nvDeliveryStats(): { totalMB: number; links: number } {
@@ -172,7 +252,7 @@ export async function runNvEpisode(
           honestLabel = realCache;
         }
       } catch {}
-      const rec = registerTempDownload(cached.filePath, filename, { noCopy: true, jobId });
+      const rec = registerTempDownload(cached.filePath, filename, { noCopy: true, jobId, ownerTgId: params.ownerTgId });
       updateEpisodeProgress(jobId, epNum, {
         status: "completed",
         progressPercent: 100,
@@ -258,14 +338,14 @@ export async function runNvEpisode(
     const cachedNow = lookupMediaReuse(reuseKey);
     if (cachedNow) {
       try {
-        tempDownload = registerTempDownload(cachedNow.filePath, finalFilename, { noCopy: true, jobId });
+        tempDownload = registerTempDownload(cachedNow.filePath, finalFilename, { noCopy: true, jobId, ownerTgId: params.ownerTgId });
         console.warn(`[nv] 🗄️ Coffre de livraison plein — ép. ${epNum} servi sans copie depuis le cache.`);
       } catch {}
     }
   }
   if (!tempDownload) {
     try {
-      tempDownload = registerTempDownload(localPath, finalFilename, { moveFile: true, jobId });
+      tempDownload = registerTempDownload(localPath, finalFilename, { moveFile: true, jobId, ownerTgId: params.ownerTgId });
     } catch (err: any) {
       // Différé honnête — jamais « refusé par la source » (9.18yyy).
       if (fs.existsSync(localPath)) {

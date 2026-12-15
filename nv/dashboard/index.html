@@ -344,6 +344,46 @@
 
   .action-row { display: flex; flex-wrap: wrap; gap: 10px; }
 
+  /* ── User Manager (9.53) ────────────────────────────────────────── */
+  .um-toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; align-items: center; }
+  .um-toolbar input[type="text"], .um-toolbar input[type="number"], .um-toolbar select {
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 8px 11px; font-size: 13px; font-family: inherit; min-width: 0;
+  }
+  .um-toolbar input[type="text"] { flex: 1 1 200px; }
+  .um-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 11px 4px; border-bottom: 1px solid #221B31; cursor: pointer;
+  }
+  .um-row:hover { background: rgba(139, 92, 246, 0.05); }
+  .um-row:last-child { border-bottom: none; }
+  .um-row .grow { flex: 1; min-width: 0; }
+  .um-name { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .um-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+  .um-ids { font-family: var(--mono); font-size: 11.5px; color: var(--text-muted); }
+  .um-pager { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12.5px; color: var(--text-muted); }
+
+  .modal-wrap {
+    position: fixed; inset: 0; z-index: 60;
+    background: rgba(5, 3, 10, 0.72);
+    display: flex; align-items: center; justify-content: center; padding: 20px;
+  }
+  .modal {
+    width: 100%; max-width: 560px; max-height: 88vh; overflow-y: auto;
+    background: var(--surface); border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg); padding: 22px 24px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+  }
+  .modal h3 { margin: 0 0 4px; font-size: 16px; }
+  .modal .sub { color: var(--text-muted); font-size: 12px; margin-bottom: 14px; }
+  .modal .kv-list { display: grid; grid-template-columns: 130px 1fr; gap: 7px 12px; font-size: 12.5px; margin: 10px 0 16px; }
+  .modal .kv-list .k { color: var(--text-faint); }
+  .modal .kv-list .v { color: var(--text); overflow-wrap: anywhere; }
+  .modal .modal-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .modal .field { margin: 10px 0 0; }
+  .modal .field input, .modal .field select { width: 100%; }
+
   .config-flags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 
   /* ── Formulaire d'environnement ─────────────────────────────────── */
@@ -516,6 +556,11 @@
       </div>
       <div class="nav-group">
         <div class="nav-group-label">Exploitation</div>
+        <a class="nav-item" data-view="users" data-tip="Utilisateurs" role="button" tabindex="0">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span class="lbl">Utilisateurs</span>
+          <span class="count" id="navUserCount" hidden>0</span>
+        </a>
         <a class="nav-item" data-view="env" data-tip="Environnement" role="button" tabindex="0">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
           <span class="lbl">Environnement</span>
@@ -610,6 +655,41 @@
           </div>
           <p class="card-note">TTL 30 min glissant (chaque téléchargement repousse l'échéance). Les liens expirés sont purgés côté serveur.</p>
           <div class="list" id="linksList" style="margin-top:10px"><div class="empty">—</div></div>
+        </div>
+      </section>
+
+      <!-- Utilisateurs (User Manager — 9.53) -->
+      <section class="view" id="view-users" aria-label="Utilisateurs">
+        <div class="stats" id="umStats" style="margin-bottom:16px">
+          <div class="stat"><div class="l">Utilisateurs connus</div><div class="v" id="umTotal">—</div><div class="s">ayant utilisé le bot</div></div>
+          <div class="stat"><div class="l">Administrateurs</div><div class="v accent" id="umAdmins">—</div><div class="s" id="umAdminsSub">owner + sous-admins</div></div>
+          <div class="stat"><div class="l">Bannis</div><div class="v bad" id="umBanned">—</div><div class="s">temporaires + permanents</div></div>
+          <div class="stat"><div class="l">Actifs (24 h)</div><div class="v" id="umActive">—</div><div class="s">dernière activité</div></div>
+          <div class="stat"><div class="l">Fichiers au coffre</div><div class="v" id="umTemp">—</div><div class="s" id="umTempSub">attribués aux utilisateurs</div></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>User Manager</h2>
+            <span class="spacer"></span>
+            <button class="btn sm" id="umRefresh">⟳ Rafraîchir</button>
+          </div>
+          <p class="card-note">Rôles résolus depuis NV_OWNER_ID / NV_AUTHORIZED_USERS — consultable ici et modifiable pour les sous-admins. Bannissements et suppression de données : propriétaire uniquement (vérifiés côté serveur).</p>
+          <div class="um-toolbar">
+            <input type="text" id="umSearch" placeholder="Rechercher : id, username, nom…" aria-label="Rechercher un utilisateur">
+            <select id="umRoleFilter" aria-label="Filtrer par rôle">
+              <option value="all">Tous les rôles</option>
+              <option value="owner">👑 Owner</option>
+              <option value="subadmin">🛡️ Sous-admin</option>
+              <option value="guest">👤 Guest</option>
+            </select>
+            <select id="umStatusFilter" aria-label="Filtrer par statut">
+              <option value="all">Tous les statuts</option>
+              <option value="active">Actifs</option>
+              <option value="banned">Bannis</option>
+            </select>
+          </div>
+          <div class="list" id="umList"><div class="empty">Chargement…</div></div>
+          <div class="um-pager" id="umPager"></div>
         </div>
       </section>
 
@@ -711,6 +791,7 @@
     overview: "Vue d'ensemble",
     downloads: "Téléchargements",
     links: "Liens temporaires",
+    users: "Utilisateurs",
     env: "Environnement",
     metrics: "Métriques système",
     logs: "Journaux"
@@ -730,6 +811,7 @@
     $("#viewTitle").textContent = VIEWS[name];
     $("#crumbTxt").textContent = VIEWS[name];
     closeDrawer();
+    if (name === "users") loadUsers();
     if (name === "env" && !envLoaded) loadEnv();
     if (name === "logs") refreshLogs(true);
     if (name === "metrics") refreshMetrics();
@@ -1002,11 +1084,346 @@
   $("#logsRefresh").addEventListener("click", function () { refreshLogs(true); });
   $("#logsTail").addEventListener("change", function () { refreshLogs(true); });
 
+  /* ═══ User Manager (9.53) ═════════════════════════════════════════ */
+  var usersData = null, usersLoading = false;
+  var umFilters = { q: "", role: "all", status: "all" };
+  var umPage = 0;
+  var UM_PER_PAGE = 10;
+
+  function fmtWhen(ts) {
+    var n = Number(ts);
+    if (!isFinite(n) || n <= 0) return "—";
+    var d = new Date(n);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  }
+  function roleTag(role) {
+    if (role === "owner") return el("span", "tag accent", "👑 owner");
+    if (role === "subadmin") return el("span", "tag", "🛡️ sous-admin");
+    return el("span", "tag", "👤 guest");
+  }
+  function statusTag(u) {
+    if (!u.banned) return el("span", "tag ok", "actif");
+    var t = el("span", "tag bad", u.banned.kind === "perm" ? "⛔ banni (perm.)" : "⛔ banni (temp.)");
+    return t;
+  }
+  function userName(u) {
+    var name = (u.firstName || "") + (u.lastName ? " " + u.lastName : "");
+    if (name.trim()) return name.trim();
+    if (u.username) return "@" + u.username;
+    return "Sans nom";
+  }
+
+  function loadUsers(force) {
+    if (usersLoading) return;
+    if (!force && usersData) { renderUsers(); return; }
+    usersLoading = true;
+    api("/api/users").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      usersLoading = false;
+      if (!d || !d.ok || !Array.isArray(d.users)) {
+        var list = $("#umList");
+        clear(list);
+        list.appendChild(el("div", "empty", "User Manager indisponible (bot arrêté ?)"));
+        return;
+      }
+      usersData = d.users;
+      renderUsers();
+    }).catch(function (e) {
+      usersLoading = false;
+      if (String(e && e.message) !== "401") {
+        var list = $("#umList");
+        clear(list);
+        list.appendChild(el("div", "empty", "Chargement impossible (réseau)."));
+      }
+    });
+  }
+
+  function usersFiltered() {
+    if (!usersData) return [];
+    var q = umFilters.q.trim().toLowerCase();
+    return usersData.filter(function (u) {
+      if (umFilters.role !== "all" && u.role !== umFilters.role) return false;
+      var banned = Boolean(u.banned);
+      if (umFilters.status === "banned" && !banned) return false;
+      if (umFilters.status === "active" && banned) return false;
+      if (q) {
+        var hay = (String(u.tgId) + " " + String(u.username || "") + " " + userName(u)).toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    }).sort(function (a, b) { return (b.lastSeenAt || 0) - (a.lastSeenAt || 0); });
+  }
+
+  function renderUsers() {
+    if (!usersData) return;
+    // Tuiles
+    var total = usersData.length;
+    var admins = usersData.filter(function (u) { return u.role === "owner" || u.role === "subadmin"; }).length;
+    var banned = usersData.filter(function (u) { return Boolean(u.banned); }).length;
+    var dayAgo = Date.now() - 86400000;
+    var active = usersData.filter(function (u) { return (u.lastSeenAt || 0) > dayAgo; }).length;
+    var tempCount = 0, tempMB = 0;
+    usersData.forEach(function (u) {
+      tempCount += (u.tempFiles && u.tempFiles.count) || 0;
+      tempMB += (u.tempFiles && u.tempFiles.mb) || 0;
+    });
+    setTxt("#umTotal", String(total));
+    setTxt("#umAdmins", String(admins));
+    $("#umAdminsSub").textContent = admins + " administrateur(s) au total";
+    setTxt("#umBanned", String(banned));
+    setTxt("#umActive", String(active));
+    setTxt("#umTemp", String(tempCount));
+    $("#umTempSub").textContent = tempMB.toFixed(1) + " Mo attribués";
+    var nav = $("#navUserCount");
+    if (nav) { nav.hidden = total === 0; nav.textContent = String(total); }
+
+    // Liste
+    var list = $("#umList");
+    clear(list);
+    var rows = usersFiltered();
+    if (rows.length === 0) {
+      list.appendChild(el("div", "empty", usersData.length === 0 ? "Aucun utilisateur enregistré — ils apparaissent dès leur premier message au bot." : "Aucun utilisateur ne correspond aux filtres."));
+    }
+    var pages = Math.max(1, Math.ceil(rows.length / UM_PER_PAGE));
+    if (umPage >= pages) umPage = pages - 1;
+    rows.slice(umPage * UM_PER_PAGE, umPage * UM_PER_PAGE + UM_PER_PAGE).forEach(function (u) {
+      var row = el("div", "um-row");
+      row.setAttribute("role", "button");
+      row.setAttribute("tabindex", "0");
+      var grow = el("div", "grow");
+      var name = el("div", "um-name", (u.username ? "@" + u.username + " · " : "") + userName(u));
+      var sub = el("div", "um-sub",
+        (u.downloads || 0) + " lot(s) · " + (u.episodes || 0) + " ép. · " +
+        (u.tempFiles ? u.tempFiles.count + " fichier(s) · " + u.tempFiles.mb.toFixed(1) + " Mo" : "—") +
+        " · vu " + fmtWhen(u.lastSeenAt));
+      var ids = el("div", "um-ids", String(u.tgId));
+      grow.appendChild(name);
+      grow.appendChild(sub);
+      grow.appendChild(ids);
+      row.appendChild(grow);
+      row.appendChild(roleTag(u.role));
+      row.appendChild(statusTag(u));
+      var open = function () { openUserModal(u.tgId); };
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); open(); } });
+      list.appendChild(row);
+    });
+
+    // Pagination
+    var pager = $("#umPager");
+    clear(pager);
+    if (pages > 1) {
+      var prev = el("button", "btn sm", "⏪ Précédent");
+      prev.disabled = umPage === 0;
+      prev.addEventListener("click", function () { umPage--; renderUsers(); });
+      var next = el("button", "btn sm", "Suivant ⏩");
+      next.disabled = umPage >= pages - 1;
+      next.addEventListener("click", function () { umPage++; renderUsers(); });
+      pager.appendChild(prev);
+      pager.appendChild(el("span", null, "Page " + (umPage + 1) + "/" + pages + " — " + rows.length + " utilisateur(s)"));
+      pager.appendChild(next);
+    } else if (rows.length > 0) {
+      pager.appendChild(el("span", null, rows.length + " utilisateur(s)"));
+    }
+  }
+
+  function closeModal() {
+    var m = $("#umModal");
+    if (m) m.remove();
+  }
+
+  function modalShell(title, sub) {
+    closeModal();
+    var wrap = el("div", "modal-wrap");
+    wrap.id = "umModal";
+    var box = el("div", "modal");
+    box.appendChild(el("h3", null, title));
+    if (sub) box.appendChild(el("div", "sub", sub));
+    wrap.appendChild(box);
+    wrap.addEventListener("click", function (e) { if (e.target === wrap) closeModal(); });
+    document.body.appendChild(wrap);
+    return box;
+  }
+
+  function kvRow(k, v) {
+    var pair = [el("div", "k", k), el("div", "v", v)];
+    return pair;
+  }
+
+  function openUserModal(tgId) {
+    if (!usersData) return;
+    var u = usersData.filter(function (x) { return Number(x.tgId) === Number(tgId); })[0];
+    if (!u) return;
+    var box = modalShell("👤 " + userName(u), "Id Telegram " + u.tgId);
+    var kv = el("div", "kv-list");
+    var rows = [
+      ["Nom", userName(u)],
+      ["Username", u.username ? "@" + u.username : "—"],
+      ["Rôle", u.role === "owner" ? "👑 Propriétaire" : u.role === "subadmin" ? "🛡️ Sous-administrateur" : "👤 Guest"],
+      ["Statut", u.banned ? (u.banned.kind === "perm" ? "⛔ Banni (permanent)" : "⛔ Banni (temporaire)") : "Actif"],
+      ["Depuis", fmtWhen(u.lastSeenAt)],
+      ["Première visite", fmtWhen(u.firstSeenAt)],
+      ["Recherches", String(u.searches || 0)],
+      ["Lots / épisodes", (u.downloads || 0) + " / " + (u.episodes || 0)],
+      ["Favoris / suivis", (u.favorites || 0) + " / " + (u.watch || 0)],
+      ["Fichiers au coffre", u.tempFiles ? u.tempFiles.count + " · " + u.tempFiles.mb.toFixed(1) + " Mo" + (u.tempFiles.active ? " · " + u.tempFiles.active + " en cours" : "") : "—"],
+    ];
+    if (u.banned) {
+      rows.push(["Banni depuis", fmtWhen(u.banned.since)]);
+      if (u.banned.until) rows.push(["Banni jusqu'à", fmtWhen(u.banned.until)]);
+      if (u.banned.reason) rows.push(["Motif", u.banned.reason]);
+      if (u.banned.by) rows.push(["Par (admin)", String(u.banned.by)]);
+    }
+    rows.forEach(function (r) {
+      var pair = kvRow(r[0], r[1]);
+      kv.appendChild(pair[0]);
+      kv.appendChild(pair[1]);
+    });
+    box.appendChild(kv);
+
+    var actions = el("div", "modal-actions");
+    var closeBtn = el("button", "btn", "Fermer");
+    closeBtn.addEventListener("click", closeModal);
+    actions.appendChild(closeBtn);
+
+    if (u.role !== "owner") {
+      // Bannissement / débannissement — OWNER via session dashboard.
+      if (u.banned) {
+        var unbanBtn = el("button", "btn", "✅ Débannir");
+        unbanBtn.addEventListener("click", function () {
+          userAction("/api/users/unban", { tgId: u.tgId }, "Débannir " + userName(u) + " ?").then(function (ok) { if (ok) { toast("Utilisateur débanni.", "ok"); } });
+        });
+        actions.appendChild(unbanBtn);
+      } else {
+        var banBtn = el("button", "btn warn", "⛔ Bannir…");
+        banBtn.addEventListener("click", function () { openBanForm(u); });
+        actions.appendChild(banBtn);
+      }
+      // Sous-administrateur on/off
+      var subBtn = el("button", "btn", u.role === "subadmin" ? "➖ Retirer sous-admin" : "➕ Nommer sous-admin");
+      subBtn.addEventListener("click", function () {
+        var on = u.role !== "subadmin";
+        userAction("/api/users/subadmin", { tgId: u.tgId, on: on }, on ? "Nommer " + userName(u) + " sous-administrateur ? (effectif immédiatement, durable dans nv/.env)" : "Retirer les droits de sous-administrateur à " + userName(u) + " ?")
+          .then(function (ok) { if (ok) { toast(on ? "Sous-administrateur ajouté." : "Sous-administrateur retiré.", "ok"); } });
+      });
+      actions.appendChild(subBtn);
+      // Suppression des données personnelles (distinct de /purge)
+      var wipeBtn = el("button", "btn danger", "🗑 Effacer ses données…");
+      wipeBtn.addEventListener("click", function () { openWipeConfirm(u); });
+      actions.appendChild(wipeBtn);
+    } else {
+      box.appendChild(el("p", "card-note", "Compte propriétaire : rôle et statut protégés (aucun bannissement, aucune modification possible)."));
+    }
+    box.appendChild(actions);
+  }
+
+  function openBanForm(u) {
+    var box = modalShell("⛔ Bannir " + userName(u), "Le compte ne pourra plus utiliser le bot (messages, boutons, inline) — vérifié côté serveur.");
+    var form = el("form");
+    var fieldDur = el("div", "field");
+    fieldDur.appendChild(el("label", null, "Durée"));
+    var sel = el("select");
+    [["60", "1 heure"], ["360", "6 heures"], ["720", "12 heures"], ["1440", "24 heures"], ["10080", "7 jours"], ["43200", "30 jours"], ["perm", "Permanent"]].forEach(function (o) {
+      var opt = el("option", null, o[1]);
+      opt.value = o[0];
+      sel.appendChild(opt);
+    });
+    sel.value = "1440";
+    fieldDur.appendChild(sel);
+    var fieldCustom = el("div", "field");
+    fieldCustom.appendChild(el("label", null, "Ou durée personnalisée (minutes)"));
+    var custom = el("input");
+    custom.type = "number";
+    custom.min = "1";
+    custom.placeholder = "ex. 90";
+    fieldCustom.appendChild(custom);
+    var fieldReason = el("div", "field");
+    fieldReason.appendChild(el("label", null, "Motif (facultatif)"));
+    var reason = el("input");
+    reason.type = "text";
+    reason.placeholder = "ex. abus des téléchargements";
+    fieldReason.appendChild(reason);
+    form.appendChild(fieldDur);
+    form.appendChild(fieldCustom);
+    form.appendChild(fieldReason);
+    var actions = el("div", "modal-actions");
+    var go = el("button", "btn danger", "⛔ Confirmer le bannissement");
+    go.type = "submit";
+    var cancel = el("button", "btn", "Annuler");
+    cancel.type = "button";
+    cancel.addEventListener("click", function () { openUserModal(u.tgId); });
+    actions.appendChild(cancel);
+    actions.appendChild(go);
+    form.appendChild(actions);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var minutes = String(custom.value || "").trim();
+      var kind = "perm";
+      var mins = 0;
+      if (minutes && /^[0-9]+$/.test(minutes)) { mins = Number(minutes); kind = "temp"; }
+      else if (sel.value !== "perm") { mins = Number(sel.value); kind = "temp"; }
+      userAction("/api/users/ban", { tgId: u.tgId, kind: kind, minutes: mins > 0 ? mins : undefined, reason: String(reason.value || "").slice(0, 120) }, null)
+        .then(function (ok) { if (ok) toast("Bannissement appliqué.", "ok"); });
+    });
+    box.appendChild(form);
+  }
+
+  function openWipeConfirm(u) {
+    var box = modalShell("🗑 Données personnelles — " + userName(u), "Suppression DISTINCTE de /purge : aucun fichier temporaire n'est touché. Les réglages globaux du bot sont préservés.");
+    var cats = el("div", "kv-list");
+    [["Favoris", (u.favorites || 0) + " entrée(s)"], ["Suivis (watchlist)", (u.watch || 0) + " entrée(s)"], ["Historique", "recherches / animés consultés / lots attribués"], ["Registre utilisateur", "identité + statistiques" + (u.banned ? " (bannissement CONSERVÉ)" : "")], ["Fichiers temporaires", "NON touchés (utiliser /purge ou /purgeall)"], ["Réglages globaux", "NON touchés"]].forEach(function (r) {
+      var pair = kvRow(r[0], r[1]);
+      cats.appendChild(pair[0]);
+      cats.appendChild(pair[1]);
+    });
+    box.appendChild(cats);
+    box.appendChild(el("p", "card-note", "Action irréversible. Le rapport exact (entrées réellement supprimées par catégorie) sera affiché après l'opération."));
+    var actions = el("div", "modal-actions");
+    var cancel = el("button", "btn", "Annuler");
+    cancel.addEventListener("click", function () { openUserModal(u.tgId); });
+    var go = el("button", "btn danger", "🗑 Supprimer définitivement");
+    go.addEventListener("click", function () {
+      userAction("/api/users/wipe", { tgId: u.tgId }, null).then(function (ok) {
+        if (!ok) return;
+        toast("Données personnelles supprimées — rapport dans les journaux.", "ok");
+      });
+    });
+    actions.appendChild(cancel);
+    actions.appendChild(go);
+    box.appendChild(actions);
+  }
+
+  /** POST + confirmation éventuelle + rechargement + réouverture de fiche. */
+  function userAction(path, payload, confirmMsg) {
+    if (confirmMsg && !window.confirm(confirmMsg)) return Promise.resolve(false);
+    return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; }); })
+      .then(function (res) {
+        if (!res.ok) {
+          toast("⚠ " + ((res.d && res.d.error) || ("Action refusée (HTTP " + res.status + ")")), "bad");
+          return false;
+        }
+        // Rechargement forcé (rôles/bans changent côté bot) puis réouverture
+        // de la fiche mise à jour si elle est encore ouverte.
+        loadUsers(true);
+        setTimeout(function () {
+          if (payload && payload.tgId != null && $("#umModal")) openUserModal(payload.tgId);
+        }, 400);
+        return true;
+      })
+      .catch(function () { toast("⚠ Action impossible (réseau).", "bad"); return false; });
+  }
+
+  $("#umRefresh").addEventListener("click", function () { loadUsers(true); });
+  $("#umSearch").addEventListener("input", function (e) { umFilters.q = e.target.value; umPage = 0; renderUsers(); });
+  $("#umRoleFilter").addEventListener("change", function (e) { umFilters.role = e.target.value; umPage = 0; renderUsers(); });
+  $("#umStatusFilter").addEventListener("change", function (e) { umFilters.status = e.target.value; umPage = 0; renderUsers(); });
+
   /* ═══ Environnement ═══════════════════════════════════════════════ */
   var envLoaded = false;
   var ENV_META = {
     NV_TELEGRAM_TOKEN: { g: "Connexion Telegram", label: "Jeton du bot Telegram", desc: "Format 123456789:AAE… (@BotFather). Secret : vide = inchangé.", type: "password", secret: true },
-    NV_OWNER_ID: { g: "Connexion Telegram", label: "Id Telegram du propriétaire", desc: "Id numérique (@userinfobot) — le bot est privé : seul ce compte est servi.", type: "text" },
+    NV_OWNER_ID: { g: "Connexion Telegram", label: "Id Telegram du propriétaire", desc: "Id numérique (@userinfobot) — accès complet, protégé (jamais bannissable).", type: "text" },
+    NV_AUTHORIZED_USERS: { g: "Connexion Telegram", label: "Sous-administrateurs", desc: "Ids Telegram séparés par des virgules (ex. 111,222) — accès opérationnel, sans modération. Vide = aucun.", type: "text" },
     NV_TOKEN: { g: "Tableau de bord", label: "Jeton du dashboard", desc: "Celui utilisé pour cette connexion. Secret : vide = inchangé.", type: "password", secret: true },
     NV_PORT: { g: "Tableau de bord", label: "Port public du dashboard", desc: "Port HTTP du superviseur (défaut 3002).", type: "text" },
     NV_PUBLIC_URL: { g: "Tableau de bord", label: "URL publique des liens", desc: "Ex. https://nv.tondomaine — vide = envoi direct des fichiers < 50 Mo.", type: "text" },
@@ -1075,6 +1492,10 @@
     }
     var owner = String(payload.NV_OWNER_ID || "").trim();
     if (owner && !/^[0-9]+$/.test(owner)) return "NV_OWNER_ID doit être l'id numérique Telegram.";
+    var auth = String(payload.NV_AUTHORIZED_USERS || "").trim();
+    if (auth && !/^(\s*\d+\s*)(,\s*\d+\s*)*$/.test(auth)) {
+      return "NV_AUTHORIZED_USERS : ids numériques séparés par des virgules (ex. 111,222) — vide pour aucun.";
+    }
     ["NV_PORT", "NV_MEDIA_PORT"].forEach(function (k) {
       var v = String(payload[k] || "").trim();
       if (v && !/^[0-9]+$/.test(v)) { throw new Error(k + " doit être un numéro de port."); }
@@ -1135,6 +1556,7 @@
     refreshStatus(); refreshMetrics();
     if (currentView === "logs") refreshLogs(true);
     if (currentView === "env") loadEnv();
+    if (currentView === "users") loadUsers(true);
   });
 
   var POLL_MS = 5000, METRICS_MS = 15000;

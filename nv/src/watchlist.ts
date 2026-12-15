@@ -100,6 +100,20 @@ export function removeWatch(entries: WatchEntry[], key: string): { entries: Watc
   return { entries: next, removed: true };
 }
 
+/** 9.53 : comptage des suivis d'un chat (fiche admin). Pur. */
+export function countWatchOf(chatId: number): number {
+  return listWatch().filter((e) => Number(e.chatId) === Number(chatId)).length;
+}
+
+/** 9.53 : suppression des suivis d'UN utilisateur (effacement de données). */
+export function removeWatchOf(chatId: number): number {
+  const entries = listWatch();
+  const next = entries.filter((e) => Number(e.chatId) !== Number(chatId));
+  if (next.length === entries.length) return 0;
+  saveWatch(next);
+  return entries.length - next.length;
+}
+
 /** Bascule les notifications d'un suivi (le suivi reste). */
 export function toggleWatchNotify(entries: WatchEntry[], key: string): { entries: WatchEntry[]; on: boolean | null } {
   const idx = entries.findIndex((e) => e.key === key);

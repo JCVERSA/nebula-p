@@ -314,7 +314,7 @@ describe("Intégration — câblage dans bot.ts et supervisor.ts", () => {
 
   it("le parseur direct est branché APRÈS les états d'attente, AVANT la recherche", () => {
     const directHook = botSrc.indexOf("parseDirectRequest(trimmed)");
-    const searchHook = botSrc.indexOf("await startSearch(chatId, trimmed.slice(0, 80));");
+    const searchHook = botSrc.indexOf("await startSearch(chatId, trimmed.slice(0, 80), fromId);");
     const rangeHook = botSrc.indexOf("if (chat.awaitRange) {");
     expect(directHook).toBeGreaterThan(-1);
     expect(directHook).toBeGreaterThan(rangeHook); // jamais au-dessus des attentes

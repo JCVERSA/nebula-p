@@ -41,7 +41,8 @@ die()   { ko "$1"; exit 1; }
 # clé|description — l'ordre fait le menu de `nv env`.
 ENV_KEYS=(
   "NV_TELEGRAM_TOKEN|Jeton du bot Telegram (@BotFather → /newbot) — secret"
-  "NV_OWNER_ID|Ton id Telegram (@userinfobot) — bot PRIVÉ : seul ce compte est servi"
+  "NV_OWNER_ID|Ton id Telegram (@userinfobot) — propriétaire : accès complet + administration"
+  "NV_AUTHORIZED_USERS|Ids Telegram des sous-administrateurs, séparés par des virgules (ex. 111,222) — vide = aucun"
   "NV_TOKEN|Jeton du dashboard nv — secret"
   "NV_PUBLIC_URL|URL publique des liens (ex. https://nv.tondomaine) — vide = envoi direct < 50 Mo"
   "NV_PORT|Port public du dashboard (défaut 3002)"
@@ -75,6 +76,20 @@ env_trim() { # $1 → valeur sans espaces de bout (copier-coller)
   v="${v%"${v##*[![:space:]]}"}"   # droite
   printf '%s' "$v"
 }
+nv_subadmin_count() { # nb d'ids valides dans NV_AUTHORIZED_USERS (owner exclu, doublons ignorés)
+  local raw count id
+  raw="$(env_value NV_AUTHORIZED_USERS 2>/dev/null)"
+  count=0
+  [ -n "$raw" ] || { echo "0"; return; }
+  local owner; owner="$(env_value NV_OWNER_ID 2>/dev/null)"
+  # shellcheck disable=SC2086 # découpage volontaire (virgules + espaces)
+  for id in $(printf '%s' "$raw" | tr ',' ' '); do
+    case "$id" in ''|*[!0-9]*) continue;; esac
+    [ -n "$owner" ] && [ "$id" = "$owner" ] && continue
+    count=$((count+1))
+  done
+  echo "$count"
+}
 env_upsert() { # $1 clé, $2 valeur → écriture atomique + chmod 600
   local tmp="${ENV_FILE}.tmp"
   mkdir -p "$(dirname "$ENV_FILE")"
@@ -96,6 +111,12 @@ env_validate() { # $1 clé, $2 valeur → message + return 1 si invalide
       ;;
     NV_OWNER_ID)
       case "$2" in ''|*[!0-9]*) ko "NV_OWNER_ID doit être ton id numérique (@userinfobot), pas un @username."; return 1;; esac ;;
+    NV_AUTHORIZED_USERS)
+      # Liste d'ids numériques : virgules (et espaces) acceptés, vide = aucun.
+      if [ -n "$2" ] && ! printf '%s' "$2" | grep -qE '^[0-9]+([,[:space:]]+[0-9]+)*$'; then
+        ko "NV_AUTHORIZED_USERS : ids numériques séparés par des virgules (ex. 111,222) — vide pour aucun."
+        return 1
+      fi ;;
     NV_PORT|NV_MEDIA_PORT)
       case "$2" in ''|*[!0-9]*) ko "$1 doit être un numéro de port."; return 1;; esac ;;
     NV_DEFAULT_LANG)
@@ -227,9 +248,10 @@ cmd_status() {
   else
     printf " superviseur : ${C_RED}arrêté${C_RESET}\n"
   fi
-  printf " Telegram   : %s · owner : %s\n" \
+  printf " Telegram   : %s · owner : %s · sous-admins : %s\n" \
     "$([ -n "$(env_value NV_TELEGRAM_TOKEN)" ] && echo "${C_GREEN}configuré${C_RESET}" || echo "${C_RED}non configuré${C_RESET}")" \
-    "$(env_masked NV_OWNER_ID)"
+    "$(env_masked NV_OWNER_ID)" \
+    "$(nv_subadmin_count)"
   printf " liens      : %s\n" "$( [ -n "$(env_value NV_PUBLIC_URL)" ] && env_value NV_PUBLIC_URL || echo "${C_DIM}envoi direct < 50 Mo${C_RESET}")"
   [ -f "$LOG_FILE" ] && info "log : $LOG_FILE"
   return 0
@@ -343,6 +365,7 @@ cmd_env() {
         case "$chosen" in
           NV_TELEGRAM_TOKEN) info "Crée le bot si besoin : Telegram → @BotFather → /newbot";;
           NV_OWNER_ID)        info "Écris à @userinfobot : il répond ton id numérique";;
+          NV_AUTHORIZED_USERS) info "Ids numériques des sous-admins ( @userinfobot ), séparés par des virgules";;
         esac
         read -r -p "Valeur pour ${chosen} (vide = supprimer) : " val
         val="$(env_trim "$val")"
@@ -363,7 +386,7 @@ cmd_env() {
 
 cmd_help() {
   cat <<EOF
-${C_BOLD}nv${C_RESET} — bot Telegram privé d'anime (projet séparé)
+${C_BOLD}nv${C_RESET} — bot Telegram d'anime multi-utilisateurs (projet séparé)
 
   ${C_CYAN}nv start${C_RESET}              Lance le superviseur (dashboard + bot enfant)
   ${C_CYAN}nv stop${C_RESET}               Arrête superviseur + bot
@@ -377,6 +400,8 @@ ${C_BOLD}nv${C_RESET} — bot Telegram privé d'anime (projet séparé)
   ${C_CYAN}nv env list${C_RESET}           Valeurs (secrets masqués)
 
 Dashboard : http://<host>:$(nv_port) — jeton NV_TOKEN de nv/.env
+Rôles     : NV_OWNER_ID (propriétaire) · NV_AUTHORIZED_USERS (sous-admins) ·
+            les autres utilisateurs : accès normal, bannissables (nv/data/users.json)
 EOF
 }
 

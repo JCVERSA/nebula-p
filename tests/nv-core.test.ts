@@ -353,7 +353,7 @@ describe("nv — pipeline pur (portages exacts de novobox.ts)", () => {
     expect(botSrc).toContain("lot terminé");
     expect(botSrc).toContain("Télécharger ${tag}");
     // L'écran qualité devient confirmation → pas de double lancement.
-    expect(botSrc).toContain("startBatch(chatId, chat, cb.quality, messageId)");
+    expect(botSrc).toContain("startBatch(chatId, chat, cb.quality, messageId, fromId)"); // 9.53 : attribution
     expect(botSrc).toContain("Lot lancé — ${sel.length} épisode(s) en file");
   });
 
@@ -697,7 +697,7 @@ describe("nv — 9.32 : favoris et historique personnels (pur + persistant)", ()
     expect(botSrc).toContain("Bibliothèque = HUB de l'espace personnel");
     expect(botSrc).toContain("👤 Mon profil");
     // Historique alimenté aux points réels (recherche/fiche/lot).
-    expect(botSrc).toContain("recordSearch(query)");
+    expect(botSrc).toContain("recordSearch(query, fromId)"); // 9.53 : attribution
     expect(botSrc).toContain("recordView({ chatId");
     expect(botSrc).toContain("recordDownload({");
     // Filtres RÉELS uniquement — les autres explicitement non publiés.

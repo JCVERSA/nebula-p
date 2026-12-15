@@ -25,6 +25,13 @@ export interface TempDownloadRecord {
   meta?: Record<string, any>;
   /** 8.88 : job détenteur (batch novabox) — la purge owner épargne les jobs au claim disque vivant. */
   jobId?: string;
+  /**
+   * 9.53 (nv multi-utilisateurs) : id Telegram du PROPRIÉTAIRE du fichier
+   * (from.id, PAS le chatId — un groupe contient plusieurs utilisateurs).
+   * Absent sur les records créés avant 9.53 : attribution inconnue, réservée
+   * à la purge GLOBALE (jamais attribuée arbitrairement au demandeur).
+   */
+  ownerTgId?: number;
 }
 
 const TEMP_DOWNLOAD_DIR = path.join(os.tmpdir(), "nebula_temp_downloads");
@@ -268,6 +275,8 @@ export function registerTempDownload(
     noCopy?: boolean;
     meta?: Record<string, any>;
     jobId?: string;
+    /** 9.53 : propriétaire Telegram du fichier (purge personnelle filtrée). */
+    ownerTgId?: number;
   }
 ): {
   token: string;
@@ -355,7 +364,8 @@ export function registerTempDownload(
     expiresAt,
     downloadCount: 0,
     meta: options?.meta,
-    jobId: options?.jobId
+    jobId: options?.jobId,
+    ...(options?.ownerTgId ? { ownerTgId: Math.floor(options.ownerTgId) } : {})
   };
 
   activeDownloads.set(token, record);

@@ -67,7 +67,7 @@ export interface HistoryDownloadEntry {
 }
 
 export interface HistoryData {
-  searches: { q: string; at: number }[];
+  searches: { q: string; at: number; chatId?: number }[];
   views: { chatId: number; title: string; url: string; posterUrl?: string | null; at: number }[];
   downloads: HistoryDownloadEntry[];
 }
@@ -153,9 +153,9 @@ export function listHistory(): HistoryData {
   };
 }
 
-export function recordSearch(q: string): void {
+export function recordSearch(q: string, chatId?: number): void {
   const data = listHistory();
-  data.searches = [{ q: String(q || "").slice(0, 80), at: Date.now() }, ...data.searches.filter((s) => s.q !== q)].slice(0, SEARCHES_CAP);
+  data.searches = [{ q: String(q || "").slice(0, 80), at: Date.now(), ...(chatId != null ? { chatId: Number(chatId) } : {}) }, ...data.searches.filter((s) => s.q !== q)].slice(0, SEARCHES_CAP);
   writeJson(historyFile(), data);
 }
 
@@ -179,6 +179,60 @@ export function recordDownload(dl: HistoryData["downloads"][number]): void {
  */
 export function listDownloadHistory(chatId: number): HistoryDownloadEntry[] {
   return listHistory().downloads.filter((e) => e.chatId == null || Number(e.chatId) === Number(chatId));
+}
+
+/**
+ * 9.53 (multi-utilisateurs) : consultations d'un chat — les VUES anciennes
+ * (sans chatId) restent visibles (propriétaire historique, même back-compat
+ * que listDownloadHistory). Pur, testé.
+ */
+export function viewsOf(chatId: number): HistoryData["views"] {
+  return listHistory().views.filter((v) => v.chatId == null || Number(v.chatId) === Number(chatId));
+}
+
+/** 9.53 : recherches d'un chat (même back-compat que viewsOf). Pur. */
+export function searchesOf(chatId: number): HistoryData["searches"] {
+  return listHistory().searches.filter((s) => s.chatId == null || Number(s.chatId) === Number(chatId));
+}
+
+/** 9.53 : favoris d'un utilisateur — pour la fiche admin (comptage). */
+export function countFavoritesOf(chatId: number): number {
+  const all = readJson<FavoriteEntry[]>(favoritesFile(), []);
+  return all.filter((e) => e && Number(e.chatId) === Number(chatId)).length;
+}
+
+/** 9.53 : suppression des favoris d'UN utilisateur (effacement de données). */
+export function removeFavoritesOf(chatId: number): number {
+  const all = readJson<FavoriteEntry[]>(favoritesFile(), []);
+  const next = all.filter((e) => !(Number(e?.chatId) === Number(chatId)));
+  if (next.length === all.length) return 0;
+  writeJson(favoritesFile(), next);
+  return all.length - next.length;
+}
+
+/**
+ * 9.53 : effacement de l'historique d'UN utilisateur — uniquement les
+ * entrées qui lui sont ATTRIBUÉES (chatId) ; les entrées anciennes sans
+ * attribution (pré-9.53) appartiennent au propriétaire historique et ne
+ * sont JAMAIS touchées par l'effacement d'un autre compte.
+ */
+export function wipeHistoryOf(chatId: number): { views: number; searches: number; downloads: number } {
+  const data = listHistory();
+  const viewsBefore = data.views.length;
+  const searchesBefore = data.searches.length;
+  const downloadsBefore = data.downloads.length;
+  data.views = data.views.filter((v) => Number(v.chatId) !== Number(chatId));
+  data.searches = data.searches.filter((s) => !(s.chatId != null && Number(s.chatId) === Number(chatId)));
+  data.downloads = data.downloads.filter((d) => Number(d.chatId) !== Number(chatId));
+  writeJson(
+    historyFile(),
+    data,
+  );
+  return {
+    views: viewsBefore - data.views.length,
+    searches: searchesBefore - data.searches.length,
+    downloads: downloadsBefore - data.downloads.length,
+  };
 }
 
 // ─── 9.51 (audit B5) : résolution STABLE par horodatage ─────────────────────
@@ -221,6 +275,25 @@ export function deleteHistoryItem(tab: HistoryTab, index: number): void {
   if (tab === "view" && index < data.views.length) data.views.splice(index, 1);
   if (tab === "dl" && index < data.downloads.length) data.downloads.splice(index, 1);
   writeJson(historyFile(), data);
+}
+
+/**
+ * 9.53 : effacement de l'historique d'UN chat (l'écran « 🗑 Effacer » d'un
+ * utilisateur ne retire QUE ses entrées attribuées ; les entrées legacy sans
+ * attribution ne sont pas touchées par un autre utilisateur).
+ */
+export function clearHistoryOf(chatId: number): { views: number; searches: number; downloads: number } {
+  const data = listHistory();
+  const before = { views: data.views.length, searches: data.searches.length, downloads: data.downloads.length };
+  data.views = data.views.filter((v) => Number(v.chatId) !== Number(chatId));
+  data.searches = data.searches.filter((s) => !(s.chatId != null && Number(s.chatId) === Number(chatId)));
+  data.downloads = data.downloads.filter((d) => Number(d.chatId) !== Number(chatId));
+  writeJson(historyFile(), data);
+  return {
+    views: before.views - data.views.length,
+    searches: before.searches - data.searches.length,
+    downloads: before.downloads - data.downloads.length,
+  };
 }
 
 export function clearHistory(tab: HistoryTab | "all"): void {
