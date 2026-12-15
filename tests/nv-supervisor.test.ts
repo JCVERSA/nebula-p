@@ -63,7 +63,7 @@ beforeAll(async () => {
   port = freePort;
   fs.writeFileSync(
     path.join(tmpDir, ".env"),
-    `NV_TOKEN=test-nv-token\nNV_PORT=${port}\nNV_MEDIA_PORT=${port + 1}\nNV_OWNER_ID=424242\n`,
+    `NV_TOKEN=test-nv-token\nNV_PORT=${port}\nNV_MEDIA_PORT=${port + 1}\nNV_OWNER_ID=424242\nNV_AUTHORIZED_USERS=555001, 555002\n`,
     { mode: 0o600 },
   );
   // Import APRÈS la config : le superviseur lit l'env au chargement.
@@ -614,5 +614,140 @@ describe("nv 9.54 — dashboard multi-comptes (auth, permissions, sessions)", ()
     expect(summary.accounts).toBe(parsed.payload.accounts.length);
     // L'owner garde l'accès (jeton, hors fichiers).
     expect((await request("GET", "/api/status", undefined, cookie)).status).toBe(200);
+  });
+});
+
+
+describe("nv 9.54b \u2014 s\u00e9lecteur d'ids Telegram autoris\u00e9s (NV_AUTHORIZED_USERS)", () => {
+  async function ownerCookie(): Promise<string> {
+    const login = await request("POST", "/api/auth/login", JSON.stringify({ token: "test-nv-token" }));
+    expect(login.status).toBe(200);
+    return String(login.headers["set-cookie"]?.[0] || "").split(";")[0];
+  }
+
+  it("endpoint owner-only : liste les ids autoris\u00e9s + association courante ; l'id de l'OWNER est exclu ; aucun secret ENV", async () => {
+    const cookie = await ownerCookie();
+    const res = await request("GET", "/api/dash/tgids", undefined, cookie);
+    expect(res.status).toBe(200);
+    const data = JSON.parse(res.body);
+    expect(data.total).toBe(2);
+    const ids = data.items.map((i: any) => i.tgId);
+    expect(ids).toContain("555001");
+    expect(ids).toContain("555002");
+    expect(ids).not.toContain("424242"); // l'owner reste distinct
+    // Aucune autre cl\u00e9 de l'ENV ne fuit (pas de token, pas de port interne).
+    expect(res.body).not.toContain("test-nv-token");
+    expect(res.body).not.toContain("NV_TELEGRAM_TOKEN");
+    // Pour l'instant aucun compte ne les utilise.
+    expect(data.items.every((i: any) => i.inUseBy === null)).toBe(true);
+
+    // Sous-admin : 403 (owner-only, refus serveur) — avec un compte fraîchement
+    // créé (la suite 9.54 restaure une sauvegarde qui vide les mots de passe).
+    await request(
+      "POST",
+      "/api/dash/accounts",
+      JSON.stringify({ username: "ops19", password: "motdepasse8", tgId: "555099", role: "observer" }),
+      cookie,
+    );
+    const login = await request("POST", "/api/auth/login", JSON.stringify({ username: "ops19", password: "motdepasse8", tgId: "555099" }));
+    expect(login.status).toBe(200);
+    const sub = String(login.headers["set-cookie"]?.[0] || "").split(";")[0];
+    expect((await request("GET", "/api/dash/tgids", undefined, sub)).status).toBe(403);
+    // Sans session : 401.
+    expect((await request("GET", "/api/dash/tgids")).status).toBe(401);
+  });
+
+  it("s\u00e9lection d'un id autoris\u00e9 \u2192 associ\u00e9 au compte ; l'endpoint le marque ensuite comme pris", async () => {
+    const cookie = await ownerCookie();
+    const create = await request(
+      "POST",
+      "/api/dash/accounts",
+      JSON.stringify({ username: "ops20", password: "motdepasse8", tgId: "555001", role: "observer" }),
+      cookie,
+    );
+    expect(create.status).toBe(200);
+    const after = await request("GET", "/api/dash/tgids", undefined, cookie);
+    const item = JSON.parse(after.body).items.find((i: any) => i.tgId === "555001");
+    expect(item.inUseBy).toBe("ops20");
+  });
+
+  it("association UNIQUE : un 2e compte avec le m\u00eame id est REFUS\u00e9 (serveur) ; modification idem", async () => {
+    const cookie = await ownerCookie();
+    const dup = await request(
+      "POST",
+      "/api/dash/accounts",
+      JSON.stringify({ username: "ops21", password: "motdepasse8", tgId: "555001", role: "observer" }),
+      cookie,
+    );
+    expect(dup.status).toBe(400);
+    expect(JSON.parse(dup.body).error).toContain("ops20");
+
+    // Modification d'un compte existant vers l'id pris : refus aussi.
+    await request(
+      "POST",
+      "/api/dash/accounts",
+      JSON.stringify({ username: "ops22", password: "motdepasse8", tgId: "555002", role: "observer" }),
+      cookie,
+    );
+    const move = await request(
+      "POST",
+      "/api/dash/accounts/update",
+      JSON.stringify({ username: "ops22", tgId: "555001" }),
+      cookie,
+    );
+    expect(move.status).toBe(400);
+    expect(JSON.parse(move.body).error).toContain("ops20");
+
+    // Nettoyage pour les tests suivants.
+    await request("POST", "/api/dash/accounts/delete", JSON.stringify({ username: "ops22" }), cookie);
+  });
+
+  it("saisie MANUELLE d'un id hors liste : accept\u00e9 (syst\u00e8mes s\u00e9par\u00e9s \u2014 rien n'\u00e9crit dans NV_AUTHORIZED_USERS)", async () => {
+    const cookie = await ownerCookie();
+    const create = await request(
+      "POST",
+      "/api/dash/accounts",
+      JSON.stringify({ username: "ops23", password: "motdepasse8", tgId: "888001", role: "observer" }),
+      cookie,
+    );
+    expect(create.status).toBe(200);
+    // L'id manuel n'appara\u00eet PAS dans la liste autoris\u00e9e (il n'y a pas \u00e9t\u00e9 ajout\u00e9).
+    const res = await request("GET", "/api/dash/tgids", undefined, cookie);
+    expect(JSON.parse(res.body).items.map((i: any) => i.tgId)).not.toContain("888001");
+    // Et le .env est inchang\u00e9 (aucune \u00e9criture automatique).
+    const onDisk = fs.readFileSync(path.join(tmpDir, ".env"), "utf8");
+    expect(onDisk).toContain("NV_AUTHORIZED_USERS=555001, 555002");
+    expect(onDisk).not.toContain("888001");
+    await request("POST", "/api/dash/accounts/delete", JSON.stringify({ username: "ops23" }), cookie);
+  });
+
+  it("hot reload : un changement d'ENV sur disque est visible SANS red\u00e9marrage ; liste VIDE honn\u00eate", async () => {
+    const cookie = await ownerCookie();
+    // Le .env de test est r\u00e9\u00e9crit (\u00e0 la main, comme une \u00e9dition hors dashboard).
+    const before = fs.readFileSync(path.join(tmpDir, ".env"), "utf8");
+    fs.writeFileSync(
+      path.join(tmpDir, ".env"),
+      before.replace("NV_AUTHORIZED_USERS=555001, 555002", "NV_AUTHORIZED_USERS=666001,666002,666003"),
+      { mode: 0o600 },
+    );
+    const res = await request("GET", "/api/dash/tgids", undefined, cookie);
+    const data = JSON.parse(res.body);
+    expect(data.total).toBe(3);
+    expect(data.items.map((i: any) => i.tgId)).toEqual(["666001", "666002", "666003"]);
+
+    // Liste VIDE (NV_AUTHORIZED_USERS absent) : [] honn\u00ete, pas d'erreur.
+    fs.writeFileSync(
+      path.join(tmpDir, ".env"),
+      before.replace("NV_AUTHORIZED_USERS=555001, 555002", "NV_AUTHORIZED_USERS="),
+      { mode: 0o600 },
+    );
+    const empty = await request("GET", "/api/dash/tgids", undefined, cookie);
+    expect(empty.status).toBe(200);
+    expect(JSON.parse(empty.body).items).toEqual([]);
+
+    // Restauration de l'env de test.
+    fs.writeFileSync(path.join(tmpDir, ".env"), before, { mode: 0o600 });
+    const restored = await request("GET", "/api/dash/tgids", undefined, cookie);
+    expect(JSON.parse(restored.body).total).toBe(2);
   });
 });

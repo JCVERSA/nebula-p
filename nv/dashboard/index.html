@@ -2077,7 +2077,85 @@
     var inUser = f("fAdmUser", "Nom d'utilisateur", a ? a.username : "", "text", "ex. ops1");
     inUser.disabled = !!a;
     var inPass = f("fAdmPass", a ? "Nouveau mot de passe (optionnel)" : "Mot de passe (8 car. min.)", "", "password");
-    var inTg = f("fAdmTg", "Id Telegram associé (association, pas preuve d'identité)", a ? a.tgId : "", "text", "ex. 123456789");
+    /* 9.54b : id Telegram — champ texte libre + suggestions des ids DÉJÀ
+       AUTORISÉS (NV_AUTHORIZED_USERS, sélecteur cherchable natif datalist).
+       Les ids déjà associés à un autre compte sont marqués et refusés (le
+       serveur revalide : l'association est unique). */
+    var tgIds = []; /* [{tgId, inUseBy}] */
+    var inTg = f("fAdmTg", "Id Telegram associé (association, pas preuve d'identité)", a ? a.tgId : "", "text", "Choisir un id autorisé ou saisir…");
+    inTg.setAttribute("list", "fAdmTgList");
+    inTg.setAttribute("role", "combobox");
+    var dl = el("datalist");
+    dl.id = "fAdmTgList";
+    var tgHint = el("div", "desc");
+    tgHint.style.marginTop = "4px";
+    var tgWarn = el("div");
+    tgWarn.style.cssText = "font-size:12px;margin-top:3px;min-height:16px";
+    function tgStatus() {
+      var v = inTg.value.trim();
+      tgWarn.textContent = "";
+      if (!v) return true;
+      if (!/^[0-9]+$/.test(v)) {
+        tgWarn.textContent = "⚠ L'id Telegram doit être numérique.";
+        tgWarn.style.color = "var(--bad)";
+        return false;
+      }
+      var known = tgIds.find(function (t) { return t.tgId === v; });
+      var holder = known ? known.inUseBy : null;
+      if (!holder) {
+        /* hors liste : peut-être l'id du compte édité lui-même */
+        var own = a && a.tgId === v;
+        if (a && own) holder = null;
+        else {
+          for (var i = 0; i < (accountsData || []).length; i++) {
+            var acc = accountsData[i];
+            if (acc.tgId === v && (!a || acc.username !== a.username)) { holder = acc.username; break; }
+          }
+        }
+      }
+      if (holder && (!a || a.tgId !== v)) {
+        tgWarn.textContent = "⛔ Cet id est déjà associé au compte « " + holder + " » (association unique).";
+        tgWarn.style.color = "var(--bad)";
+        return false;
+      }
+      if (known && !holder) {
+        tgWarn.textContent = "✓ Id autorisé (NV_AUTHORIZED_USERS) — disponible.";
+        tgWarn.style.color = "var(--ok)";
+        return true;
+      }
+      if (a && a.tgId === v) {
+        tgWarn.textContent = "✓ Id actuel de ce compte.";
+        tgWarn.style.color = "var(--text-muted)";
+        return true;
+      }
+      tgWarn.textContent = "• Id non présent dans NV_AUTHORIZED_USERS (saisie manuelle — l'autorisation Telegram est gérée à part, dans l'onglet Environnement).";
+      tgWarn.style.color = "var(--text-muted)";
+      return true;
+    }
+    inTg.addEventListener("input", tgStatus);
+    function renderTgDatalist() {
+      dl.innerHTML = "";
+      tgIds.forEach(function (t) {
+        var o = el("option");
+        o.value = t.tgId;
+        o.label = t.inUseBy ? "déjà associé : " + t.inUseBy : "autorisé — disponible";
+        dl.appendChild(o);
+      });
+    }
+    jget("/api/dash/tgids").then(function (res) {
+      if (!res.ok) return; /* échec : champ texte simple, saisie manuelle */
+      tgIds = res.d.items || [];
+      renderTgDatalist();
+      tgHint.textContent = tgIds.length
+        ? "Suggestions = ids de NV_AUTHORIZED_USERS (l'autorisation Telegram reste un réglage distinct, onglet Environnement)."
+        : "Aucun id dans NV_AUTHORIZED_USERS — saisie manuelle (l'autorisation Telegram se règle dans l'onglet Environnement).";
+      tgStatus();
+    });
+    /* insert datalist + hints juste après le champ */
+    inTg.parentNode.appendChild(dl);
+    inTg.parentNode.appendChild(tgHint);
+    inTg.parentNode.appendChild(tgWarn);
+    tgHint.textContent = "Suggestions = ids de NV_AUTHORIZED_USERS (l'autorisation Telegram reste un réglage distinct, onglet Environnement).";
     var inExp = f("fAdmExp", "Expiration (optionnel — vide = jamais)", a && a.expiresAt ? new Date(a.expiresAt).toISOString().slice(0, 10) : "", "date");
     var inLim = f("fAdmLim", "Limite de sessions simultanées (1-10)", a ? a.sessionLimit : 3, "number");
     inLim.min = "1"; inLim.max = "10";
@@ -2130,6 +2208,9 @@
     cancel.addEventListener("click", closeModal);
     var go = el("button", "btn primary", a ? "💾 Enregistrer" : "＋ Créer");
     go.addEventListener("click", function () {
+      /* 9.54b : association unique — le front refuse AVANT l'envoi (le
+         serveur revalide de toute façon : barrière réelle). */
+      if (!tgStatus()) { toast("⛔ Id Telegram refusé — vois l'avertissement sous le champ.", "bad"); return; }
       var perms = [];
       pg.querySelectorAll("input[type=checkbox]:checked").forEach(function (c) { perms.push(c.value); });
       /* overrides = écart PAR RAPPORT à la base du rôle (true = ajout, false = retrait). */

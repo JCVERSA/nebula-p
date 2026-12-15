@@ -198,6 +198,18 @@ export function findAccount(username: string): DashAccount | undefined {
   return listAccounts().find((a) => String(a.username).trim().toLowerCase() === key);
 }
 
+/**
+ * 9.54b : compte dashboard associé à un id Telegram donné (association, pas
+ * preuve d'identité). Un même id n'est associé qu'à UN compte : le formulaire
+ * de création propose les ids autorisés (NV_AUTHORIZED_USERS) et marque ceux
+ * déjà pris ; le refus est aussi vérifié côté serveur (ici).
+ */
+export function findAccountByTgId(tgId: string): DashAccount | undefined {
+  const id = String(tgId || "").trim();
+  if (!id) return undefined;
+  return listAccounts().find((a) => String(a.tgId || "").trim() === id);
+}
+
 const USERNAME_RE = /^[a-zA-Z0-9._-]{3,32}$/;
 
 export interface AccountInput {
@@ -726,6 +738,10 @@ export function createAccount(input: AccountInput): {
   const invalid = validateAccountInput(input);
   if (invalid) return { ok: false, error: invalid };
   if (findAccount(input.username)) return { ok: false, error: "Ce nom d'utilisateur existe déjà." };
+  // 9.54b : un id Telegram n'est associé qu'à UN compte dashboard (la liste
+  // NV_AUTHORIZED_USERS reste un système SÉPARÉ — rien n'y est ajouté/retiré).
+  const twin = findAccountByTgId(input.tgId);
+  if (twin) return { ok: false, error: `Id Telegram déjà associé au compte « ${twin.username} ».` };
   const now = Date.now();
   const account: DashAccount = {
     username: String(input.username).trim(),
@@ -768,6 +784,11 @@ export function updateAccount(
   const changes: AccountChange[] = [];
   const before = { ...account };
   if (patch.tgId !== undefined && patch.tgId !== account.tgId) {
+    // 9.54b : refuser un id déjà associé à un AUTRE compte (association unique).
+    const twin = findAccountByTgId(patch.tgId);
+    if (twin && twin.username !== account.username) {
+      return { ok: false, error: `Id Telegram déjà associé au compte « ${twin.username} ».` };
+    }
     changes.push({ field: "tgId", from: maskId(account.tgId), to: maskId(patch.tgId) });
     account.tgId = String(patch.tgId).trim();
   }

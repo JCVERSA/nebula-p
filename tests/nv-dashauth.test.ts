@@ -14,6 +14,7 @@ import {
   deleteAccount,
   listAccounts,
   findAccount,
+  findAccountByTgId,
   createAnnouncement,
   updateAnnouncement,
   listAnnouncements,
@@ -197,6 +198,35 @@ describe("9.54 C — comptes (création, mise à jour, statut effectif)", () => 
     expect(deleteAccount("temp").ok).toBe(true);
     expect(findAccount("temp")).toBeUndefined();
     expect(deleteAccount("temp").error).toBeTruthy();
+  });
+
+  it("9.54b — findAccountByTgId : association retrouv\u00e9e par l'id", () => {
+    // ops1 a pris l'id "999" lors du test de mise a jour (ci-dessus).
+    expect(findAccountByTgId("999")!.username).toBe("ops1");
+    expect(findAccountByTgId(" 999 ")!.username).toBe("ops1"); // trim tol\u00e9r\u00e9
+    expect(findAccountByTgId("123456789")).toBeUndefined();
+    expect(findAccountByTgId("")).toBeUndefined();
+  });
+
+  it("9.54b — association UNIQUE : cr\u00e9ation et modification refusent un id d\u00e9j\u00e0 pris", () => {
+    // Cr\u00e9ation : l'id de ops1 (123456789) est d\u00e9j\u00e0 associ\u00e9.
+    const dup = createAccount({ username: "dup1", password: "motdepasse8", tgId: "999", role: "custom" });
+    expect(dup.ok).toBe(false);
+    expect(dup.error).toContain("ops1");
+
+    // Id LIBRE : accept\u00e9.
+    expect(createAccount({ username: "free1", password: "motdepasse8", tgId: "777001", role: "custom" }).ok).toBe(true);
+
+    // Modification vers un id pris par un AUTRE compte : refus.
+    const move = updateAccount("free1", { tgId: "999" });
+    expect(move.ok).toBe(false);
+    expect(move.error).toContain("ops1");
+
+    // Vers un id libre : accept\u00e9.
+    expect(updateAccount("free1", { tgId: "777002" }).ok).toBe(true);
+
+    // RE-CONFIRMER son propre id (pas un changement) : accept\u00e9.
+    expect(updateAccount("free1", { tgId: "777002", status: "active" }).ok).toBe(true);
   });
 });
 

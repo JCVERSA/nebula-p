@@ -61,6 +61,7 @@ import {
   type DashPermission,
   type DashSessionInfo,
 } from "./dashauth.js";
+import { parseAuthorizedIds } from "./access.js";
 
 /**
  * nv — SUPERVISEUR (process parent, port public NV_PORT).
@@ -1435,6 +1436,29 @@ const server = http.createServer(async (req, res) => {
   // Les sous-admins ne peuvent JAMAIS gérer d'autres comptes ; le OWNER n'est
   // pas un compte ici (jeton NV_TOKEN) : impossible à supprimer/modifier.
   // ═══════════════════════════════════════════════════════════════════════════
+  // ── 9.54b : ids Telegram AUTORISÉS (NV_AUTHORIZED_USERS) pour le sélecteur
+  // du Admin Manager. OWNER UNIQUEMENT. Retourne UNIQUEMENT les ids (jamais
+  // les autres clés de l'ENV — pas de secret exposé) + l'association courante
+  // des comptes dashboard (marqueur « déjà pris »). Relecture DISK à chaque
+  // appel : un changement d'ENV (dashboard ou édition manuelle du .env) est
+  // visible au prochain ouverture du formulaire, sans redémarrage.
+  // La liste d'autorisation Telegram et les comptes dashboard restent deux
+  // systèmes SÉPARÉS : rien n'est ajouté/retiré de NV_AUTHORIZED_USERS ici.
+  if (pathname === "/api/dash/tgids" && req.method === "GET") {
+    if (!isOwnerSession(session)) {
+      json(res, 403, { error: "Réservé au propriétaire." });
+      return;
+    }
+    const raw = readNvEnvFile();
+    const authorized = parseAuthorizedIds(raw.NV_AUTHORIZED_USERS || "", env.ownerId);
+    const accounts = listAccounts();
+    const items = authorized.map((id) => {
+      const holder = accounts.find((a) => String(a.tgId || "").trim() === id);
+      return { tgId: id, inUseBy: holder ? holder.username : null };
+    });
+    json(res, 200, { ok: true, items, total: items.length });
+    return;
+  }
   if (pathname === "/api/dash/accounts" && req.method === "GET") {
     if (!isOwnerSession(session)) {
       json(res, 403, { error: "Réservé au propriétaire." });
