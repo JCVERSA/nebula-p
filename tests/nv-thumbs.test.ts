@@ -54,7 +54,7 @@ describe("nv — 9.57 : buildInlineResults (vignettes + champ Bot API 6.6)", () 
     { title: "Inconnu", url: "https://anime-sama.to/catalogue/inconnu/", posterUrl: null },
   ];
 
-  it("builder injecté : thumbnail_url sur TOUS les résultats (même sans affiche connue)", () => {
+  it("9.58 — message partagé RICHE : grande image (aperçu AU-DESSUS du texte) sur TOUS les résultats, bouton ▶️, texte intact", () => {
     const urls = new Map([
       ["https://anime-sama.to/catalogue/dreamland/", "https://pub.example/t/dreamlan1"],
       ["https://anime-sama.to/catalogue/inconnu/", "https://pub.example/t/inconnu1"],
@@ -65,6 +65,25 @@ describe("nv — 9.57 : buildInlineResults (vignettes + champ Bot API 6.6)", () 
     expect(out[0].thumbnail_url).toBe("https://pub.example/t/dreamlan1");
     expect(out[1].thumbnail_url).toBe("https://pub.example/t/inconnu1");
     expect(JSON.stringify(out)).not.toContain("thumb_url\""); // ancien nom disparu
+    // APERÇU : notre URL publique, grand format AU-DESSUS du texte — même
+    // SANS affiche connue (repli = image de remplacement, jamais coupé).
+    expect(out[0].input_message_content.link_preview_options).toEqual({
+      url: "https://pub.example/t/dreamlan1",
+      show_above_text: true,
+    });
+    expect(out[1].input_message_content.link_preview_options).toEqual({
+      url: "https://pub.example/t/inconnu1",
+      show_above_text: true,
+    });
+    // TEXTE : titre, infos secondaires disponibles, consigne « ouvrir en privé ».
+    expect(out[0].input_message_content.message_text).toContain("<b>Dreamland</b>");
+    expect(out[0].input_message_content.message_text).toContain("VF");
+    expect(out[0].input_message_content.message_text).toContain("Ouvre le bot en privé");
+    expect(out[0].input_message_content.parse_mode).toBe("HTML");
+    // BOUTON : deep-link intact (slug catalogue), libellé avec glyphe présentation.
+    const btn = out[0].reply_markup?.inline_keyboard[0][0];
+    expect(btn?.text).toBe("▶️ Ouvrir dans nv");
+    expect(btn?.url).toBe("https://t.me/nv_bot?start=dreamland");
   });
 
   it("sans builder : affiche directe quand connue, AUCUNE vignette sinon (comportement préservé)", () => {
@@ -73,12 +92,15 @@ describe("nv — 9.57 : buildInlineResults (vignettes + champ Bot API 6.6)", () 
     expect(out[1].thumbnail_url).toBeUndefined();
     // Le reste est intact : fiche partagée, deep-link, prévisu.
     expect(out[0].reply_markup?.inline_keyboard[0][0].url).toBe("https://t.me/nv_bot?start=dreamland");
+    // Aperçu legacy conservé : affiche directe quand connue, coupé sinon.
+    expect(out[0].input_message_content.link_preview_options).toEqual({ url: "https://img/poster.jpg", show_above_text: true });
     expect(out[1].input_message_content.link_preview_options).toEqual({ is_disabled: true });
   });
 
-  it("builder qui rend null : pas de vignette (contrat explicite)", () => {
+  it("builder qui rend null : pas de vignette construite (contrat explicite, repli affiche directe)", () => {
     const out = inline.buildInlineResults(items, "nv_bot", { thumbnailUrlFor: () => null });
     expect(out[0].thumbnail_url).toBe("https://img/poster.jpg"); // repli affiche directe
+    expect(out[0].input_message_content.link_preview_options).toEqual({ url: "https://img/poster.jpg", show_above_text: true });
   });
 
   it("pagination et ids inchangés (zéro régression de comportement)", () => {
@@ -293,6 +315,10 @@ describe("nv — 9.57 : câblage (bot.ts, botserver.ts, inline.ts)", () => {
     // Le bug 9.57 : le résultat de fetchAnimePoster est désormais conservé.
     expect(botSrc).toContain("const poster = await fetchAnimePoster(it.url);");
     expect(botSrc).toContain("if (poster) registerThumbSource(it.url, poster);");
+    // 9.58 : préchauffage des OCTETS de vignettes (aperçu instantané au choix
+    // d'un résultat) dès que l'URL publique est configurée.
+    expect(botSrc).toContain("préchauffage des VIGNETTES");
+    expect(botSrc).toContain("await getThumbBytes(registerThumbSource(it.url, it.posterUrl ?? undefined))");
   });
 
   it("botserver.ts : route /t/:id publique, HEAD supporté, 404 net sinon", () => {

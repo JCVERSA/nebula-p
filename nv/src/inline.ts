@@ -106,6 +106,12 @@ export function buildInlineResults(
     const slug = slugOf(it.url);
     const link = slug ? deepLink(botUsername, slug) : null;
     const poster = it.posterUrl ?? null;
+    // 9.58 : quand le builder est injecté (URL publique), la vignette ET la
+    // GRANDE prévisualisation partagent la même URL — NOTRE route /t/<id>,
+    // que le récupérateur d'images de Telegram peut TOUJOURS joindre (le CDN
+    // source le rejette : 403 datacenter, cause 9.57). Image garantie : vraie
+    // affiche en cache, sinon image de remplacement (jamais d'aperçu coupé).
+    const thumb = opts?.thumbnailUrlFor?.(it) ?? null;
     const lines = [`◆ nv · <b>${esc(it.title)}</b>`];
     if (it.subtitle) lines.push(`ℹ️ ${esc(it.subtitle)}`);
     lines.push("▶ Ouvre le bot en privé : saisons, épisodes, téléchargement.");
@@ -117,20 +123,23 @@ export function buildInlineResults(
       input_message_content: {
         message_text: lines.join("\n"),
         parse_mode: "HTML",
-        link_preview_options: poster
-          ? { url: poster, show_above_text: true }
-          : { is_disabled: true },
+        // 9.58 : aperçu = NOTRE image (grande, AU-DESSUS du texte) quand le
+        // builder existe ; sinon l'affiche directe si connue (ancien
+        // comportement) ; jamais d'aperçu coupé sans raison.
+        link_preview_options: thumb
+          ? { url: thumb, show_above_text: true }
+          : poster
+            ? { url: poster, show_above_text: true }
+            : { is_disabled: true },
       },
     };
-    // 9.57 : vignette = builder injecté (route publique, TOUJOURS une URL
-    // valide — image de remplacement si l'affiche manque) ; sinon l'affiche
+    // 9.57 : vignette = builder injecté (route publique) ; sinon l'affiche
     // directe quand elle est connue (ancien comportement, champ renommé).
-    const thumb =
-      opts?.thumbnailUrlFor?.(it) ?? (poster ? poster : null);
-    if (thumb) result.thumbnail_url = thumb;
+    const thumbnail = thumb ?? poster ?? null;
+    if (thumbnail) result.thumbnail_url = thumbnail;
     if (link) {
       result.reply_markup = {
-        inline_keyboard: [[{ text: "▶ Ouvrir dans nv", url: link }]],
+        inline_keyboard: [[{ text: "▶️ Ouvrir dans nv", url: link }]],
       };
     }
     return result;

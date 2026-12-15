@@ -2334,13 +2334,18 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
       // Affiches manquantes : préchargées EN TÂCHE DE FOND (dédup + cache
       // 30 min, jamais d'échec caché) — la requête SUIVANTE les aura,
       // sans jamais avoir ralenti celle-ci.
+      // 9.58 : préchauffage des VIGNETTES (octets + cache disque) pour les
+      // 6 premiers résultats : quand l'utilisateur CHOISIT un résultat,
+      // Telegram relève l'aperçu — l'image répond alors INSTANTANÉMENT
+      // (200 + cache 7 j) au lieu de déclencher une résolution à la demande.
+      // Sans URL publique (dev), l'ancien préchargement d'affiches suffit.
       runGuarded("préchargement affiches", async () => {
         for (const it of slice.slice(0, 6)) {
-          if (!it.posterUrl) {
+          if (env.publicUrl) {
+            await getThumbBytes(registerThumbSource(it.url, it.posterUrl ?? undefined));
+          } else if (!it.posterUrl) {
             // 9.57 : le résultat est ENREGISTRÉ (avant, il était jeté — les
-            // requêtes suivantes restaient sans vignette pour toujours) :
-            // la route /t/<id> résoudra sans re-parser la page, et le
-            // registre porte l'URL directe pour les builds suivants.
+            // requêtes suivantes restaient sans vignette pour toujours).
             const poster = await fetchAnimePoster(it.url);
             if (poster) registerThumbSource(it.url, poster);
           }
