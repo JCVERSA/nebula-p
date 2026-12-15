@@ -63,6 +63,7 @@ import { loadSettings, saveSettings, type NvSettings } from "./store.js";
 import { fetchTrending, lastTrendsError, pickRandom, slugToTitle, type TrendEntry } from "./trends.js";
 import { warmSamaCatalog } from "../../src/bot/services/animeSources.js";
 import { buildInlineResults, inlinePage, type InlineAnime } from "./inline.js";
+import { getThumbBytes, registerThumbSource, thumbPublicUrl } from "./thumbs.js";
 import { samaOrigin } from "../../src/bot/services/samaOrigin.js";
 import {
   addWatch,
@@ -2315,7 +2316,16 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
     // (page catalogue / trends — zéro requête) partent avec la réponse ;
     // on n'attend JAMAIS un téléchargement d'affiche avant de répondre
     // (avant : jusqu'à 2,2 s de latence sur CHAQUE première requête).
-    const results = buildInlineResults(slice, botUsername);
+    // 9.57 (vignettes) : le catalogue SITEMAP ne porte pas d'affiches et le
+    // CDN source bloque les récupérateurs de datacenter — chaque vignette
+    // passe donc par NOTRE route publique (id = id du résultat, registre
+    // rempli ICI, zéro réseau : l'image n'est téléchargée que si Telegram
+    // la demande). Sans URL publique : ancien comportement (affiche
+    // directe quand elle est connue).
+    const thumbnailUrlFor = env.publicUrl
+      ? (it: InlineAnime) => thumbPublicUrl(env.publicUrl, registerThumbSource(it.url, it.posterUrl ?? undefined))
+      : undefined;
+    const results = buildInlineResults(slice, botUsername, thumbnailUrlFor ? { thumbnailUrlFor } : undefined);
     await api.answerInlineQuery(queryId, results as unknown as Record<string, unknown>[], {
       ...(nextOffset ? { next_offset: nextOffset } : {}),
     });
@@ -2326,7 +2336,14 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
       // sans jamais avoir ralenti celle-ci.
       runGuarded("préchargement affiches", async () => {
         for (const it of slice.slice(0, 6)) {
-          if (!it.posterUrl) await fetchAnimePoster(it.url);
+          if (!it.posterUrl) {
+            // 9.57 : le résultat est ENREGISTRÉ (avant, il était jeté — les
+            // requêtes suivantes restaient sans vignette pour toujours) :
+            // la route /t/<id> résoudra sans re-parser la page, et le
+            // registre porte l'URL directe pour les builds suivants.
+            const poster = await fetchAnimePoster(it.url);
+            if (poster) registerThumbSource(it.url, poster);
+          }
         }
       });
     }
@@ -3201,6 +3218,10 @@ const server = startBotServer({
   recentJobs: nvRecentJobs,
   listTempRecords,
   log,
+  // 9.57 : vignettes inline — servies par CE serveur (route publique /t/:id),
+  // résolution+cache via thumbs.ts (registre rempli à la construction des
+  // résultats inline).
+  getThumb: (id) => getThumbBytes(id),
   // 9.54 : annonces du dashboard — envoi via l'API Telegram de CE bot
   // (api.sendMessage). Le texte est déjà assemblé/échappé par le superviseur ;
   // ici on retourne juste {ok, error} pour la réponse interne.

@@ -67,7 +67,11 @@ export interface TgInlineResult {
   id: string;
   title: string;
   description: string;
-  thumb_url?: string;
+  /**
+   * 9.57 : le champ s'appelle `thumbnail_url` depuis Bot API 6.6 (mars
+   * 2023) — l'ancien `thumb_url` n'est plus la forme documentée.
+   */
+  thumbnail_url?: string;
   input_message_content: {
     message_text: string;
     parse_mode: "HTML";
@@ -77,12 +81,27 @@ export interface TgInlineResult {
 }
 
 /**
- * Mise en forme des résultats (purs) : article avec affiche en vignette
- * quand elle est connue ; message partagé = fiche courte Premium Dark avec
- * l'affiche en GRANDE prévisualisation ; bouton deep-link uniquement quand
- * l'URL porte un slug de catalogue (reconstruction fiable côté bot).
+ * Construit l'URL de vignette d'un résultat — INJECTÉ par bot.ts (9.57) :
+ * par défaut la route publique du bot (`<publicUrl>/t/<id>`, cache disque
+ * côté serveur — cf. thumbs.ts) ; REND null pour « pas de vignette ».
+ * Le catalogue sitemap ne porte PAS d'affiches : sans ce builder, les
+ * résultats de recherche partent sans vignette (terrain 15/12 : zones
+ * grises en inline).
  */
-export function buildInlineResults(items: InlineAnime[], botUsername: string): TgInlineResult[] {
+export type ThumbnailUrlFor = (it: InlineAnime) => string | null;
+
+/**
+ * Mise en forme des résultats (purs) : article avec affiche en vignette
+ * quand elle est connue (ou via le builder injecté) ; message partagé =
+ * fiche courte Premium Dark avec l'affiche en GRANDE prévisualisation ;
+ * bouton deep-link uniquement quand l'URL porte un slug de catalogue
+ * (reconstruction fiable côté bot).
+ */
+export function buildInlineResults(
+  items: InlineAnime[],
+  botUsername: string,
+  opts?: { thumbnailUrlFor?: ThumbnailUrlFor },
+): TgInlineResult[] {
   return items.map((it) => {
     const slug = slugOf(it.url);
     const link = slug ? deepLink(botUsername, slug) : null;
@@ -103,7 +122,12 @@ export function buildInlineResults(items: InlineAnime[], botUsername: string): T
           : { is_disabled: true },
       },
     };
-    if (poster) result.thumb_url = poster;
+    // 9.57 : vignette = builder injecté (route publique, TOUJOURS une URL
+    // valide — image de remplacement si l'affiche manque) ; sinon l'affiche
+    // directe quand elle est connue (ancien comportement, champ renommé).
+    const thumb =
+      opts?.thumbnailUrlFor?.(it) ?? (poster ? poster : null);
+    if (thumb) result.thumbnail_url = thumb;
     if (link) {
       result.reply_markup = {
         inline_keyboard: [[{ text: "▶ Ouvrir dans nv", url: link }]],

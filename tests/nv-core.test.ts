@@ -545,7 +545,7 @@ describe("nv — 9.27 : mode Inline Telegram (logique pure)", () => {
     expect(out).toHaveLength(2);
     const r1 = out[0];
     expect(r1.type).toBe("article");
-    expect(r1.thumb_url).toBe("https://img/poster.jpg");
+    expect(r1.thumbnail_url).toBe("https://img/poster.jpg"); // 9.57 : champ renommé (Bot API 6.6)
     expect(r1.input_message_content.parse_mode).toBe("HTML");
     expect(r1.input_message_content.message_text).toContain("Dream&lt;land&gt; &amp; Co");
     expect(r1.input_message_content.link_preview_options).toEqual({ url: "https://img/poster.jpg", show_above_text: true });
