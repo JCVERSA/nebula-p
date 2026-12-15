@@ -1,0 +1,1284 @@
+{
+  "version": "9.56",
+  "generator": "nv — collection d'emojis custom (proposition owner, en attente d'approbation)",
+  "style": "Microsoft Fluent Emoji — Color (vectoriel, 32×32 d'origine, rasterisé 100×100 WebP)",
+  "status": "PROPOSED — assets non committés tant que l'owner n'a pas approuvé (voir README.md)",
+  "entries": [
+    {
+      "key": "globe",
+      "unicode": "🌐",
+      "tgContent": "🌐",
+      "emojiList": ["🌐"],
+      "keywords": ["globe", "nv"],
+      "file": "webp/globe.webp",
+      "sourceFile": "sources/globe.svg",
+      "category": "Recherche & découverte",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Globe with meridians/Color/globe_with_meridians_color.svg",
+        "cldr": "globe with meridians",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Globe%20with%20meridians/Color/globe_with_meridians_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "help",
+      "unicode": "❔",
+      "tgContent": "❔",
+      "emojiList": ["❔"],
+      "keywords": ["help", "nv"],
+      "file": "webp/help.webp",
+      "sourceFile": "sources/help.svg",
+      "category": "Recherche & découverte",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/White question mark/Color/white_question_mark_color.svg",
+        "cldr": "white question mark",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/White%20question%20mark/Color/white_question_mark_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "info",
+      "unicode": "ℹ️",
+      "tgContent": "ℹ️",
+      "emojiList": ["ℹ️"],
+      "keywords": ["info", "nv"],
+      "file": "webp/info.webp",
+      "sourceFile": "sources/info.svg",
+      "category": "Recherche & découverte",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Information/Color/information_color.svg",
+        "cldr": "information",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Information/Color/information_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "random",
+      "unicode": "🎲",
+      "tgContent": "🎲",
+      "emojiList": ["🎲"],
+      "keywords": ["random", "nv"],
+      "file": "webp/random.webp",
+      "sourceFile": "sources/random.svg",
+      "category": "Recherche & découverte",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Game die/Color/game_die_color.svg",
+        "cldr": "game die",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Game%20die/Color/game_die_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "search",
+      "unicode": "🔎",
+      "tgContent": "🔎",
+      "emojiList": ["🔎"],
+      "keywords": ["search", "nv"],
+      "file": "webp/search.webp",
+      "sourceFile": "sources/search.svg",
+      "category": "Recherche & découverte",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Magnifying glass tilted right/Color/magnifying_glass_tilted_right_color.svg",
+        "cldr": "magnifying glass tilted right",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Magnifying%20glass%20tilted%20right/Color/magnifying_glass_tilted_right_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "tip",
+      "unicode": "💡",
+      "tgContent": "💡",
+      "emojiList": ["💡"],
+      "keywords": ["tip", "nv"],
+      "file": "webp/tip.webp",
+      "sourceFile": "sources/tip.svg",
+      "category": "Recherche & découverte",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Light bulb/Color/light_bulb_color.svg",
+        "cldr": "light bulb",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Light%20bulb/Color/light_bulb_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "trending",
+      "unicode": "🔥",
+      "tgContent": "🔥",
+      "emojiList": ["🔥"],
+      "keywords": ["trending", "nv"],
+      "file": "webp/trending.webp",
+      "sourceFile": "sources/trending.svg",
+      "category": "Recherche & découverte",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Fire/Color/fire_color.svg",
+        "cldr": "fire",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Fire/Color/fire_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "anime",
+      "unicode": "🎬",
+      "tgContent": "🎬",
+      "emojiList": ["🎬"],
+      "keywords": ["anime", "nv"],
+      "file": "webp/anime.webp",
+      "sourceFile": "sources/anime.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Clapper board/Color/clapper_board_color.svg",
+        "cldr": "clapper board",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Clapper%20board/Color/clapper_board_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "book",
+      "unicode": "📖",
+      "tgContent": "📖",
+      "emojiList": ["📖"],
+      "keywords": ["book", "nv"],
+      "file": "webp/book.webp",
+      "sourceFile": "sources/book.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Open book/Color/open_book_color.svg",
+        "cldr": "open book",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Open%20book/Color/open_book_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "disc",
+      "unicode": "💿",
+      "tgContent": "💿",
+      "emojiList": ["💿"],
+      "keywords": ["disc", "nv"],
+      "file": "webp/disc.webp",
+      "sourceFile": "sources/disc.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Optical disk/Color/optical_disk_color.svg",
+        "cldr": "optical disk",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Optical%20disk/Color/optical_disk_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "film",
+      "unicode": "🎞",
+      "tgContent": "🎞️",
+      "emojiList": ["🎞️"],
+      "keywords": ["film", "nv"],
+      "file": "webp/film.webp",
+      "sourceFile": "sources/film.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Film frames/Color/film_frames_color.svg",
+        "cldr": "film frames",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Film%20frames/Color/film_frames_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "link",
+      "unicode": "🔗",
+      "tgContent": "🔗",
+      "emojiList": ["🔗"],
+      "keywords": ["link", "nv"],
+      "file": "webp/link.webp",
+      "sourceFile": "sources/link.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Link/Color/link_color.svg",
+        "cldr": "link",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Link/Color/link_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "live",
+      "unicode": "🔴",
+      "tgContent": "🔴",
+      "emojiList": ["🔴"],
+      "keywords": ["live", "nv"],
+      "file": "webp/live.webp",
+      "sourceFile": "sources/live.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Red circle/Color/red_circle_color.svg",
+        "cldr": "red circle",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Red%20circle/Color/red_circle_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "play",
+      "unicode": "▶️",
+      "tgContent": "▶️",
+      "emojiList": ["▶️"],
+      "keywords": ["play", "nv"],
+      "file": "webp/play.webp",
+      "sourceFile": "sources/play.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Play button/Color/play_button_color.svg",
+        "cldr": "play button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Play%20button/Color/play_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "seasons",
+      "unicode": "🔢",
+      "tgContent": "🔢",
+      "emojiList": ["🔢"],
+      "keywords": ["seasons", "nv"],
+      "file": "webp/seasons.webp",
+      "sourceFile": "sources/seasons.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Input numbers/Color/input_numbers_color.svg",
+        "cldr": "input numbers",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Input%20numbers/Color/input_numbers_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "tv",
+      "unicode": "📺",
+      "tgContent": "📺",
+      "emojiList": ["📺"],
+      "keywords": ["tv", "nv"],
+      "file": "webp/tv.webp",
+      "sourceFile": "sources/tv.svg",
+      "category": "Animé & épisodes",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Television/Color/television_color.svg",
+        "cldr": "television",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Television/Color/television_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "bell",
+      "unicode": "🔔",
+      "tgContent": "🔔",
+      "emojiList": ["🔔"],
+      "keywords": ["bell", "nv"],
+      "file": "webp/bell.webp",
+      "sourceFile": "sources/bell.svg",
+      "category": "Favoris & suivis",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Bell/Color/bell_color.svg",
+        "cldr": "bell",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Bell/Color/bell_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "favorite",
+      "unicode": "⭐",
+      "tgContent": "⭐",
+      "emojiList": ["⭐"],
+      "keywords": ["favorite", "nv"],
+      "file": "webp/favorite.webp",
+      "sourceFile": "sources/favorite.svg",
+      "category": "Favoris & suivis",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Star/Color/star_color.svg",
+        "cldr": "star",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Star/Color/star_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "mute",
+      "unicode": "🔕",
+      "tgContent": "🔕",
+      "emojiList": ["🔕"],
+      "keywords": ["mute", "nv"],
+      "file": "webp/mute.webp",
+      "sourceFile": "sources/mute.svg",
+      "category": "Favoris & suivis",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Bell with slash/Color/bell_with_slash_color.svg",
+        "cldr": "bell with slash",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Bell%20with%20slash/Color/bell_with_slash_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "back",
+      "unicode": "⬅️",
+      "tgContent": "⬅️",
+      "emojiList": ["⬅️"],
+      "keywords": ["back", "nv"],
+      "file": "webp/back.webp",
+      "sourceFile": "sources/back.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Left arrow/Color/left_arrow_color.svg",
+        "cldr": "left arrow",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Left%20arrow/Color/left_arrow_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "checkbox",
+      "unicode": "☑",
+      "tgContent": "☑️",
+      "emojiList": ["☑️"],
+      "keywords": ["checkbox", "nv"],
+      "file": "webp/checkbox.webp",
+      "sourceFile": "sources/checkbox.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Check box with check/Color/check_box_with_check_color.svg",
+        "cldr": "check box with check",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Check%20box%20with%20check/Color/check_box_with_check_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "download",
+      "unicode": "⬇️",
+      "tgContent": "⬇️",
+      "emojiList": ["⬇️"],
+      "keywords": ["download", "nv"],
+      "file": "webp/download.webp",
+      "sourceFile": "sources/download.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Down arrow/Color/down_arrow_color.svg",
+        "cldr": "down arrow",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Down%20arrow/Color/down_arrow_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "downloading",
+      "unicode": "⏳",
+      "tgContent": "⏳",
+      "emojiList": ["⏳"],
+      "keywords": ["downloading", "nv"],
+      "file": "webp/downloading.webp",
+      "sourceFile": "sources/downloading.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Hourglass not done/Color/hourglass_not_done_color.svg",
+        "cldr": "hourglass not done",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Hourglass%20not%20done/Color/hourglass_not_done_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "downloads",
+      "unicode": "📥",
+      "tgContent": "📥",
+      "emojiList": ["📥"],
+      "keywords": ["downloads", "nv"],
+      "file": "webp/downloads.webp",
+      "sourceFile": "sources/downloads.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Inbox tray/Color/inbox_tray_color.svg",
+        "cldr": "inbox tray",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Inbox%20tray/Color/inbox_tray_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "forward",
+      "unicode": "⏩",
+      "tgContent": "⏩",
+      "emojiList": ["⏩"],
+      "keywords": ["forward", "nv"],
+      "file": "webp/forward.webp",
+      "sourceFile": "sources/forward.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Fast-forward button/Color/fast-forward_button_color.svg",
+        "cldr": "fast-forward button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Fast-forward%20button/Color/fast-forward_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "pause",
+      "unicode": "⏸️",
+      "tgContent": "⏸️",
+      "emojiList": ["⏸️"],
+      "keywords": ["pause", "nv"],
+      "file": "webp/pause.webp",
+      "sourceFile": "sources/pause.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Pause button/Color/pause_button_color.svg",
+        "cldr": "pause button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Pause%20button/Color/pause_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "prev",
+      "unicode": "◀️",
+      "tgContent": "◀️",
+      "emojiList": ["◀️"],
+      "keywords": ["prev", "nv"],
+      "file": "webp/prev.webp",
+      "sourceFile": "sources/prev.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Reverse button/Color/reverse_button_color.svg",
+        "cldr": "reverse button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Reverse%20button/Color/reverse_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "refresh",
+      "unicode": "🔄",
+      "tgContent": "🔄",
+      "emojiList": ["🔄"],
+      "keywords": ["refresh", "nv"],
+      "file": "webp/refresh.webp",
+      "sourceFile": "sources/refresh.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Counterclockwise arrows button/Color/counterclockwise_arrows_button_color.svg",
+        "cldr": "counterclockwise arrows button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Counterclockwise%20arrows%20button/Color/counterclockwise_arrows_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "remove",
+      "unicode": "✖",
+      "tgContent": "✖️",
+      "emojiList": ["✖️"],
+      "keywords": ["remove", "nv"],
+      "file": "webp/remove.webp",
+      "sourceFile": "sources/remove.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Multiply/Color/multiply_color.svg",
+        "cldr": "multiply",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Multiply/Color/multiply_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "repeat",
+      "unicode": "🔁",
+      "tgContent": "🔁",
+      "emojiList": ["🔁"],
+      "keywords": ["repeat", "nv"],
+      "file": "webp/repeat.webp",
+      "sourceFile": "sources/repeat.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Repeat button/Color/repeat_button_color.svg",
+        "cldr": "repeat button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Repeat%20button/Color/repeat_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "rewind",
+      "unicode": "⏪",
+      "tgContent": "⏪",
+      "emojiList": ["⏪"],
+      "keywords": ["rewind", "nv"],
+      "file": "webp/rewind.webp",
+      "sourceFile": "sources/rewind.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Fast reverse button/Color/fast_reverse_button_color.svg",
+        "cldr": "fast reverse button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Fast%20reverse%20button/Color/fast_reverse_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "save",
+      "unicode": "💾",
+      "tgContent": "💾",
+      "emojiList": ["💾"],
+      "keywords": ["save", "nv"],
+      "file": "webp/save.webp",
+      "sourceFile": "sources/save.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Floppy disk/Color/floppy_disk_color.svg",
+        "cldr": "floppy disk",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Floppy%20disk/Color/floppy_disk_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "skip",
+      "unicode": "⏬",
+      "tgContent": "⏬",
+      "emojiList": ["⏬"],
+      "keywords": ["skip", "nv"],
+      "file": "webp/skip.webp",
+      "sourceFile": "sources/skip.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Fast down button/Color/fast_down_button_color.svg",
+        "cldr": "fast down button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Fast%20down%20button/Color/fast_down_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "zip",
+      "unicode": "📦",
+      "tgContent": "📦",
+      "emojiList": ["📦"],
+      "keywords": ["zip", "nv"],
+      "file": "webp/zip.webp",
+      "sourceFile": "sources/zip.svg",
+      "category": "Téléchargements & progression",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Package/Color/package_color.svg",
+        "cldr": "package",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Package/Color/package_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "denied",
+      "unicode": "⛔",
+      "tgContent": "⛔",
+      "emojiList": ["⛔"],
+      "keywords": ["denied", "nv"],
+      "file": "webp/denied.webp",
+      "sourceFile": "sources/denied.svg",
+      "category": "Statut (succès / erreur / avertissement)",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/No entry/Color/no_entry_color.svg",
+        "cldr": "no entry",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/No%20entry/Color/no_entry_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "error",
+      "unicode": "❌",
+      "tgContent": "❌",
+      "emojiList": ["❌"],
+      "keywords": ["error", "nv"],
+      "file": "webp/error.webp",
+      "sourceFile": "sources/error.svg",
+      "category": "Statut (succès / erreur / avertissement)",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Cross mark/Color/cross_mark_color.svg",
+        "cldr": "cross mark",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Cross%20mark/Color/cross_mark_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "success",
+      "unicode": "✅",
+      "tgContent": "✅",
+      "emojiList": ["✅"],
+      "keywords": ["success", "nv"],
+      "file": "webp/success.webp",
+      "sourceFile": "sources/success.svg",
+      "category": "Statut (succès / erreur / avertissement)",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Check mark button/Color/check_mark_button_color.svg",
+        "cldr": "check mark button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Check%20mark%20button/Color/check_mark_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "warning",
+      "unicode": "⚠️",
+      "tgContent": "⚠️",
+      "emojiList": ["⚠️"],
+      "keywords": ["warning", "nv"],
+      "file": "webp/warning.webp",
+      "sourceFile": "sources/warning.svg",
+      "category": "Statut (succès / erreur / avertissement)",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Warning/Color/warning_color.svg",
+        "cldr": "warning",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Warning/Color/warning_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "clock",
+      "unicode": "🕐",
+      "tgContent": "🕐",
+      "emojiList": ["🕐"],
+      "keywords": ["clock", "nv"],
+      "file": "webp/clock.webp",
+      "sourceFile": "sources/clock.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/One oclock/Color/one_oclock_color.svg",
+        "cldr": "one o’clock",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/One%20oclock/Color/one_oclock_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "edit",
+      "unicode": "📝",
+      "tgContent": "📝",
+      "emojiList": ["📝"],
+      "keywords": ["edit", "nv"],
+      "file": "webp/edit.webp",
+      "sourceFile": "sources/edit.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Memo/Color/memo_color.svg",
+        "cldr": "memo",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Memo/Color/memo_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "history",
+      "unicode": "🕘",
+      "tgContent": "🕘",
+      "emojiList": ["🕘"],
+      "keywords": ["history", "nv"],
+      "file": "webp/history.webp",
+      "sourceFile": "sources/history.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Nine oclock/Color/nine_oclock_color.svg",
+        "cldr": "nine o’clock",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Nine%20oclock/Color/nine_oclock_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "id",
+      "unicode": "🆔",
+      "tgContent": "🆔",
+      "emojiList": ["🆔"],
+      "keywords": ["id", "nv"],
+      "file": "webp/id.webp",
+      "sourceFile": "sources/id.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Id button/Color/id_button_color.svg",
+        "cldr": "ID button",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Id%20button/Color/id_button_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "key",
+      "unicode": "🔑",
+      "tgContent": "🔑",
+      "emojiList": ["🔑"],
+      "keywords": ["key", "nv"],
+      "file": "webp/key.webp",
+      "sourceFile": "sources/key.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Key/Color/key_color.svg",
+        "cldr": "key",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Key/Color/key_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "library",
+      "unicode": "📚",
+      "tgContent": "📚",
+      "emojiList": ["📚"],
+      "keywords": ["library", "nv"],
+      "file": "webp/library.webp",
+      "sourceFile": "sources/library.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Books/Color/books_color.svg",
+        "cldr": "books",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Books/Color/books_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "lock",
+      "unicode": "🔒",
+      "tgContent": "🔒",
+      "emojiList": ["🔒"],
+      "keywords": ["lock", "nv"],
+      "file": "webp/lock.webp",
+      "sourceFile": "sources/lock.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Locked/Color/locked_color.svg",
+        "cldr": "locked",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Locked/Color/locked_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "owner",
+      "unicode": "👑",
+      "tgContent": "👑",
+      "emojiList": ["👑"],
+      "keywords": ["owner", "nv"],
+      "file": "webp/owner.webp",
+      "sourceFile": "sources/owner.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Crown/Color/crown_color.svg",
+        "cldr": "crown",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Crown/Color/crown_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "user",
+      "unicode": "👤",
+      "tgContent": "👤",
+      "emojiList": ["👤"],
+      "keywords": ["user", "nv"],
+      "file": "webp/user.webp",
+      "sourceFile": "sources/user.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Bust in silhouette/Color/bust_in_silhouette_color.svg",
+        "cldr": "bust in silhouette",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Bust%20in%20silhouette/Color/bust_in_silhouette_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "users",
+      "unicode": "👥",
+      "tgContent": "👥",
+      "emojiList": ["👥"],
+      "keywords": ["users", "nv"],
+      "file": "webp/users.webp",
+      "sourceFile": "sources/users.svg",
+      "category": "Espace personnel & notifications",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Busts in silhouette/Color/busts_in_silhouette_color.svg",
+        "cldr": "busts in silhouette",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Busts%20in%20silhouette/Color/busts_in_silhouette_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "balance",
+      "unicode": "⚖️",
+      "tgContent": "⚖️",
+      "emojiList": ["⚖️"],
+      "keywords": ["balance", "nv"],
+      "file": "webp/balance.webp",
+      "sourceFile": "sources/balance.svg",
+      "category": "Administration & réglages",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Balance scale/Color/balance_scale_color.svg",
+        "cldr": "balance scale",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Balance%20scale/Color/balance_scale_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "delete",
+      "unicode": "🗑️",
+      "tgContent": "🗑️",
+      "emojiList": ["🗑️"],
+      "keywords": ["delete", "nv"],
+      "file": "webp/delete.webp",
+      "sourceFile": "sources/delete.svg",
+      "category": "Administration & réglages",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Wastebasket/Color/wastebasket_color.svg",
+        "cldr": "wastebasket",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Wastebasket/Color/wastebasket_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "keyboard",
+      "unicode": "⌨️",
+      "tgContent": "⌨️",
+      "emojiList": ["⌨️"],
+      "keywords": ["keyboard", "nv"],
+      "file": "webp/keyboard.webp",
+      "sourceFile": "sources/keyboard.svg",
+      "category": "Administration & réglages",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Keyboard/Color/keyboard_color.svg",
+        "cldr": "keyboard",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Keyboard/Color/keyboard_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "purge",
+      "unicode": "🧹",
+      "tgContent": "🧹",
+      "emojiList": ["🧹"],
+      "keywords": ["purge", "nv"],
+      "file": "webp/purge.webp",
+      "sourceFile": "sources/purge.svg",
+      "category": "Administration & réglages",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Broom/Color/broom_color.svg",
+        "cldr": "broom",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Broom/Color/broom_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "settings",
+      "unicode": "⚙️",
+      "tgContent": "⚙️",
+      "emojiList": ["⚙️"],
+      "keywords": ["settings", "nv"],
+      "file": "webp/settings.webp",
+      "sourceFile": "sources/settings.svg",
+      "category": "Administration & réglages",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Gear/Color/gear_color.svg",
+        "cldr": "gear",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Gear/Color/gear_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "shield",
+      "unicode": "🛡️",
+      "tgContent": "🛡️",
+      "emojiList": ["🛡️"],
+      "keywords": ["shield", "nv"],
+      "file": "webp/shield.webp",
+      "sourceFile": "sources/shield.svg",
+      "category": "Administration & réglages",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Shield/Color/shield_color.svg",
+        "cldr": "shield",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Shield/Color/shield_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "statistics",
+      "unicode": "📊",
+      "tgContent": "📊",
+      "emojiList": ["📊"],
+      "keywords": ["statistics", "nv"],
+      "file": "webp/statistics.webp",
+      "sourceFile": "sources/statistics.svg",
+      "category": "Administration & réglages",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Bar chart/Color/bar_chart_color.svg",
+        "cldr": "bar chart",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Bar%20chart/Color/bar_chart_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "accent_blue",
+      "unicode": "🔵",
+      "tgContent": "🔵",
+      "emojiList": ["🔵"],
+      "keywords": ["accent_blue", "nv"],
+      "file": "webp/accent_blue.webp",
+      "sourceFile": "sources/accent_blue.svg",
+      "category": "Accents visuels (ui)",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Blue circle/Color/blue_circle_color.svg",
+        "cldr": "blue circle",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Blue%20circle/Color/blue_circle_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "accent_purple",
+      "unicode": "🟣",
+      "tgContent": "🟣",
+      "emojiList": ["🟣"],
+      "keywords": ["accent_purple", "nv"],
+      "file": "webp/accent_purple.webp",
+      "sourceFile": "sources/accent_purple.svg",
+      "category": "Accents visuels (ui)",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/Purple circle/Color/purple_circle_color.svg",
+        "cldr": "purple circle",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Purple%20circle/Color/purple_circle_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    },
+    {
+      "key": "bolt",
+      "unicode": "⚡",
+      "tgContent": "⚡",
+      "emojiList": ["⚡"],
+      "keywords": ["bolt", "nv"],
+      "file": "webp/bolt.webp",
+      "sourceFile": "sources/bolt.svg",
+      "category": "Accents visuels (ui)",
+      "source": {
+        "repo": "microsoft/fluentui-emoji",
+        "commit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+        "path": "assets/High voltage/Color/high_voltage_color.svg",
+        "cldr": "high voltage",
+        "url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/High%20voltage/Color/high_voltage_color.svg"
+      },
+      "license": {
+        "spdx": "MIT",
+        "holder": "Microsoft Corporation",
+        "note": "Licence du dépôt fluentui-emoji — notice à conserver (nv/emoji/ATTRIBUTIONS.md)"
+      }
+    }
+  ]
+}

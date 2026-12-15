@@ -74,4 +74,9 @@ echo "[build] nv bot (esbuild) : dist/nv-bot.cjs…"
 ./node_modules/.bin/esbuild nv/src/bot.ts --bundle --platform=node --format=cjs \
   --packages=external --sourcemap --outfile=dist/nv-bot.cjs
 
+# 9.56 : CLI emojis custom (check/deploy/ids) — exécuté via `nv emoji …`.
+echo "[build] nv emojis (esbuild) : dist/nv-emoji.cjs…"
+./node_modules/.bin/esbuild nv/src/emoji-deploy-cli.ts --bundle --platform=node --format=cjs \
+  --packages=external --sourcemap --outfile=dist/nv-emoji.cjs
+
 echo "[build] ✔ terminé."

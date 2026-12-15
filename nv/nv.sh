@@ -43,6 +43,7 @@ ENV_KEYS=(
   "NV_TELEGRAM_TOKEN|Jeton du bot Telegram (@BotFather → /newbot) — secret"
   "NV_OWNER_ID|Ton id Telegram (@userinfobot) — propriétaire : accès complet + administration"
   "NV_AUTHORIZED_USERS|Ids Telegram des sous-administrateurs, séparés par des virgules (ex. 111,222) — vide = aucun"
+  "NV_CUSTOM_EMOJIS|Emojis custom (identité visuelle) : associations clé=id Telegram (ex. search=5367…,trending=5368…) — vide = emojis Unicode"
   "NV_TOKEN|Jeton du dashboard nv — secret"
   "NV_PUBLIC_URL|URL publique des liens (ex. https://nv.tondomaine) — vide = envoi direct < 50 Mo"
   "NV_PORT|Port public du dashboard (défaut 3002)"
@@ -131,6 +132,15 @@ env_validate() { # $1 clé, $2 valeur → message + return 1 si invalide
       ;;
     NV_WATCH_INTERVAL_MIN)
       case "$2" in ''|*[!0-9]*) ko "NV_WATCH_INTERVAL_MIN doit être un nombre de minutes (5-120)."; return 1;; esac ;;
+    NV_CUSTOM_EMOJIS)
+      # paires clé=id, séparateurs , ; — les entrées invalides sont IGNORÉES
+      # au parse (emoji.ts) : validation de FORMAT ici, jamais bloquante.
+      local emre='^[A-Za-z0-9_=;,[:space:]-]*$'
+      if ! [[ "$2" =~ ${emre} ]]; then
+        ko "NV_CUSTOM_EMOJIS : paires clé=id séparées par des virgules (ex. search=5367…,trending=5368…)."
+        return 1
+      fi
+      ;;
     NV_WATCH_TZ)
       # fuseau IANA libre — validé au FORMAT (watchStamp), invalide = repli
       # silencieux sur l'heure serveur (jamais de config bloquante).
@@ -149,16 +159,18 @@ supervisor_pid() {
 
 nv_port() { local p; p="$(env_value NV_PORT)"; printf '%s' "${p:-3002}"; }
 
-build_nv() { # esbuild des 2 entrées nv uniquement (~1 s — Nebula intact)
+build_nv() { # esbuild des 3 entrées nv (~1 s — Nebula intact)
   [ -x "${APP_DIR}/node_modules/.bin/esbuild" ] \
     || die "esbuild introuvable — lance : nv setup (ou npm install plafonné)"
   ( cd "$APP_DIR" \
     && ./node_modules/.bin/esbuild nv/src/supervisor.ts --bundle --platform=node \
          --format=cjs --packages=external --sourcemap --outfile=dist/nv.cjs \
     && ./node_modules/.bin/esbuild nv/src/bot.ts --bundle --platform=node \
-         --format=cjs --packages=external --sourcemap --outfile=dist/nv-bot.cjs ) \
+         --format=cjs --packages=external --sourcemap --outfile=dist/nv-bot.cjs \
+    && ./node_modules/.bin/esbuild nv/src/emoji-deploy-cli.ts --bundle --platform=node \
+         --format=cjs --packages=external --sourcemap --outfile=dist/nv-emoji.cjs ) \
     || die "build nv échoué"
-  ok "build nv produit (dist/nv.cjs + dist/nv-bot.cjs)"
+  ok "build nv produit (dist/nv.cjs + dist/nv-bot.cjs + dist/nv-emoji.cjs)"
 }
 
 cmd_setup() {
@@ -398,6 +410,9 @@ ${C_BOLD}nv${C_RESET} — bot Telegram d'anime multi-utilisateurs (projet sépar
   ${C_CYAN}nv env${C_RESET}                Assistant interactif du nv/.env
   ${C_CYAN}nv env set CLE valeur${C_RESET} Écriture directe (ex: nv env set NV_OWNER_ID 123)
   ${C_CYAN}nv env list${C_RESET}           Valeurs (secrets masqués)
+  ${C_CYAN}nv emoji check${C_RESET}        Emojis custom : vérif collection + éligibilité
+  ${C_CYAN}nv emoji deploy${C_RESET}       Crée le set Telegram + relève les ids
+  ${C_CYAN}nv emoji ids${C_RESET}          Relit le set → ligne NV_CUSTOM_EMOJIS
 
 Dashboard : http://<host>:$(nv_port) — jeton NV_TOKEN de nv/.env
 Rôles     : NV_OWNER_ID (propriétaire) · NV_AUTHORIZED_USERS (sous-admins) ·
@@ -405,7 +420,16 @@ Rôles     : NV_OWNER_ID (propriétaire) · NV_AUTHORIZED_USERS (sous-admins) ·
 EOF
 }
 
+cmd_emoji() {
+  # 9.56 : workflow emojis custom (check | deploy | ids) — dist/nv-emoji.cjs,
+  # même adaptateur Telegram que le bot (aucun second client).
+  [ -f "${APP_DIR}/dist/nv-emoji.cjs" ] \
+    || die "dist/nv-emoji.cjs absent — lance : nv setup (ou nv update)"
+  ( cd "$APP_DIR" && exec node dist/nv-emoji.cjs "$@" )
+}
+
 case "${1:-help}" in
+  emoji)   shift || true; cmd_emoji "$@" ;;
   start)   shift || true; cmd_start "$@" ;;
   stop)    shift || true; cmd_stop "$@" ;;
   restart) shift || true; cmd_restart "$@" ;;

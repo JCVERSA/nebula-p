@@ -138,6 +138,54 @@ export function hiddenReplyMarkup(): ReplyMarkup {
   return { remove_keyboard: true };
 }
 
+/**
+ * 9.56 (emojis custom — création du set) : un sticker à téléverser.
+ * Statique uniquement : WebP 100×100 (core.telegram.org/api/stickers).
+ */
+export interface TgStickerUpload {
+  /** Contenu du fichier (petit : construit en mémoire, la file d'envoi reste sérialisée). */
+  data: Buffer;
+  /** Nom de fichier ASCII sûr (ex. search.webp). */
+  fileName: string;
+  /** 1-20 emoji associés (recherche dans le sélecteur) — DOIT être un emoji valide. */
+  emojiList: string[];
+  /** 0-20 mots-clés, ≤ 64 caractères au total. */
+  keywords?: string[];
+}
+
+/**
+ * 9.56 : corps multipart multi-fichiers (Buffer — les stickers custom font
+ * quelques Ko, nul besoin du streaming de sendDocument). Champs texte +
+ * fichiers nommés (référencés via attach:// dans le JSON des InputSticker).
+ */
+export function multipartBody(
+  boundary: string,
+  fields: Record<string, string>,
+  files: { name: string; filename: string; contentType: string; data: Buffer }[],
+): Buffer {
+  const parts: Buffer[] = [];
+  for (const [name, value] of Object.entries(fields)) {
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+        "utf8",
+      ),
+    );
+  }
+  for (const f of files) {
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${f.name}"; filename="${f.filename}"\r\nContent-Type: ${f.contentType}\r\n\r\n`,
+        "utf8",
+      ),
+    );
+    parts.push(f.data);
+    parts.push(Buffer.from("\r\n", "utf8"));
+  }
+  parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+  return Buffer.concat(parts);
+}
+
 export class TelegramApi {
   private offset = 0;
   /**
@@ -530,6 +578,143 @@ export class TelegramApi {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * 9.56 : appel POST multipart (JSON en champs texte + fichiers) — même
+   * discipline que sendDocument : file sérialisée, délai d'annulation, UN
+   * seul nouvel essai sur 429 (jamais de boucle). Erreur Telegram remontée
+   * en TelegramError (méthode + code HTTP) pour un diagnostic exact.
+   */
+  private async multipartCall(
+    method: string,
+    fields: Record<string, string>,
+    files: { name: string; filename: string; contentType: string; data: Buffer }[],
+    timeoutMs = 60_000,
+  ): Promise<Record<string, unknown>> {
+    const boundary = `----nvForm${Date.now().toString(16)}`;
+    const body = multipartBody(boundary, fields, files);
+    const post = () =>
+      this.enqueue(() =>
+        fetchWithTimeout(
+          `${API_BASE}/bot${this.token}/${method}`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": `multipart/form-data; boundary=${boundary}`,
+              "Content-Length": String(body.length),
+            },
+            body: body as unknown as BodyInit,
+          } as RequestInit,
+          timeoutMs,
+        ),
+      );
+    const readResult = async (res: Response): Promise<Record<string, unknown>> => {
+      const data: { ok?: boolean; result?: unknown; description?: string } | null = await res
+        .json()
+        .catch(() => null);
+      if (!res.ok || !data?.ok) {
+        throw new TelegramError(String(data?.description ?? `HTTP ${res.status}`), method, res.status);
+      }
+      return (data.result ?? {}) as Record<string, unknown>;
+    };
+    try {
+      let res = await post();
+      // 429 → délai annoncé respecté, UN seul nouvel essai (modèle sendDocument).
+      if (res.status === 429) {
+        const probe: any = await res.json().catch(() => null);
+        const wait = parseRetryAfterMs(String(probe?.description || ""));
+        console.warn(`[nv] Telegram flood (${method}) — nouvel essai dans ${Math.round(wait / 1000)} s`);
+        await new Promise((r) => setTimeout(r, wait));
+        res = await post();
+      }
+      return await readResult(res);
+    } catch (e: any) {
+      if (e instanceof TelegramError) throw e;
+      throw new TelegramError(String(e?.message || e), method, 0);
+    }
+  }
+
+  /**
+   * 9.56 : crée le set d'emojis custom du bot (createNewStickerSet Bot API —
+   * sticker_type "custom_emoji"). Règles (docs Telegram) : nom en
+   * minuscules/chiffres/underscores, commence par une lettre, PAS de
+   * doubles underscores, termine par `_by_<bot_username>`, 1-64 car. ;
+   * 1-50 stickers initiaux (au-delà → addStickerToSet) ; l'UTILISATEUR
+   * (user_id = owner) doit avoir DÉMARRÉ le bot ; needs_repainting = false
+   * (on garde les couleurs d'origine, pas de recoloration au texte).
+   */
+  async createNewStickerSet(
+    userId: number,
+    name: string,
+    title: string,
+    stickers: TgStickerUpload[],
+    opts?: { stickerType?: string },
+  ): Promise<boolean> {
+    if (stickers.length < 1 || stickers.length > 50) {
+      throw new Error(`createNewStickerSet : 1-50 stickers initiaux (${stickers.length} fournis)`);
+    }
+    const files = stickers.map((s, i) => ({
+      name: `f${i}`,
+      filename: s.fileName.replace(/[^\w.-]/g, "_"),
+      contentType: "image/webp",
+      data: s.data,
+    }));
+    const inputStickers = stickers.map((s, i) => ({
+      sticker: `attach://f${i}`,
+      emoji_list: s.emojiList,
+      ...(s.keywords && s.keywords.length > 0 ? { keywords: s.keywords } : {}),
+      format: "static", // requis depuis Bot API 7.2 — WebP/PNG statique
+    }));
+    await this.multipartCall(
+      "createNewStickerSet",
+      {
+        user_id: String(userId),
+        name,
+        title,
+        sticker_type: opts?.stickerType ?? "custom_emoji",
+        stickers: JSON.stringify(inputStickers),
+      },
+      files,
+    );
+    return true; // createNewStickerSet rend true en cas de succès (sinon exception)
+  }
+
+  /**
+   * 9.56 : ajoute UN sticker au set existant (au-delà des 50 initiaux —
+   * même discipline, file sérialisée entre chaque ajout).
+   */
+  async addStickerToSet(userId: number, name: string, sticker: TgStickerUpload): Promise<boolean> {
+    const inputSticker = {
+      sticker: "attach://f0",
+      emoji_list: sticker.emojiList,
+      ...(sticker.keywords && sticker.keywords.length > 0 ? { keywords: sticker.keywords } : {}),
+      format: "static",
+    };
+    await this.multipartCall(
+      "addStickerToSet",
+      {
+        user_id: String(userId),
+        name,
+        sticker: JSON.stringify(inputSticker),
+      },
+      [{ name: "f0", filename: sticker.fileName.replace(/[^\w.-]/g, "_"), contentType: "image/webp", data: sticker.data }],
+    );
+    return true; // addStickerToSet rend true en cas de succès (sinon exception)
+  }
+
+  /**
+   * 9.56 : lit le set (getStickerSet) — pour un set custom_emoji chaque
+   * sticker porte son custom_emoji_id (l'identifiant que NV_CUSTOM_EMOJIS
+   * référence dans <tg-emoji emoji-id="…">).
+   */
+  async getStickerSet(name: string): Promise<{
+    name: string;
+    title: string;
+    sticker_type?: string;
+    stickers: Array<{ emoji: string; custom_emoji_id?: string; is_custom_emoji?: boolean }>;
+  }> {
+    return this.call("getStickerSet", { name });
   }
 
   /**
