@@ -66,6 +66,9 @@ export const NV_ENV_KEYS = [
   "NV_TELEGRAM_TOKEN",
   "NV_OWNER_ID",
   "NV_AUTHORIZED_USERS",
+  // 9.55 (identité visuelle) : associations clé=custom_emoji_id, lues à chaud
+  // par emoji.ts (format + éligibilité Premium : voir nv/src/emoji.ts).
+  "NV_CUSTOM_EMOJIS",
   "NV_TOKEN",
   "NV_PORT",
   "NV_MEDIA_PORT",

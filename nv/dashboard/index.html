@@ -1750,6 +1750,7 @@
     NV_TELEGRAM_TOKEN: { g: "Connexion Telegram", label: "Jeton du bot Telegram", desc: "Format 123456789:AAE… (@BotFather). Secret : vide = inchangé.", type: "password", secret: true },
     NV_OWNER_ID: { g: "Connexion Telegram", label: "Id Telegram du propriétaire", desc: "Id numérique (@userinfobot) — accès complet, protégé (jamais bannissable).", type: "text" },
     NV_AUTHORIZED_USERS: { g: "Connexion Telegram", label: "Sous-administrateurs", desc: "Ids Telegram séparés par des virgules (ex. 111,222) — accès opérationnel, sans modération. Vide = aucun.", type: "text" },
+    NV_CUSTOM_EMOJIS: { g: "Connexion Telegram", label: "Emojis custom (identité visuelle)", desc: "Associations clé=id Telegram (ex. search=53673261…,trending=5368…). Éligibilité : owner Premium ou bot sur Fragment — sinon repli Unicode automatique. Vide = emojis Unicode actuels.", type: "text" },
     NV_TOKEN: { g: "Tableau de bord", label: "Jeton du dashboard", desc: "Celui utilisé pour cette connexion. Secret : vide = inchangé.", type: "password", secret: true },
     NV_PORT: { g: "Tableau de bord", label: "Port public du dashboard", desc: "Port HTTP du superviseur (défaut 3002).", type: "text" },
     NV_PUBLIC_URL: { g: "Tableau de bord", label: "URL publique des liens", desc: "Ex. https://nv.tondomaine — vide = envoi direct des fichiers < 50 Mo.", type: "text" },

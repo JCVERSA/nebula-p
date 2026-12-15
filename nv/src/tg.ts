@@ -7,6 +7,14 @@
 
 const API_BASE = "https://api.telegram.org";
 
+/**
+ * 9.55 (identité visuelle) : emojis custom Telegram — le transform est
+ * centralisé ICI, à la dernière étape (texte HTML prêt à envoyer), donc
+ * AUCUN écran n'est à modifier. Voir emoji.ts (registre sémantique,
+ * configuration NV_CUSTOM_EMOJIS, garanties et repli de secours).
+ */
+import { applyCustomEmojis, customEmojiMarkupIn, stripCustomEmojiDeep } from "./emoji.js";
+
 export interface TgButton {
   text: string;
   callback_data?: string;
@@ -214,14 +222,14 @@ export class TelegramApi {
   }
 
   private async call<T = any>(method: string, params: Record<string, unknown>, timeoutMs = 30_000): Promise<T> {
-    const attempt = async (): Promise<T> => {
+    const attempt = async (p: Record<string, unknown>): Promise<T> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const res = await fetch(`${API_BASE}/bot${this.token}/${method}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(params),
+          body: JSON.stringify(p),
           signal: controller.signal,
         });
         const data: { ok?: boolean; result?: T; description?: string } | null = await res
@@ -236,7 +244,7 @@ export class TelegramApi {
       }
     };
     try {
-      return await attempt();
+      return await attempt(params);
     } catch (e: any) {
       // 9.28 : flood Telegram → on RESPECTE le délai annoncé, puis UN seul
       // nouvel essai (jamais de boucle).
@@ -256,7 +264,25 @@ export class TelegramApi {
         const wait = parseRetryAfterMs(e.message);
         console.warn(`[nv] Telegram flood — nouvel essai dans ${Math.round(wait / 1000)} s (${method})`);
         await new Promise((r) => setTimeout(r, wait));
-        return await attempt();
+        return await attempt(params);
+      }
+      // 9.55 : le bot n'est PAS éligible aux emojis custom (owner sans
+      // Premium, bot sans username Fragment) → Telegram rejette le message
+      // entier (« can't parse entities »). UN SEUL renvoi de secours avec
+      // le markup retiré (repli Unicode, texte intégralement conservé) —
+      // jamais de boucle ; si le rejet vient d'ailleurs, l'erreur remonte
+      // normalement. Ce markup ne part QUE si des ids sont configurés :
+      // sans NV_CUSTOM_EMOJIS ce chemin est mort.
+      if (
+        e instanceof TelegramError &&
+        e.httpStatus === 400 &&
+        /can.t parse entities/i.test(String(e.message)) &&
+        customEmojiMarkupIn(params)
+      ) {
+        console.warn(
+          "[nv] emojis custom refusés par Telegram (owner sans Premium / bot sans username Fragment) — repli Unicode immédiat (NV_CUSTOM_EMOJIS)",
+        );
+        return await attempt(stripCustomEmojiDeep(params) as Record<string, unknown>);
       }
       throw e;
     }
@@ -287,7 +313,7 @@ export class TelegramApi {
     return this.enqueue(() =>
       this.call("sendMessage", {
         chat_id: chatId,
-        text,
+        text: applyCustomEmojis(text), // 9.55 : identité visuelle (no-op sans ids)
         parse_mode: "HTML",
         disable_web_page_preview: true,
         ...(keyboard ? { reply_markup: keyboard } : {}),
@@ -314,7 +340,7 @@ export class TelegramApi {
       await this.call("editMessageText", {
         chat_id: chatId,
         message_id: messageId,
-        text,
+        text: applyCustomEmojis(text), // 9.55 : identité visuelle (no-op sans ids)
         parse_mode: "HTML",
         disable_web_page_preview: true,
         ...(keyboard ? { reply_markup: keyboard } : {}),
@@ -356,7 +382,7 @@ export class TelegramApi {
     return this.enqueue(() =>
       this.call("sendMessage", {
         chat_id: chatId,
-        text,
+        text: applyCustomEmojis(text), // 9.55 : identité visuelle (no-op sans ids)
         parse_mode: "HTML",
         disable_web_page_preview: true,
         reply_markup: markup,
@@ -379,7 +405,16 @@ export class TelegramApi {
         "answerInlineQuery",
         {
           inline_query_id: inlineQueryId,
-          results,
+          // 9.55 : identité visuelle sur le HTML des résultats inline
+          // (no-op sans ids — le texte HTML vit dans
+          // input_message_content.message_text, cf. inline.ts).
+          results: results.map((r) => {
+            const imc = (r as { input_message_content?: { message_text?: unknown } }).input_message_content;
+            if (imc && typeof imc.message_text === "string") {
+              return { ...r, input_message_content: { ...imc, message_text: applyCustomEmojis(imc.message_text) } };
+            }
+            return r;
+          }),
           ...(opts?.next_offset ? { next_offset: opts.next_offset } : {}),
           cache_time: opts?.cache_time ?? 300,
         },
@@ -419,7 +454,7 @@ export class TelegramApi {
           this.call<TgMessage>("sendPhoto", {
             chat_id: chatId,
             photo: fileId,
-            caption,
+            caption: applyCustomEmojis(caption), // 9.55 : identité visuelle (no-op sans ids)
             parse_mode: "HTML",
             ...(keyboard ? { reply_markup: keyboard } : {}),
           }),
@@ -433,7 +468,7 @@ export class TelegramApi {
         this.call<TgMessage>("sendPhoto", {
           chat_id: chatId,
           photo: photoUrl,
-          caption,
+          caption: applyCustomEmojis(caption), // 9.55 : identité visuelle (no-op sans ids)
           parse_mode: "HTML",
           ...(keyboard ? { reply_markup: keyboard } : {}),
         }),
@@ -471,7 +506,7 @@ export class TelegramApi {
       await this.call("editMessageCaption", {
         chat_id: chatId,
         message_id: messageId,
-        caption,
+        caption: applyCustomEmojis(caption), // 9.55 : identité visuelle (no-op sans ids)
         parse_mode: "HTML",
         ...(keyboard ? { reply_markup: keyboard } : {}),
       });
