@@ -59,6 +59,16 @@ export interface NvEnv {
    * format, jamais de crash).
    */
   watchTz: string;
+  /**
+   * 9.61 : destination de STOCKAGE des affiches sur Telegram (canal privé
+   * recommandé — le bot doit pouvoir y publier). C'est là que les affiches
+   * sont envoyées UNE fois pour obtenir un file_id réutilisable dans les
+   * résultats INLINE (InlineQueryResultCachedPhoto). Vide = pas de stockage
+   * Telegram : les résultats retombent sur les photos par URL publique
+   * (9.60). JAMAIS la conversation d'un utilisateur, JAMAIS NV_OWNER_ID
+   * par défaut.
+   */
+  mediaStorageChatId: string;
 }
 
 /** Clés acceptées par l'éditeur d'env du dashboard (liste blanche stricte). */
@@ -82,6 +92,8 @@ export const NV_ENV_KEYS = [
   "NV_UPDATE_BRANCH",
   "NV_WATCH_INTERVAL_MIN",
   "NV_WATCH_TZ",
+  // 9.61 (inline photos) : chat/canal de stockage des affiches pour file_id.
+  "NV_MEDIA_STORAGE_CHAT_ID",
 ] as const;
 
 export type NvEnvKey = (typeof NV_ENV_KEYS)[number];
@@ -134,7 +146,17 @@ export function readNvEnv(): NvEnv {
     updateBranch: (raw.NV_UPDATE_BRANCH || "").trim(),
     watchIntervalMin: Math.floor(Number(raw.NV_WATCH_INTERVAL_MIN)) || 0,
     watchTz: (raw.NV_WATCH_TZ || "").trim(),
+    mediaStorageChatId: (raw.NV_MEDIA_STORAGE_CHAT_ID || "").trim(),
   };
+}
+
+/**
+ * 9.61 : destination de stockage Telegram valide ? Id numérique (chat/canal)
+ * ou @username de canal — c'est TOUT ce que la Bot API accepte comme chat_id.
+ */
+export function isValidMediaStorageChatId(v: string): boolean {
+  const t = String(v || "").trim();
+  return /^-?\d{1,32}$/.test(t) || /^@[A-Za-z0-9_]{4,64}$/.test(t);
 }
 
 /** Écrit nv/.env depuis une table complète (atomique, 0600). */
@@ -156,7 +178,9 @@ export function writeNvEnvFile(values: Record<string, string>): void {
 }
 
 /** Vue dashboard : secrets masqués (écriture seule, jamais renvoyés). */
-export function maskNvEnvForDashboard(env: Record<string, string>): Record<string, { value: string; secret: boolean }> {
+export function maskNvEnvForDashboard(
+  env: Record<string, string>,
+): Record<string, { value: string; secret: boolean }> {
   const out: Record<string, { value: string; secret: boolean }> = {};
   for (const key of NV_ENV_KEYS) {
     const value = env[key] ?? "";

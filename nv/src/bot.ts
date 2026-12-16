@@ -1,4 +1,5 @@
 import fs from "fs";
+import { createHash } from "crypto";
 import {
   TelegramApi,
   TelegramError,
@@ -64,6 +65,7 @@ import { fetchTrending, lastTrendsError, pickRandom, slugToTitle, type TrendEntr
 import { warmSamaCatalog } from "../../src/bot/services/animeSources.js";
 import { buildInlineResults, inlineId, inlinePage, type InlineAnime } from "./inline.js";
 import { getPosterMedia, getThumbBytes, posterPublicUrl, posterSizeFor, registerThumbSource, thumbPublicUrl } from "./thumbs.js";
+import { cachedTgPhoto, ensureTgPhotoForAnime, storageConfigured } from "./tgmedia.js";
 import { samaOrigin } from "../../src/bot/services/samaOrigin.js";
 import {
   addWatch,
@@ -135,6 +137,12 @@ import {
  */
 
 let env = readNvEnv();
+/**
+ * 9.61 : clé du mapping des file_id Telegram — un file_id est PROPRE au
+ * bot : le mapping ne se partage JAMAIS entre deux jetons. Hash court du
+ * jeton (jamais le jeton lui-même dans un nom de fichier).
+ */
+const tgMediaBotKey = createHash("sha1").update(`bot:${env.telegramToken}`).digest("hex").slice(0, 12);
 const log = (message: string) => console.log(`[nv] ${message}`);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2339,12 +2347,21 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
     const photoUrlFor = env.publicUrl
       ? (it: InlineAnime) => posterPublicUrl(env.publicUrl, registerFor(it))
       : undefined;
+    // 9.61 : PHOTO CACHÉE prioritaire — file_id Telegram déjà enregistré
+    // (lecture cache, ZÉRO réseau) : image hébergée par Telegram, rendu
+    // natif du client, aucun appel à /p//t/. Sinon repli 9.60 (photo par
+    // URL publique) puis article.
+    const storageOk = storageConfigured(env.mediaStorageChatId);
+    const cachedPhotoFor = storageOk
+      ? (it: InlineAnime) => cachedTgPhoto(tgMediaBotKey, it.url)
+      : undefined;
     const thumbnailUrlFor = env.publicUrl
       ? (it: InlineAnime) => thumbPublicUrl(env.publicUrl, registerFor(it))
       : undefined;
     // Dimensions CONNUES (conversions précédentes) — jamais devinées.
     const photoSizeFor = (it: InlineAnime) => posterSizeFor(inlineId(it.url));
     const results = buildInlineResults(slice, botUsername, {
+      ...(cachedPhotoFor ? { cachedPhotoFor } : {}),
       ...(photoUrlFor ? { photoUrlFor, thumbnailUrlFor, photoSizeFor } : {}),
     });
     await api.answerInlineQuery(queryId, results as unknown as Record<string, unknown>[], {
@@ -2370,6 +2387,21 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
             // la conversion canvas est CPU (budget 2 CPU/729 Mo — jamais en
             // parallèle), single-flight par id (dédup avec la route).
             await getPosterMedia(registerFor(it));
+            // 9.61 : stockage Telegram (file_id) — UNE photo envoyée vers la
+            // DESTINATION DE STOCKAGE (jamais la conversation d'un
+            // utilisateur), réutilisée ensuite par toutes les recherches
+            // (InlineQueryResultCachedPhoto). Backoff interne : un échec ne
+            // remartèle pas à chaque requête.
+            if (storageOk) {
+              await ensureTgPhotoForAnime(tgMediaBotKey, it.url, it.posterUrl ?? undefined, env.mediaStorageChatId, {
+                uploadPhoto: (jpeg) =>
+                  api.sendPhotoFile(env.mediaStorageChatId, jpeg, { disableNotification: true, protectContent: true }),
+              });
+            } else {
+              log(
+                "inline photos : NV_MEDIA_STORAGE_CHAT_ID absent — résultats en photos par URL (crée un canal privé, invite le bot en admin puis règle NV_MEDIA_STORAGE_CHAT_ID)",
+              );
+            }
           } else if (!it.posterUrl) {
             // 9.57 : le résultat est ENREGISTRÉ (avant, il était jeté — les
             // requêtes suivantes restaient sans vignette pour toujours).

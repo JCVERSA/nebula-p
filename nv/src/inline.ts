@@ -113,7 +113,26 @@ export interface TgInlinePhotoResult {
   reply_markup?: { inline_keyboard: Array<Array<{ text: string; url: string }>> };
 }
 
-export type TgInlineResult = TgInlineArticleResult | TgInlinePhotoResult;
+/**
+ * 9.61 : résultat inline PHOTO CACHÉE — l'affiche est HÉBERGÉE par Telegram
+ * (file_id obtenu par un unique sendPhoto vers la destination de stockage
+ * NV_MEDIA_STORAGE_CHAT_ID, jamais la conversation d'un utilisateur).
+ * C'est le type OPTIMAL : rendu natif par le client, aucune dépendance à
+ * notre serveur pour l'image.
+ */
+export interface TgInlineCachedPhotoResult {
+  type: "photo";
+  id: string;
+  photo_file_id: string;
+  title: string;
+  description: string;
+  caption: string;
+  parse_mode: "HTML";
+  reply_markup?: { inline_keyboard: Array<Array<{ text: string; url: string }>> };
+}
+
+export type TgInlineResult =
+  TgInlineArticleResult | TgInlinePhotoResult | TgInlineCachedPhotoResult;
 
 /**
  * Construit l'URL de vignette d'un résultat — INJECTÉ par bot.ts (9.57) :
@@ -165,6 +184,14 @@ export function buildInlineResults(
   botUsername: string,
   opts?: {
     thumbnailUrlFor?: ThumbnailUrlFor;
+    /**
+     * 9.61 : file_id Telegram DÉJÀ enregistré pour l'affiche (lecture
+     * cache, zéro réseau) — présent ⇒ résultat PHOTO CACHÉE, le rendu le
+     * plus fiable (image hébergée par Telegram, aucune URL publique).
+     */
+    cachedPhotoFor?: (
+      it: InlineAnime,
+    ) => { fileId: string; width?: number; height?: number } | null;
     /** 9.60 : URL du JPEG plein (route /p/<id>) — présent ⇒ résultat PHOTO. */
     photoUrlFor?: ThumbnailUrlFor;
     /** 9.60 : dimensions CONNUES du JPEG (cache) — facultatif, jamais deviné. */
@@ -175,6 +202,27 @@ export function buildInlineResults(
     const slug = slugOf(it.url);
     const link = slug ? deepLink(botUsername, slug) : null;
     const poster = it.posterUrl ?? null;
+    // 9.61 : PHOTO CACHÉE (file_id Telegram) — priorité ABSOLUE : affiche
+    // rendue nativement par le client, sélection = envoi de la vraie photo.
+    // La légende porte l'information utile, le bouton deep-link reste.
+    const cached = opts?.cachedPhotoFor?.(it) ?? null;
+    if (cached && cached.fileId) {
+      const cachedPhoto: TgInlineCachedPhotoResult = {
+        type: "photo",
+        id: inlineId(it.url),
+        photo_file_id: cached.fileId,
+        title: it.title,
+        description: it.subtitle ? String(it.subtitle).slice(0, 64) : "Catalogue anime-sama",
+        caption: inlineCaption(it.title, it.subtitle),
+        parse_mode: "HTML",
+      };
+      if (link) {
+        cachedPhoto.reply_markup = {
+          inline_keyboard: [[{ text: "▶️ Ouvrir dans nv", url: link }]],
+        };
+      }
+      return cachedPhoto;
+    }
     // 9.60 : résultat PHOTO natif dès qu'une URL publique d'affiche existe.
     // La sélection enverra la VRAIE photo (avec caption + bouton) — plus un
     // article texte. Pas de input_message_content (il remplacerait la photo).

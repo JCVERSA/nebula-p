@@ -56,7 +56,8 @@ ENV_KEYS=(
   "NEBULA_ANIME_PROXY|Proxy sortant anime (optionnel, mur 403 datacenter)"
   "NV_UPDATE_BRANCH|Branche git pour nv update (défaut : branche courante, sinon main)"
   "NV_WATCH_INTERVAL_MIN|Suivis : intervalle de vérification en minutes (défaut 30, borné 5-120)"
-  "NV_WATCH_TZ|Suivis : fuseau horaire IANA des notifications (ex. Africa/Douala ; vide = heure serveur)"
+  "NV_WATCH_TZ|Suivis : fuseau horaire IANA des notifications (ex. Africa/Douala ; vide = heure serveur)",
+  "NV_MEDIA_STORAGE_CHAT_ID|Inline : canal privé de stockage des affiches (id numérique ou @nom ; le bot doit y être admin) — vide = photos par URL publique"
 )
 SECRET_KEYS=" NV_TELEGRAM_TOKEN NV_TOKEN "
 
@@ -124,6 +125,12 @@ env_validate() { # $1 clé, $2 valeur → message + return 1 si invalide
       case "$2" in VF|VOSTFR) ;; *) ko "NV_DEFAULT_LANG doit valoir VF ou VOSTFR."; return 1;; esac ;;
     NEBULA_DEFAULT_ANIME_SOURCE)
       case "$2" in as|va|jt) ;; *) ko "NEBULA_DEFAULT_ANIME_SOURCE doit valoir as, va ou jt."; return 1;; esac ;;
+    NV_MEDIA_STORAGE_CHAT_ID)
+      # 9.61 : id numérique (chat/canal) ou @username de canal — ou vide.
+      if [ -n "$2" ] && ! [[ "$2" =~ ^-?[0-9]{1,32}$ ]] && ! [[ "$2" =~ ^@[A-Za-z0-9_]{4,64}$ ]]; then
+        ko "NV_MEDIA_STORAGE_CHAT_ID : id numérique de chat/canal ou @nom de canal (ex. @nv_posters) — vide pour aucun."
+        return 1
+      fi ;;
     NV_UPDATE_BRANCH)
       if ! [[ "$2" =~ ^[A-Za-z0-9._/-]+$ ]]; then
         ko "Nom de branche invalide (caractères attendus : lettres, chiffres, . _ / -)."

@@ -70,8 +70,8 @@ describe("nv — 9.57 : buildInlineResults (vignettes + champ Bot API 6.6)", () 
     const out = inline.buildInlineResults(items, "nv_bot", {
       thumbnailUrlFor: (it) => urls.get(it.url) ?? null,
     });
-    expect(out[0].thumbnail_url).toBe("https://pub.example/t/dreamlan1");
-    expect(out[1].thumbnail_url).toBe("https://pub.example/t/inconnu1");
+    expect(art(out[0]).thumbnail_url).toBe("https://pub.example/t/dreamlan1");
+    expect(art(out[1]).thumbnail_url).toBe("https://pub.example/t/inconnu1");
     expect(JSON.stringify(out)).not.toContain("thumb_url\""); // ancien nom disparu
     // APERÇU : notre URL publique, grand format AU-DESSUS du texte — même
     // SANS affiche connue (repli = image de remplacement, jamais coupé).
@@ -96,8 +96,8 @@ describe("nv — 9.57 : buildInlineResults (vignettes + champ Bot API 6.6)", () 
 
   it("sans builder : affiche directe quand connue, AUCUNE vignette sinon (comportement préservé)", () => {
     const out = inline.buildInlineResults(items, "nv_bot");
-    expect(out[0].thumbnail_url).toBe("https://img/poster.jpg");
-    expect(out[1].thumbnail_url).toBeUndefined();
+    expect(art(out[0]).thumbnail_url).toBe("https://img/poster.jpg");
+    expect(art(out[1]).thumbnail_url).toBeUndefined();
     // Le reste est intact : fiche partagée, deep-link, prévisu.
     expect(out[0].reply_markup?.inline_keyboard[0][0].url).toBe("https://t.me/nv_bot?start=dreamland");
     // Aperçu legacy conservé : affiche directe quand connue, coupé sinon.
@@ -107,7 +107,7 @@ describe("nv — 9.57 : buildInlineResults (vignettes + champ Bot API 6.6)", () 
 
   it("builder qui rend null : pas de vignette construite (contrat explicite, repli affiche directe)", () => {
     const out = inline.buildInlineResults(items, "nv_bot", { thumbnailUrlFor: () => null });
-    expect(out[0].thumbnail_url).toBe("https://img/poster.jpg"); // repli affiche directe
+    expect(art(out[0]).thumbnail_url).toBe("https://img/poster.jpg"); // repli affiche directe
     expect(art(out[0]).input_message_content.link_preview_options).toEqual({ url: "https://img/poster.jpg", show_above_text: true });
   });
 
@@ -369,7 +369,7 @@ describe("nv — 9.60 : buildInlineResults PHOTO natif (photo_url, caption, pas 
     { title: "Second", url: "https://anime-sama.to/catalogue/second-anime/", subtitle: "VOSTFR", posterUrl: null },
   ];
   const photo = (r: ReturnType<typeof inline.buildInlineResults>[number]) => {
-    if (r.type !== "photo") throw new Error("attendu une photo");
+    if (r.type !== "photo" || !("photo_url" in r)) throw new Error("attendu une photo par URL");
     return r;
   };
 

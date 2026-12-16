@@ -241,14 +241,18 @@ export class TelegramApi {
     const now = Date.now();
     if (now - this.lastDroppedEditLogAt > 5000) {
       this.lastDroppedEditLogAt = now;
-      console.warn("[nv] édition ignorée (gel/espacement anti-flood) — l'écran se rafraîchira au prochain affichage");
+      console.warn(
+        "[nv] édition ignorée (gel/espacement anti-flood) — l'écran se rafraîchira au prochain affichage",
+      );
     }
   }
 
   private freezeEdits(description: string): void {
     const wait = parseRetryAfterMs(description);
     this.editsFrozenUntil = Math.max(this.editsFrozenUntil, Date.now() + wait);
-    console.warn(`[nv] Telegram flood — éditions gelées ${Math.round(wait / 1000)} s (débit laissé aux réponses et liens)`);
+    console.warn(
+      `[nv] Telegram flood — éditions gelées ${Math.round(wait / 1000)} s (débit laissé aux réponses et liens)`,
+    );
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -269,7 +273,11 @@ export class TelegramApi {
     return next;
   }
 
-  private async call<T = any>(method: string, params: Record<string, unknown>, timeoutMs = 30_000): Promise<T> {
+  private async call<T = any>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs = 30_000,
+  ): Promise<T> {
     const attempt = async (p: Record<string, unknown>): Promise<T> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -284,7 +292,11 @@ export class TelegramApi {
           .json()
           .catch(() => null);
         if (!res.ok || !data?.ok) {
-          throw new TelegramError(String(data?.description ?? `HTTP ${res.status}`), method, res.status);
+          throw new TelegramError(
+            String(data?.description ?? `HTTP ${res.status}`),
+            method,
+            res.status,
+          );
         }
         return data.result as T;
       } finally {
@@ -296,7 +308,9 @@ export class TelegramApi {
     } catch (e: any) {
       // 9.28 : flood Telegram → on RESPECTE le délai annoncé, puis UN seul
       // nouvel essai (jamais de boucle).
-      const flood = e instanceof TelegramError && (e.httpStatus === 429 || /too many requests/i.test(e.message));
+      const flood =
+        e instanceof TelegramError &&
+        (e.httpStatus === 429 || /too many requests/i.test(e.message));
       if (flood) {
         // 9.39 : une ÉDITION floodée ne retente PAS — gel immédiat de
         // TOUTES les éditions pendant le retry_after (la progression n'est
@@ -306,11 +320,15 @@ export class TelegramApi {
         if (method === "editMessageText" || method === "editMessageCaption") {
           const w = parseRetryAfterMs(e.message);
           this.editsFrozenUntil = Math.max(this.editsFrozenUntil, Date.now() + w);
-          console.warn(`[nv] Telegram flood — éditions gelées ${Math.round(w / 1000)} s (débit laissé aux réponses et liens)`);
+          console.warn(
+            `[nv] Telegram flood — éditions gelées ${Math.round(w / 1000)} s (débit laissé aux réponses et liens)`,
+          );
           throw e; // le catch de l'appelant rend « rien à faire » (true)
         }
         const wait = parseRetryAfterMs(e.message);
-        console.warn(`[nv] Telegram flood — nouvel essai dans ${Math.round(wait / 1000)} s (${method})`);
+        console.warn(
+          `[nv] Telegram flood — nouvel essai dans ${Math.round(wait / 1000)} s (${method})`,
+        );
         await new Promise((r) => setTimeout(r, wait));
         return await attempt(params);
       }
@@ -350,14 +368,22 @@ export class TelegramApi {
   async pollUpdates(timeoutSec = 25): Promise<TgUpdate[]> {
     const result = await this.call<TgUpdate[]>(
       "getUpdates",
-      { offset: this.offset, timeout: timeoutSec, allowed_updates: ["message", "callback_query", "inline_query"] },
+      {
+        offset: this.offset,
+        timeout: timeoutSec,
+        allowed_updates: ["message", "callback_query", "inline_query"],
+      },
       (timeoutSec + 10) * 1000,
     );
     for (const update of result) this.offset = Math.max(this.offset, update.update_id + 1);
     return result;
   }
 
-  async sendMessage(chatId: number, text: string, keyboard?: { inline_keyboard: TgButton[][] }): Promise<TgMessage> {
+  async sendMessage(
+    chatId: number,
+    text: string,
+    keyboard?: { inline_keyboard: TgButton[][] },
+  ): Promise<TgMessage> {
     return this.enqueue(() =>
       this.call("sendMessage", {
         chat_id: chatId,
@@ -400,7 +426,10 @@ export class TelegramApi {
       if (description.includes("message is not modified")) return true;
       // 9.38 : flood → GEL des éditions (jamais de repli sendMessage qui
       // surchargerait encore — l'écran sera rafraîchi à la prochaine).
-      if (e instanceof TelegramError && (e.httpStatus === 429 || /too many requests/i.test(description))) {
+      if (
+        e instanceof TelegramError &&
+        (e.httpStatus === 429 || /too many requests/i.test(description))
+      ) {
         this.freezeEdits(description);
         return !essential; // 9.47 : essential → repli sendMessage
       }
@@ -426,7 +455,11 @@ export class TelegramApi {
    * permanent). Un message ne peut pas mixer clavier de réponse et clavier
    * inline — d'où cette méthode dédiée (les écrans interactifs restent inline).
    */
-  async sendMessageWithReplyMarkup(chatId: number, text: string, markup: ReplyMarkup): Promise<TgMessage> {
+  async sendMessageWithReplyMarkup(
+    chatId: number,
+    text: string,
+    markup: ReplyMarkup,
+  ): Promise<TgMessage> {
     return this.enqueue(() =>
       this.call("sendMessage", {
         chat_id: chatId,
@@ -458,9 +491,16 @@ export class TelegramApi {
           // texte dans `caption` — même transformation (les captions sont
           // du HTML parse_mode, comme message_text).
           results: results.map((r) => {
-            const imc = (r as { input_message_content?: { message_text?: unknown } }).input_message_content;
+            const imc = (r as { input_message_content?: { message_text?: unknown } })
+              .input_message_content;
             if (imc && typeof imc.message_text === "string") {
-              return { ...r, input_message_content: { ...imc, message_text: applyCustomEmojis(imc.message_text) } };
+              return {
+                ...r,
+                input_message_content: {
+                  ...imc,
+                  message_text: applyCustomEmojis(imc.message_text),
+                },
+              };
             }
             const cap = (r as { caption?: unknown }).caption;
             if (typeof cap === "string") {
@@ -483,7 +523,11 @@ export class TelegramApi {
 
   async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {
     try {
-      await this.call("answerCallbackQuery", { callback_query_id: callbackQueryId, ...(text ? { text } : {}) }, 10_000);
+      await this.call(
+        "answerCallbackQuery",
+        { callback_query_id: callbackQueryId, ...(text ? { text } : {}) },
+        10_000,
+      );
     } catch {}
   }
 
@@ -493,6 +537,35 @@ export class TelegramApi {
    * Rend null si Telegram refuse l'URL (image absente/injoignable) : l'appelant
    * retombe sur une carte texte — jamais d'écran cassé.
    */
+  /**
+   * 9.61 : affiche envoyée PAR FICHIER LOCAL (multipart — JPEG déjà
+   * normalisé par le pipeline thumbs.ts). Sert UNIQUEMENT au stockage des
+   * affiches dans la destination configurée (NV_MEDIA_STORAGE_CHAT_ID) pour
+   * obtenir un file_id réutilisable en INLINE — jamais dans la conversation
+   * d'un utilisateur. Rend le message Telegram (photo[].file_id) ou jette
+   * une TelegramError (permissions, 429 déjà géré par multipartCall : UN
+   * nouvel essai après retry_after, jamais de boucle).
+   */
+  async sendPhotoFile(
+    chatId: number | string,
+    jpeg: Buffer,
+    opts?: { caption?: string; disableNotification?: boolean; protectContent?: boolean },
+  ): Promise<TgMessage> {
+    const fields: Record<string, string> = { chat_id: String(chatId) };
+    if (opts?.caption) {
+      fields.caption = applyCustomEmojis(opts.caption); // 9.55 : identité visuelle (no-op sans ids)
+      fields.parse_mode = "HTML";
+    }
+    if (opts?.disableNotification) fields.disable_notification = "true";
+    if (opts?.protectContent) fields.protect_content = "true";
+    return (await this.multipartCall(
+      "sendPhoto",
+      fields,
+      [{ name: "photo", filename: "poster.jpg", contentType: "image/jpeg", data: jpeg }],
+      30_000,
+    )) as unknown as TgMessage;
+  }
+
   async sendPhotoUrl(
     chatId: number,
     photoUrl: string,
@@ -567,7 +640,10 @@ export class TelegramApi {
     } catch (e: any) {
       const description = String(e?.message || "");
       if (description.includes("message is not modified")) return true;
-      if (e instanceof TelegramError && (e.httpStatus === 429 || /too many requests/i.test(description))) {
+      if (
+        e instanceof TelegramError &&
+        (e.httpStatus === 429 || /too many requests/i.test(description))
+      ) {
         this.freezeEdits(description);
         return !essential; // 9.47 : essential → repli sendMessage
       }
@@ -619,7 +695,11 @@ export class TelegramApi {
         .json()
         .catch(() => null);
       if (!res.ok || !data?.ok) {
-        throw new TelegramError(String(data?.description ?? `HTTP ${res.status}`), method, res.status);
+        throw new TelegramError(
+          String(data?.description ?? `HTTP ${res.status}`),
+          method,
+          res.status,
+        );
       }
       return (data.result ?? {}) as Record<string, unknown>;
     };
@@ -629,7 +709,9 @@ export class TelegramApi {
       if (res.status === 429) {
         const probe: any = await res.json().catch(() => null);
         const wait = parseRetryAfterMs(String(probe?.description || ""));
-        console.warn(`[nv] Telegram flood (${method}) — nouvel essai dans ${Math.round(wait / 1000)} s`);
+        console.warn(
+          `[nv] Telegram flood (${method}) — nouvel essai dans ${Math.round(wait / 1000)} s`,
+        );
         await new Promise((r) => setTimeout(r, wait));
         res = await post();
       }
@@ -703,7 +785,14 @@ export class TelegramApi {
         name,
         sticker: JSON.stringify(inputSticker),
       },
-      [{ name: "f0", filename: sticker.fileName.replace(/[^\w.-]/g, "_"), contentType: "image/webp", data: sticker.data }],
+      [
+        {
+          name: "f0",
+          filename: sticker.fileName.replace(/[^\w.-]/g, "_"),
+          contentType: "image/webp",
+          data: sticker.data,
+        },
+      ],
     );
     return true; // addStickerToSet rend true en cas de succès (sinon exception)
   }
@@ -772,15 +861,19 @@ export class TelegramApi {
     // seule, dans deliverOutcome) : jamais de duplication non contrôlée.
     const post = () =>
       this.enqueue(() =>
-        fetchWithTimeout(`${API_BASE}/bot${this.token}/sendDocument`, {
-          method: "POST",
-          headers: {
-            "Content-Type": `multipart/form-data; boundary=${boundary}`,
-            "Content-Length": String(totalLength),
-          },
-          body: makeBody() as unknown as BodyInit,
-          duplex: "half",
-        } as RequestInit, TelegramApi.SEND_DOCUMENT_TIMEOUT_MS),
+        fetchWithTimeout(
+          `${API_BASE}/bot${this.token}/sendDocument`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": `multipart/form-data; boundary=${boundary}`,
+              "Content-Length": String(totalLength),
+            },
+            body: makeBody() as unknown as BodyInit,
+            duplex: "half",
+          } as RequestInit,
+          TelegramApi.SEND_DOCUMENT_TIMEOUT_MS,
+        ),
       );
     try {
       let res = await post();
@@ -788,7 +881,9 @@ export class TelegramApi {
       if (res.status === 429) {
         const probe: any = await res.json().catch(() => null);
         const wait = parseRetryAfterMs(String(probe?.description || ""));
-        console.warn(`[nv] Telegram flood (document) — nouvel essai dans ${Math.round(wait / 1000)} s`);
+        console.warn(
+          `[nv] Telegram flood (document) — nouvel essai dans ${Math.round(wait / 1000)} s`,
+        );
         await new Promise((r) => setTimeout(r, wait));
         res = await post();
       }
