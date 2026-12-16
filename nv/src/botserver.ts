@@ -9,9 +9,13 @@
  *     de garde navigateur, ?dl=1 fichier brut, ?inline=true lecture,
  *     requêtes Range ;
  *   - /b/:id           : page publique d'un LOT (manifeste) ;
- *   - /t/:id           : VIGNETTE inline (9.57) — affiche servie depuis le
- *     cache disque du bot (résolution single-flight, image de remplacement
- *     si l'affiche manque ; id 16 hex, 404 sinon).
+ *   - /t/:id           : VIGNETTE inline (9.57) — petit JPEG (≤ 320×320)
+ *     dès que le pipeline photo 9.60 est injecté ; sinon octets bruts
+ *     reniflés (compat 9.57) ; image de remplacement si l'affiche manque ;
+ *     404 sinon.
+ *   - /p/:id           : AFFICHE JPEG PLEINE (9.60, photo_url inline) —
+ *     ≤ 800×1200, cible ≤ 1 Mo (max dur 5 Mo Bot API), rapport conservé ;
+ *     id 16 hex strict, GET/HEAD.
  *
  * 4.3 : les flux de fichiers surveillent leur erreur — un fichier disparu en
  * plein stream COUPE proprement la connexion au lieu de la laisser pendre.
@@ -104,6 +108,13 @@ export interface BotServerDeps {
    * depuis bot.ts (thumbs.ts) ; absent en tests → 404 propre.
    */
   getThumb?: (id: string) => Promise<{ buffer: Buffer; contentType: string } | null>;
+  /**
+   * 9.60 : média JPEG d'une affiche (plein + vignette + dimensions) par id
+   * (16 hex) — injecté depuis bot.ts (thumbs.ts getPosterMedia) ; null si
+   * l'id est inconnu (→ 404). Absent en tests → /t/ retombe sur getThumb
+   * (compat 9.57) et /p/ répond 404 propre.
+   */
+  getPosterMedia?: (id: string) => Promise<{ full: Buffer; thumb: Buffer; width: number; height: number } | null>;
 }
 
 /** Lecture d'un corps JSON borné (16 Ko — des ids et des motifs, pas des fichiers). */
@@ -421,9 +432,14 @@ export function startBotServer(deps: BotServerDeps): http.Server {
     // l'URL est https (domaine public Railway), le content-type exact est
     // reniflé dans les octets, le cache est long (les affiches changent
     // rarement). Id strictement validé — pas de sondage de chemins.
-    const thumb = /^\/t\/([0-9a-f]{16})$/.exec(url.pathname);
-    if (thumb) {
-      if (!deps.getThumb) {
+    // 9.57/9.60 : images inline PUBLIQUES — /t/ (vignette) et /p/ (affiche
+    // photo pleine). Id 16 hex strict (pas de sondage), GET/HEAD seulement,
+    // cache long, content-length exact. /t/ préfère la VIGNETTE JPEG du
+    // pipeline 9.60 ; sans pipeline (tests) : octets bruts 9.57 (compat).
+    const imageId = /^\/(?:t|p)\/([0-9a-f]{16})$/.exec(url.pathname);
+    if (imageId) {
+      const isPhoto = url.pathname.startsWith("/p/");
+      if ((isPhoto || !deps.getThumb) && !deps.getPosterMedia) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "not found" }));
         return;
@@ -433,22 +449,34 @@ export function startBotServer(deps: BotServerDeps): http.Server {
         res.end(JSON.stringify({ error: "method not allowed" }));
         return;
       }
-      const image = await deps.getThumb(thumb[1]);
-      if (!image) {
+      let bytes: Buffer | null = null;
+      let contentType = "image/jpeg";
+      if (isPhoto) {
+        bytes = (await deps.getPosterMedia?.(imageId[1]))?.full ?? null;
+      } else if (deps.getPosterMedia) {
+        // 9.60 : vignette JPEG du pipeline photo (production).
+        bytes = (await deps.getPosterMedia(imageId[1]))?.thumb ?? null;
+      } else {
+        // compat 9.57 : octets bruts reniflés (tests, anciens câblages).
+        const image = await deps.getThumb?.(imageId[1]);
+        bytes = image?.buffer ?? null;
+        contentType = image?.contentType || "image/jpeg";
+      }
+      if (!bytes) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "not found" }));
         return;
       }
       res.writeHead(200, {
-        "content-type": image.contentType,
-        "content-length": image.buffer.length,
+        "content-type": contentType,
+        "content-length": bytes.length,
         "cache-control": "public, max-age=604800", // 7 j — cache disque côté bot aligné
       });
       if (req.method === "HEAD") {
         res.end();
         return;
       }
-      res.end(image.buffer);
+      res.end(bytes);
       return;
     }
     res.writeHead(404, { "content-type": "application/json" });

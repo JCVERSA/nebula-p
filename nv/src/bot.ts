@@ -62,8 +62,8 @@ import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSli
 import { loadSettings, saveSettings, type NvSettings } from "./store.js";
 import { fetchTrending, lastTrendsError, pickRandom, slugToTitle, type TrendEntry } from "./trends.js";
 import { warmSamaCatalog } from "../../src/bot/services/animeSources.js";
-import { buildInlineResults, inlinePage, type InlineAnime } from "./inline.js";
-import { getThumbBytes, registerThumbSource, thumbPublicUrl } from "./thumbs.js";
+import { buildInlineResults, inlineId, inlinePage, type InlineAnime } from "./inline.js";
+import { getPosterMedia, getThumbBytes, posterPublicUrl, posterSizeFor, registerThumbSource, thumbPublicUrl } from "./thumbs.js";
 import { samaOrigin } from "../../src/bot/services/samaOrigin.js";
 import {
   addWatch,
@@ -2322,10 +2322,31 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
     // rempli ICI, zéro réseau : l'image n'est téléchargée que si Telegram
     // la demande). Sans URL publique : ancien comportement (affiche
     // directe quand elle est connue).
-    const thumbnailUrlFor = env.publicUrl
-      ? (it: InlineAnime) => thumbPublicUrl(env.publicUrl, registerThumbSource(it.url, it.posterUrl ?? undefined))
+    // 9.60 : résultats PHOTO natifs quand l'URL publique existe — la
+    // sélection ENVOIE la vraie affiche (JPEG converti, servie par /p/<id>)
+    // au lieu d'un article texte ; la vignette de la liste reste /t/<id>.
+    // Registre rempli ICI (zéro réseau : l'image n'est téléchargée/convertie
+    // que si Telegram la demande, ou en préchauffage ci-dessous).
+    const registeredIds = new Map<string, string>();
+    const registerFor = (it: InlineAnime): string => {
+      let id = registeredIds.get(it.url);
+      if (!id) {
+        id = registerThumbSource(it.url, it.posterUrl ?? undefined);
+        registeredIds.set(it.url, id);
+      }
+      return id;
+    };
+    const photoUrlFor = env.publicUrl
+      ? (it: InlineAnime) => posterPublicUrl(env.publicUrl, registerFor(it))
       : undefined;
-    const results = buildInlineResults(slice, botUsername, thumbnailUrlFor ? { thumbnailUrlFor } : undefined);
+    const thumbnailUrlFor = env.publicUrl
+      ? (it: InlineAnime) => thumbPublicUrl(env.publicUrl, registerFor(it))
+      : undefined;
+    // Dimensions CONNUES (conversions précédentes) — jamais devinées.
+    const photoSizeFor = (it: InlineAnime) => posterSizeFor(inlineId(it.url));
+    const results = buildInlineResults(slice, botUsername, {
+      ...(photoUrlFor ? { photoUrlFor, thumbnailUrlFor, photoSizeFor } : {}),
+    });
     await api.answerInlineQuery(queryId, results as unknown as Record<string, unknown>[], {
       ...(nextOffset ? { next_offset: nextOffset } : {}),
     });
@@ -2342,7 +2363,13 @@ async function handleInlineQuery(queryId: string, fromId: number, query: string,
       runGuarded("préchargement affiches", async () => {
         for (const it of slice.slice(0, 6)) {
           if (env.publicUrl) {
-            await getThumbBytes(registerThumbSource(it.url, it.posterUrl ?? undefined));
+            // 9.60 : préchauffage des MÉDIAS JPEG (affiche pleine + vignette
+            // + dimensions) pour les 6 premiers résultats : quand Telegram
+            // relève les images (liste) puis quand l'utilisateur CHOISIT un
+            // résultat, /t/ et /p/ répondent INSTANTANÉMENT. SÉQUENTIEL :
+            // la conversion canvas est CPU (budget 2 CPU/729 Mo — jamais en
+            // parallèle), single-flight par id (dédup avec la route).
+            await getPosterMedia(registerFor(it));
           } else if (!it.posterUrl) {
             // 9.57 : le résultat est ENREGISTRÉ (avant, il était jeté — les
             // requêtes suivantes restaient sans vignette pour toujours).
@@ -3227,6 +3254,7 @@ const server = startBotServer({
   // résolution+cache via thumbs.ts (registre rempli à la construction des
   // résultats inline).
   getThumb: (id) => getThumbBytes(id),
+  getPosterMedia: (id) => getPosterMedia(id),
   // 9.54 : annonces du dashboard — envoi via l'API Telegram de CE bot
   // (api.sendMessage). Le texte est déjà assemblé/échappé par le superviseur ;
   // ici on retourne juste {ok, error} pour la réponse interne.

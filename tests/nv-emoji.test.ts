@@ -262,6 +262,47 @@ describe("nv — 9.55 : TelegramApi — markup envoyé, rejet → UN renvoi Unic
     }
   });
 
+  it("9.60 — answerInlineQuery : CAPTION des résultats PHOTO transformée, puis repliée au renvoi", async () => {
+    fresh("search=111111");
+    const results = () => [
+      {
+        type: "photo",
+        id: "a",
+        photo_url: "https://pub.example/p/a",
+        thumbnail_url: "https://pub.example/t/a",
+        // 🔎 = fallback du registre (clé « search ») : la caption DOIT être
+        // enveloppée comme le serait un message_text d'article.
+        caption: "🔎 nv · <b>Titre</b>",
+        parse_mode: "HTML",
+      },
+    ];
+    const bodies: { results?: { caption?: string }[] }[] = [];
+    let n = 0;
+    const fetchMock = vi.fn(async (_u: string, init?: RequestInit) => {
+      n++;
+      bodies.push(JSON.parse(String(init?.body)));
+      if (n === 1) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ ok: false, description: "Bad Request: can't parse entities: no" }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const api = new tg.TelegramApi("123:TEST");
+      await expect(api.answerInlineQuery("q1", results() as unknown as Record<string, unknown>[])).resolves.toBe(true);
+      expect(bodies[0].results?.[0].caption).toBe('<tg-emoji emoji-id="111111">🔎</tg-emoji> nv · <b>Titre</b>');
+      expect(bodies[1].results?.[0].caption).toBe("🔎 nv · <b>Titre</b>"); // repli Unicode au renvoi
+      expect(n).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+      fresh();
+    }
+  });
+
   it("answerInlineQuery : message_text des résultats transformé, puis replié au renvoi", async () => {
     fresh("search=111111");
     const results = () => [

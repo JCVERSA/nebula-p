@@ -334,9 +334,11 @@ describe("Intégration — câblage dans bot.ts et supervisor.ts", () => {
     const serverSrc = fs.readFileSync(path.join(process.cwd(), "nv/src/botserver.ts"), "utf8");
     expect(serverSrc).toContain("serveBatchPage(batch[1], res, deps)");
     expect(botSrc).toContain("startBotServer({");
-    expect(supSrc).toContain("(?:d|api\\/media\\/download|b)");
+    // 9.60 : + t (vignettes) et p (affiches photo) — images inline publiques.
+    expect(supSrc).toContain("(?:d|api\\/media\\/download|b|t|p)");
     // le proxy reste étroit : pas de /batch/, pas de joker
     expect(supSrc).not.toContain("(?:d|api\\/media\\/download|b|batch)");
+    expect(supSrc).not.toContain("|*)");
   });
 
   it("l'historique des liens vérifie la propriété côté serveur", () => {

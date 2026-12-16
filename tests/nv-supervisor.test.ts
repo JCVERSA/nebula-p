@@ -159,6 +159,23 @@ describe("nv — superviseur : auth + surface HTTP", () => {
     }
   });
 
+  it("9.60 : images inline /t/<id> et /p/<id> proxyfiées vers le bot (503 bot arrêté) — AVANT : 401 (vignettes injoignables)", async () => {
+    // Bug latent 9.57 : /t/ n'était PAS dans la liste de proxy publique du
+    // superviseur → Telegram recevait 401 et les vignettes n'ont JAMAIS été
+    // joignables publiquement. Désormais /t/ (vignette) et /p/ (affiche
+    // photo) passent comme les liens médias (503 « bot arrêté » ici, car
+    // NV_NO_BOT=1 — preuve qu'ils atteignent le chemin proxy, pas le 401).
+    const thumb = await request("GET", "/t/0123456789abcdef");
+    expect(thumb.status).toBe(503);
+    expect(JSON.parse(thumb.body).error).toContain("arrêté");
+    const photo = await request("GET", "/p/0123456789abcdef");
+    expect(photo.status).toBe(503);
+    expect(JSON.parse(photo.body).error).toContain("arrêté");
+    // Étroitesse inchangée : un préfixe non autorisé n'est PAS proxyfié.
+    const notProxied = await request("GET", "/img/0123456789abcdef");
+    expect(notProxied.status).not.toBe(503);
+  });
+
   it("9.50 : page de lot /b/<id> proxyfiée vers le bot (503 bot arrêté) — chemin ÉTROIT", async () => {
     // Bot arrêté (NV_NO_BOT=1) : la route publique /b/ est bien proxyfiée
     // (503 « bot arrêté », pas 404) — comme les liens médias.

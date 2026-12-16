@@ -867,7 +867,11 @@ const server = http.createServer(async (req, res) => {
   // 9.50 : + les pages de LOT (/b/<id32hex>) — chemin ÉTROIT (préfixe /b/
   // uniquement ; le bot valide l'id en 32 hex et revalide chaque épisode ;
   // aucune API protégée n'est exposée par ce proxy).
-  if (/^\/(?:d|api\/media\/download|b)\//.test(pathname)) {
+  // 9.60 : + /t/ et /p/ (images inline PUBLIQUES — vignette et affiche
+  // JPEG, ids 16 hex validés côté bot ; 401 AVANT ce correctif : les
+  // vignettes 9.57 n'ont JAMAIS été joignables publiquement, cause des
+  // zones grises restantes).
+  if (/^\/(?:d|api\/media\/download|b|t|p)\//.test(pathname)) {
     proxyToBot(req, res);
     return;
   }

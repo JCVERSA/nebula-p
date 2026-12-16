@@ -454,12 +454,17 @@ export class TelegramApi {
         {
           inline_query_id: inlineQueryId,
           // 9.55 : identité visuelle sur le HTML des résultats inline
-          // (no-op sans ids — le texte HTML vit dans
-          // input_message_content.message_text, cf. inline.ts).
+          // (no-op sans ids). 9.60 : les résultats PHOTO portent leur
+          // texte dans `caption` — même transformation (les captions sont
+          // du HTML parse_mode, comme message_text).
           results: results.map((r) => {
             const imc = (r as { input_message_content?: { message_text?: unknown } }).input_message_content;
             if (imc && typeof imc.message_text === "string") {
               return { ...r, input_message_content: { ...imc, message_text: applyCustomEmojis(imc.message_text) } };
+            }
+            const cap = (r as { caption?: unknown }).caption;
+            if (typeof cap === "string") {
+              return { ...r, caption: applyCustomEmojis(cap) };
             }
             return r;
           }),

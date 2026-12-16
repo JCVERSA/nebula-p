@@ -30,7 +30,10 @@ export interface InlineAnime {
 
 /** Identifiant STABLE d'un résultat : empreinte de l'URL catalogue (16 hex). */
 export function inlineId(url: string): string {
-  return createHash("sha1").update(String(url || "")).digest("hex").slice(0, 16);
+  return createHash("sha1")
+    .update(String(url || ""))
+    .digest("hex")
+    .slice(0, 16);
 }
 
 /** Slug de catalogue d'une URL anime-sama (« …/catalogue/dreamland/ » → dreamland). */
@@ -62,7 +65,7 @@ export function inlinePage(
   return { slice, nextOffset };
 }
 
-export interface TgInlineResult {
+export interface TgInlineArticleResult {
   type: "article";
   id: string;
   title: string;
@@ -81,6 +84,38 @@ export interface TgInlineResult {
 }
 
 /**
+ * 9.60 : résultat INLINE « photo » NATIF. La sélection ENVOIE la vraie
+ * affiche comme message photo (plus un article texte avec aperçu de lien).
+ *
+ *   - `photo_url` : JPEG servi par NOTRE route publique /p/<id> (≤ 5 Mo,
+ *     cible ~≤ 1 Mo — cf. thumbs.ts) ;
+ *   - `thumbnail_url` : petit JPEG (≤ 320×320) servi par /t/<id> ;
+ *   - photo_width/photo_height : UNIQUES dimensions CONNUES (cache des
+ *     conversions précédentes) — jamais devinées ;
+ *   - `input_message_content` : INTERDIT ici (il remplacerait le message
+ *     photo par du texte) — testé par la suite de régression.
+ *
+ * Limite documentée : les emojis custom (entités custom_emoji) sont
+ * incompatibles avec parse_mode HTML (entités ET parse_mode s'excluent) —
+ * les captions gardent les pictogrammes Unicode (◆ ℹ️ ▶), comme avant.
+ */
+export interface TgInlinePhotoResult {
+  type: "photo";
+  id: string;
+  photo_url: string;
+  thumbnail_url: string;
+  photo_width?: number;
+  photo_height?: number;
+  title: string;
+  description: string;
+  caption: string;
+  parse_mode: "HTML";
+  reply_markup?: { inline_keyboard: Array<Array<{ text: string; url: string }>> };
+}
+
+export type TgInlineResult = TgInlineArticleResult | TgInlinePhotoResult;
+
+/**
  * Construit l'URL de vignette d'un résultat — INJECTÉ par bot.ts (9.57) :
  * par défaut la route publique du bot (`<publicUrl>/t/<id>`, cache disque
  * côté serveur — cf. thumbs.ts) ; REND null pour « pas de vignette ».
@@ -89,6 +124,34 @@ export interface TgInlineResult {
  * grises en inline).
  */
 export type ThumbnailUrlFor = (it: InlineAnime) => string | null;
+
+/** Limite Bot API d'une caption de photo (caractères APRÈS analyse des entités). */
+export const INLINE_CAPTION_MAX = 1024;
+/** Consigne courte (mission 9.60 : ouvrir nv en privé pour la suite). */
+const CAPTION_CONSIGNE = "▶ Ouvre le bot en privé : saisons, épisodes, téléchargement.";
+
+/**
+ * PUR : caption du message photo. Conserve l'information utile de la fiche
+ * (titre GRAS, sous-titre du catalogue, consigne) en HTML ÉCHAPPÉ, et
+ * respecte la limite 1024 : le budget du sous-titre est calculé sur le
+ * texte VISIBLE (la limite Bot API s'applique après analyse des entités —
+ * le balisage <b> ne compte pas).
+ */
+export function inlineCaption(title: string, subtitle?: string): string {
+  const t = String(title ?? "")
+    .trim()
+    .slice(0, 200);
+  let sub = subtitle ? String(subtitle).trim() : "";
+  const headLen = `◆ nv · ${t}`.length + 1; // + retour ligne
+  const tailLen = CAPTION_CONSIGNE.length + 1; // + retour ligne
+  const subPrefix = "\u2139\ufe0f "; // préfixe de la ligne 2 (compte dans le visible)
+  const budget = sub ? INLINE_CAPTION_MAX - headLen - tailLen - subPrefix.length : 0;
+  if (sub.length > budget) sub = budget > 0 ? sub.slice(0, budget) : "";
+  const lines = [`◆ nv · <b>${esc(t)}</b>`];
+  if (sub) lines.push(`ℹ️ ${esc(sub)}`);
+  lines.push(CAPTION_CONSIGNE);
+  return lines.join("\n");
+}
 
 /**
  * Mise en forme des résultats (purs) : article avec affiche en vignette
@@ -100,12 +163,45 @@ export type ThumbnailUrlFor = (it: InlineAnime) => string | null;
 export function buildInlineResults(
   items: InlineAnime[],
   botUsername: string,
-  opts?: { thumbnailUrlFor?: ThumbnailUrlFor },
+  opts?: {
+    thumbnailUrlFor?: ThumbnailUrlFor;
+    /** 9.60 : URL du JPEG plein (route /p/<id>) — présent ⇒ résultat PHOTO. */
+    photoUrlFor?: ThumbnailUrlFor;
+    /** 9.60 : dimensions CONNUES du JPEG (cache) — facultatif, jamais deviné. */
+    photoSizeFor?: (it: InlineAnime) => { width: number; height: number } | null;
+  },
 ): TgInlineResult[] {
   return items.map((it) => {
     const slug = slugOf(it.url);
     const link = slug ? deepLink(botUsername, slug) : null;
     const poster = it.posterUrl ?? null;
+    // 9.60 : résultat PHOTO natif dès qu'une URL publique d'affiche existe.
+    // La sélection enverra la VRAIE photo (avec caption + bouton) — plus un
+    // article texte. Pas de input_message_content (il remplacerait la photo).
+    const photoUrl = opts?.photoUrlFor?.(it) ?? null;
+    if (photoUrl) {
+      const photo: TgInlinePhotoResult = {
+        type: "photo",
+        id: inlineId(it.url),
+        photo_url: photoUrl,
+        thumbnail_url: opts?.thumbnailUrlFor?.(it) ?? photoUrl,
+        title: it.title,
+        description: it.subtitle ? String(it.subtitle).slice(0, 64) : "Catalogue anime-sama",
+        caption: inlineCaption(it.title, it.subtitle),
+        parse_mode: "HTML",
+      };
+      const size = opts?.photoSizeFor?.(it) ?? null;
+      if (size && size.width > 0 && size.height > 0) {
+        photo.photo_width = size.width;
+        photo.photo_height = size.height;
+      }
+      if (link) {
+        photo.reply_markup = {
+          inline_keyboard: [[{ text: "▶️ Ouvrir dans nv", url: link }]],
+        };
+      }
+      return photo;
+    }
     // 9.58 : quand le builder est injecté (URL publique), la vignette ET la
     // GRANDE prévisualisation partagent la même URL — NOTRE route /t/<id>,
     // que le récupérateur d'images de Telegram peut TOUJOURS joindre (le CDN

@@ -543,8 +543,9 @@ describe("nv — 9.27 : mode Inline Telegram (logique pure)", () => {
     ];
     const out = buildInlineResults(items, "nv_bot");
     expect(out).toHaveLength(2);
+    if (out[0].type !== "article") throw new Error("attendu article");
+    if (out[1].type !== "article") throw new Error("attendu article");
     const r1 = out[0];
-    expect(r1.type).toBe("article");
     expect(r1.thumbnail_url).toBe("https://img/poster.jpg"); // 9.57 : champ renommé (Bot API 6.6)
     expect(r1.input_message_content.parse_mode).toBe("HTML");
     expect(r1.input_message_content.message_text).toContain("Dream&lt;land&gt; &amp; Co");
@@ -552,7 +553,7 @@ describe("nv — 9.27 : mode Inline Telegram (logique pure)", () => {
     expect(r1.reply_markup?.inline_keyboard[0][0].url).toBe("https://t.me/nv_bot?start=dreamland");
     // Pas de slug catalogue → pas de deep-link ; pas d'affiche → prévisu coupée.
     expect(out[1].reply_markup).toBeUndefined();
-    expect(out[1].input_message_content.link_preview_options).toEqual({ is_disabled: true });
+    expect(out[1].input_message_content!.link_preview_options).toEqual({ is_disabled: true });
     // Confidentialité : aucune donnée personnelle dans le résultat partagé.
     const dump = JSON.stringify(out);
     expect(dump).not.toMatch(/owner|chatId|NV_OWNER/i);
