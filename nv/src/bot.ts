@@ -4,6 +4,7 @@ import {
   TelegramApi,
   TelegramError,
   TgButton,
+  TgMessage,
   TgUpdate,
   hiddenReplyMarkup,
   inlineKeyboard,
@@ -57,7 +58,14 @@ import {
   nvRecentJobs,
   runNvBatch,
 } from "./delivery.js";
-import { getLinkTtlMinutes, getTempDownload, listTempRecords, peekTempDownload, touchTempDownload } from "../../src/bot/tempDownloadManager.js";
+import {
+  getLinkTtlMinutes,
+  getTempDownload,
+  listTempRecords,
+  peekTempDownload,
+  registerTempDownload,
+  touchTempDownload,
+} from "../../src/bot/tempDownloadManager.js";
 import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamExtractor.js";
 import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot, watchStamp } from "./ui.js";
 import { loadSettings, saveSettings, type NvSettings } from "./store.js";
@@ -66,6 +74,22 @@ import { warmSamaCatalog } from "../../src/bot/services/animeSources.js";
 import { buildInlineResults, inlineId, inlinePage, type InlineAnime } from "./inline.js";
 import { getPosterMedia, getThumbBytes, posterPublicUrl, posterSizeFor, registerThumbSource, thumbPublicUrl } from "./thumbs.js";
 import { cachedTgPhoto, ensureTgPhotoForAnime, storageConfigured } from "./tgmedia.js";
+import {
+  BASKET_MAX_ITEMS,
+  BASKET_WINDOW_MS,
+  TG_FILE_MAX_BYTES,
+  attachmentOf,
+  basketItemLabel,
+  basketQuestionText,
+  basketResultText,
+  dedupeFileName,
+  finalizeIncomingName,
+  sniffFileType,
+  type BasketItem,
+  type BasketOutcome,
+} from "./filelinks.js";
+import os from "os";
+import path from "path";
 import { samaOrigin } from "../../src/bot/services/samaOrigin.js";
 import {
   addWatch,
@@ -2861,6 +2885,184 @@ if (chat.awaitRange) {
 }
 
 /**
+ * 9.62 — LIENS TEMPORAIRES pour les FICHIERS REÇUS.
+ *
+ * Un utilisateur envoie un fichier (zip, mp4, mp3, photo, vocal…) en privé :
+ * le bot demande s'il veut des liens temporaires. Panier regroupé : le 1er
+ * fichier crée la question, les suivants l'ÉDITENT en place (+1 — N
+ * fichiers), fenêtre 2 min. [Générer] → téléchargement SÉQUENTIEL (Bot API,
+ * ≤ 20 Mo/fichier — limite DURE mesurée), renommage propre (extension
+ * corrigée par les octets réels), puis LE MÊME COFFRE que les épisodes
+ * (registerTempDownload : TTL glissante, sidecars anti-crash, purge,
+ * attribution owner). Refus honnête pour chaque fichier trop lourd — le
+ * reste du panier continue. Aucun fichier n'est conservé sans accord.
+ */
+interface FileBasket {
+  items: BasketItem[];
+  questionMsgId: number;
+  fromId: number;
+  timer: NodeJS.Timeout;
+}
+
+const fileBaskets = new Map<number, FileBasket>();
+
+/** Ferme le panier d'un chat (message édité, clavier retiré, timer nettoyé). */
+async function closeFileBasket(chatId: number, text: string): Promise<void> {
+  const basket = fileBaskets.get(chatId);
+  if (!basket) return;
+  clearTimeout(basket.timer);
+  fileBaskets.delete(chatId);
+  await api.editMessageText(chatId, basket.questionMsgId, text).catch(() => {});
+}
+
+/**
+ * Fichier reçu en privé → panier. 1er fichier : question + boutons
+ * [Générer N lien(s)] [Annuler]. Suivants : question éditée, fenêtre
+ * relancée. Panier plein (20) : fichier signalé ignoré. file_size > 20 Mo :
+ * le fichier reste listé (⚠️) et sera refusé honnêtement à la génération.
+ */
+async function handleIncomingFile(chatId: number, msg: TgMessage, fromId: number): Promise<void> {
+  const att = attachmentOf(msg);
+  if (!att) return;
+  const tooBig = (att.sizeBytes ?? 0) > TG_FILE_MAX_BYTES;
+  let basket = fileBaskets.get(chatId);
+  if (basket && basket.fromId !== fromId) {
+    // Chat privé : cas marginal (changement de compte en cours de route) —
+    // on ferme l'ancien panier SANS conserver ses fichiers, repart à zéro.
+    await closeFileBasket(chatId, "⏹️ Panier fermé — aucun fichier conservé.");
+    basket = undefined;
+  }
+  let extra: string | undefined;
+  if (basket && basket.items.length >= BASKET_MAX_ITEMS) {
+    extra = `⚠️ Panier plein (${BASKET_MAX_ITEMS}) — ${basketItemLabel(att)} ignoré : génère d'abord les liens courants.`;
+  } else if (basket) {
+    basket.items.push({ att, tooBig });
+  } else {
+    basket = { items: [{ att, tooBig }], questionMsgId: 0, fromId, timer: undefined as unknown as NodeJS.Timeout };
+    fileBaskets.set(chatId, basket);
+    const question = await api
+      .sendMessage(
+        chatId,
+        basketQuestionText(basket.items, getLinkTtlMinutes()),
+        inlineKeyboard([
+          [{ text: "🔗 Générer les liens", callback_data: encodeCb({ scope: "flgo" }) }],
+          [{ text: "✖️ Annuler", callback_data: encodeCb({ scope: "flno" }) }],
+        ]),
+      )
+      .catch(() => null);
+    if (!question) {
+      fileBaskets.delete(chatId);
+      return;
+    }
+    basket.questionMsgId = question.message_id;
+  }
+  // Fenêtre du panier : 2 min sans nouveau fichier → fermeture honnête.
+  if (basket.timer) clearTimeout(basket.timer);
+  basket.timer = setTimeout(() => {
+    basket!.timer = undefined as unknown as NodeJS.Timeout;
+    void closeFileBasket(chatId, "⏹️ Panier fermé (2 min sans nouveau fichier) — aucun fichier conservé.");
+  }, BASKET_WINDOW_MS);
+  basket.timer.unref?.();
+  if (basket.questionMsgId) {
+    await api.editMessageText(chatId, basket.questionMsgId, basketQuestionText(basket.items, getLinkTtlMinutes(), extra)).catch(() => {});
+  }
+}
+
+/**
+ * Traite UN item du panier : getFile → octets → type réel → renommage →
+ * coffre. SÉQUENTIEL par construction (appelé dans la boucle de génération).
+ * Rend TOUJOURS un outcome (jamais d'exception : un fichier défaillant ne
+ * bloque pas le reste du panier).
+ */
+async function processBasketItem(item: BasketItem, fromId: number, taken: ReadonlySet<string>): Promise<BasketOutcome> {
+  const att = item.att;
+  const label = basketItemLabel(att);
+  if (item.tooBig) {
+    return {
+      name: label,
+      ok: false,
+      reason: `trop volumineux (${att.sizeBytes != null ? fmtMB(att.sizeBytes / 1e6) : "?"} — limite Telegram Bot API : 20 Mo)`,
+    };
+  }
+  const ref = await api.getFile(att.fileId);
+  if (!ref?.file_path) {
+    // getFile refuse : > 20 Mo (réalité) ou file_id expiré — honnête.
+    return { name: label, ok: false, reason: "indisponible côté Telegram (trop volumineux > 20 Mo ou expiré)" };
+  }
+  const bytes = await api.downloadTgFile(ref.file_path, TG_FILE_MAX_BYTES);
+  if (!bytes) return { name: label, ok: false, reason: "téléchargement échoué (réseau)" };
+  const sniffed = await sniffFileType(bytes);
+  const finalName = dedupeFileName(
+    finalizeIncomingName({ originalName: att.fileName, sniffed, kind: att.kind }),
+    taken,
+  );
+  // Écriture tmp → coffre (moveFile : déplacement atomique, aucun débris).
+  const tmpPath = path.join(os.tmpdir(), `nv_in_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+  try {
+    fs.writeFileSync(tmpPath, bytes);
+    const rec = registerTempDownload(tmpPath, finalName, {
+      moveFile: true,
+      ownerTgId: fromId,
+      ...(sniffed ? { mimeType: sniffed.mime } : {}),
+    });
+    return { name: finalName, ok: true, url: rec.downloadUrl, sizeMb: rec.sizeMB };
+  } catch (e: unknown) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {}
+    return { name: finalName, ok: false, reason: `coffre indisponible (${truncate(String((e as { message?: string })?.message || e), 90)})` };
+  }
+}
+
+/**
+ * [🔗 Générer] : traite le panier SÉQUENTIELLEMENT (édition de progression),
+ * livre les liens du coffre (TTL glissante — même maison que les épisodes)
+ * et refuse honnêtement chaque échec. Panier consommé (une seule fois).
+ */
+async function generateFileLinks(chatId: number, messageId: number, fromId: number, callbackId?: string): Promise<void> {
+  const basket = fileBaskets.get(chatId);
+  if (!basket) {
+    await api.editMessageText(chatId, messageId, "⏹️ Panier expiré — renvoie le fichier pour recommencer.").catch(() => {});
+    return;
+  }
+  if (basket.fromId !== fromId) {
+    if (callbackId) await api.answerCallbackQuery(callbackId, "Ce panier n'est pas le tien");
+    return;
+  }
+  clearTimeout(basket.timer);
+  fileBaskets.delete(chatId);
+  if (!env.publicUrl) {
+    await api
+      .editMessageText(chatId, basket.questionMsgId, "⚠️ Liens indisponibles : NV_PUBLIC_URL n'est pas configuré — aucun fichier conservé. Règle-la pour activer les liens web.")
+      .catch(() => {});
+    return;
+  }
+  const n = basket.items.length;
+  await api.editMessageText(chatId, basket.questionMsgId, `⏳ Préparation des ${n} lien(s)… (0/${n})`).catch(() => {});
+  const outcomes: BasketOutcome[] = [];
+  const taken = new Set<string>();
+  let done = 0;
+  for (const item of basket.items) {
+    outcomes.push(await processBasketItem(item, fromId, taken));
+    done++;
+    // Progression éditée — espacée (garde flood de tg.ts en dernier recours).
+    if (done < n && (n <= 6 || done % 3 === 0)) {
+      await api.editMessageText(chatId, basket.questionMsgId, `⏳ Préparation des ${n} lien(s)… (${done}/${n})`).catch(() => {});
+    }
+  }
+  // essential=true : si l'édition est gelée, un NOUVEAU message part —
+  // l'utilisateur VOIT toujours ses liens (jamais un silence inexpliqué).
+  const finalText = basketResultText(outcomes, getLinkTtlMinutes());
+  const edited = await api.editMessageText(chatId, basket.questionMsgId, finalText, undefined, true).catch(() => false);
+  if (!edited) {
+    await api.sendMessage(chatId, finalText).catch(() => {});
+  }
+  if (outcomes.some((o) => o.ok)) {
+    log(`fichiers reçus : ${outcomes.filter((o) => o.ok).length}/${outcomes.length} lien(s) généré(s) (chat ${chatId})`);
+  }
+}
+
+/**
  * 9.53 : les callbacks portent l'identité du CLIQUEUR (from.id) — chaque
  * action sensible est vérifiée CÔTÉ SERVEUR (banni refusé en amont par
  * dispatchUpdate ; admin/owner vérifiés ici — un callback forgé ou un bouton
@@ -3252,6 +3454,14 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         await api.answerCallbackQuery(callbackId);
         await showAdminStats(chatId, chat, messageId);
         return;
+      case "flgo":
+        await api.answerCallbackQuery(callbackId);
+        await generateFileLinks(chatId, messageId, fromId, callbackId);
+        return;
+      case "flno":
+        await api.answerCallbackQuery(callbackId, "Annulé — rien n'est conservé");
+        await closeFileBasket(chatId, "✖️ Annulé — aucun fichier conservé.");
+        return;
       case "cancel":
         sessions.delete(chatId);
         await api.editMessageText(chatId, messageId, "◆ Fermé — le nom d'un animé suffit pour relancer.");
@@ -3580,6 +3790,16 @@ function dispatchUpdate(update: TgUpdate): void {
   }
   if (update.message?.text) {
     enqueueChatTask(chatId, () => handleMessage(chatId, update.message!.text!, fromId));
+    return;
+  }
+  // 9.62 : FICHIER REÇU en chat privé (zip, vidéo, audio, photo…) →
+  // proposition de liens temporaires (panier). Jamais en groupe (bruit) et
+  // jamais depuis un autre bot (boucle). La pièce jointe est extraite et
+  // validée côté module PUR (attachmentOf) — file_size optionnel n'est pas
+  // une vérité : l'échec de getFile tranche (limite Bot API 20 Mo).
+  if (update.message && update.message.chat?.type === "private" && !from?.is_bot) {
+    const msg = update.message;
+    enqueueChatTask(chatId, () => handleIncomingFile(chatId, msg, fromId));
   }
 }
 

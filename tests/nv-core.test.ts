@@ -35,6 +35,9 @@ describe("nv — callbacks (Telegram, ≤ 64 octets)", () => {
       { scope: "dl", quality: "480P" },
       { scope: "go" as const },
       { scope: "all" as const },
+      // 9.62 : panier « fichiers → liens temporaires ».
+      { scope: "flgo" as const },
+      { scope: "flno" as const },
       { scope: "rng" as const },
       { scope: "clr" as const },
       { scope: "back", to: "grid" as const },

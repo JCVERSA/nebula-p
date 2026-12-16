@@ -25,8 +25,43 @@ export interface TgButton {
 
 export interface TgMessage {
   message_id: number;
-  chat: { id: number };
+  chat: { id: number; type?: string };
   text?: string;
+  /**
+   * 9.62 : pièces jointes ENTRANTES (fichiers envoyés AU bot). Optionnelles
+   * — TgMessage sert aussi aux messages SORTANTS (réponses Telegram).
+   */
+  document?: TgFileMeta;
+  video?: TgFileMeta & { duration?: number; width?: number; height?: number };
+  audio?: TgFileMeta & { duration?: number };
+  voice?: { file_id: string; duration?: number; mime_type?: string };
+  video_note?: { file_id: string; length?: number; duration?: number };
+  photo?: TgPhotoSize[];
+  /** Albums : les fichiers groupés partagent ce champ. */
+  media_group_id?: string;
+}
+
+/** 9.62 : fichier Telegram entrant (document, vidéo, audio). */
+export interface TgFileMeta {
+  file_id: string;
+  file_size?: number;
+  file_name?: string;
+  mime_type?: string;
+}
+
+/** 9.62 : taille d'une photo (plus grande = meilleure qualité). */
+export interface TgPhotoSize {
+  file_id: string;
+  width?: number;
+  height?: number;
+}
+
+/** 9.62 : réponse getFile (file_path temporaire — valable ≥ 1 h). */
+export interface TgFileRef {
+  file_id: string;
+  file_unique_id?: string;
+  file_size?: number;
+  file_path?: string;
 }
 
 export interface TgCallbackQuery {
@@ -55,6 +90,8 @@ export interface TgUserLite {
   first_name?: string;
   last_name?: string;
   username?: string;
+  /** 9.62 : vrai pour un compte BOT — les fichiers des bots sont ignorés (boucle). */
+  is_bot?: boolean;
 }
 
 export class TelegramError extends Error {
@@ -529,6 +566,46 @@ export class TelegramApi {
         10_000,
       );
     } catch {}
+  }
+
+  /**
+   * 9.62 : métadonnées d'un fichier REÇU (file_id → file_path temporaire,
+   * valable ≥ 1 h). Rend null si Telegram refuse (limite Bot API : 20 Mo —
+   * « file is too big », ou file_id expiré) : l'appelant répond honnêtement.
+   */
+  async getFile(fileId: string): Promise<TgFileRef | null> {
+    try {
+      return await this.enqueue(() => this.call<TgFileRef>("getFile", { file_id: fileId }));
+    } catch {
+      return null; // 400 « file is too big » / réseau : AU-DESSUS de 20 Mo
+    }
+  }
+
+  /**
+   * 9.62 : octets d'un fichier via file/bot<token>/<file_path>. Plafond
+   * VÉRIFIÉ sur les octets réels (jamais sur un content-length déclaratif).
+   * Rend null (réseau, HTTP ≠ 2xx, vide, > maxBytes) — pas d'exception.
+   */
+  async downloadTgFile(
+    filePath: string,
+    maxBytes: number,
+    timeoutMs = 60_000,
+  ): Promise<Buffer | null> {
+    try {
+      const res = await this.enqueue(() =>
+        fetchWithTimeout(
+          `${API_BASE}/file/bot${this.token}/${filePath}`,
+          { method: "GET" } as RequestInit,
+          timeoutMs,
+        ),
+      );
+      if (!res.ok) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length === 0 || buf.length > maxBytes) return null;
+      return buf;
+    } catch {
+      return null;
+    }
   }
 
   /**

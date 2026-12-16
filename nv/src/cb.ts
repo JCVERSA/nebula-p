@@ -76,6 +76,9 @@ export type NvCallback =
   | { scope: "userlist" } // 👥 liste des utilisateurs (page 0)
   | { scope: "userpage"; page: number } // 👥 page N
   | { scope: "userstats" } // 📊 statistiques du bot
+  // 9.62 (liens de fichiers reçus) : panier « fichiers → liens temporaires ».
+  | { scope: "flgo" } // générer les liens du panier de fichiers
+  | { scope: "flno" }; // annuler le panier de fichiers
 
 export function encodeCb(cb: NvCallback): string {
   switch (cb.scope) {
@@ -167,7 +170,9 @@ export function encodeCb(cb: NvCallback): string {
       return `Hq|${cb.at ?? cb.index}`;
     case "histdel":
       // Nouveau : onglet + horodatage (3 morceaux). Legacy : indice seul.
-      return cb.at != null && cb.tab ? `Hx|${cb.tab === "search" ? "s" : "v"}|${cb.at}` : `Hx|${cb.index}`;
+      return cb.at != null && cb.tab
+        ? `Hx|${cb.tab === "search" ? "s" : "v"}|${cb.at}`
+        : `Hx|${cb.index}`;
     case "histdl":
       return `HD|${cb.at ?? cb.index}`;
     case "histdlpage":
@@ -188,6 +193,10 @@ export function encodeCb(cb: NvCallback): string {
       return `up|${cb.page}`;
     case "userstats":
       return "us";
+    case "flgo":
+      return "fl";
+    case "flno":
+      return "flx";
   }
 }
 
@@ -198,15 +207,23 @@ export function decodeCb(data: string): NvCallback | null {
   const parts = String(data || "").split("|");
   switch (parts[0]) {
     case "r":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "res", index: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "res", index: Number(parts[1]) }
+        : null;
     case "l":
       return parts[1] === "VF" || parts[1] === "VOSTFR" ? { scope: "lang", lang: parts[1] } : null;
     case "s":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "sez", index: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "sez", index: Number(parts[1]) }
+        : null;
     case "e":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "ep", episode: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "ep", episode: Number(parts[1]) }
+        : null;
     case "g":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "pg", page: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "pg", page: Number(parts[1]) }
+        : null;
     case "o":
       return { scope: "go" };
     case "a":
@@ -242,7 +259,9 @@ export function decodeCb(data: string): NvCallback | null {
     case "tr":
       return { scope: "trends" };
     case "T":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "trendspage", page: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "trendspage", page: Number(parts[1]) }
+        : null;
     case "D":
       return { scope: "random" };
     case "B":
@@ -250,7 +269,9 @@ export function decodeCb(data: string): NvCallback | null {
     case "S":
       return { scope: "settings" };
     case "sd":
-      return parts[1] === "VF" || parts[1] === "VOSTFR" ? { scope: "setlang", lang: parts[1] } : null;
+      return parts[1] === "VF" || parts[1] === "VOSTFR"
+        ? { scope: "setlang", lang: parts[1] }
+        : null;
     case "n":
       return { scope: "notify" };
     case "w+":
@@ -258,11 +279,17 @@ export function decodeCb(data: string): NvCallback | null {
     case "w-":
       return { scope: "unwatch" };
     case "wo":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "watchopen", index: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "watchopen", index: Number(parts[1]) }
+        : null;
     case "wx":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "watchdel", index: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "watchdel", index: Number(parts[1]) }
+        : null;
     case "wn":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "watchnotify", index: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "watchnotify", index: Number(parts[1]) }
+        : null;
     case "f+":
       return { scope: "fav" };
     case "f-":
@@ -270,11 +297,17 @@ export function decodeCb(data: string): NvCallback | null {
     case "F":
       return { scope: "favmenu" };
     case "Fp":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "favpage", page: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "favpage", page: Number(parts[1]) }
+        : null;
     case "Fo":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "favopen", index: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "favopen", index: Number(parts[1]) }
+        : null;
     case "Fx":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "favdel", index: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "favdel", index: Number(parts[1]) }
+        : null;
     case "Fs": {
       if (parts.length !== 2) return null;
       const m = /^(lang|format|sort)=(.+)$/.exec(parts[1]);
@@ -304,9 +337,15 @@ export function decodeCb(data: string): NvCallback | null {
       return null;
     case "Hx":
       if (parts.length === 3 && /^[sv]$/.test(parts[1]) && /^\d+$/.test(parts[2])) {
-        return { scope: "histdel", tab: parts[1] === "s" ? "search" : "view", at: Number(parts[2]) };
+        return {
+          scope: "histdel",
+          tab: parts[1] === "s" ? "search" : "view",
+          at: Number(parts[2]),
+        };
       }
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "histdel", index: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "histdel", index: Number(parts[1]) }
+        : null;
     case "HD":
       if (parts.length === 2 && /^\d+$/.test(parts[1])) {
         const n = Number(parts[1]);
@@ -334,9 +373,15 @@ export function decodeCb(data: string): NvCallback | null {
     case "ul":
       return { scope: "userlist" };
     case "up":
-      return parts.length === 2 && /^\d+$/.test(parts[1]) ? { scope: "userpage", page: Number(parts[1]) } : null;
+      return parts.length === 2 && /^\d+$/.test(parts[1])
+        ? { scope: "userpage", page: Number(parts[1]) }
+        : null;
     case "us":
       return { scope: "userstats" };
+    case "fl":
+      return parts.length === 1 ? { scope: "flgo" } : null;
+    case "flx":
+      return parts.length === 1 ? { scope: "flno" } : null;
     default:
       return null;
   }
@@ -368,7 +413,11 @@ export function parseEpisodeRange(input: string, total: number): number[] {
 }
 
 /** Boutons « 1..30 » découpés en rangées de 5 ; épisode sélectionné → ✅. */
-export function episodeGridRows(total: number, page: number, selected?: ReadonlySet<number>): string[][] {
+export function episodeGridRows(
+  total: number,
+  page: number,
+  selected?: ReadonlySet<number>,
+): string[][] {
   const sel = selected ?? new Set<number>();
   const start = page * EPISODES_PER_PAGE + 1;
   const end = Math.min(total, start + EPISODES_PER_PAGE - 1);
