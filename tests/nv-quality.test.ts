@@ -79,6 +79,32 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     expect(src).toContain("animeReuseKey(animeTitle, seasonTag, epNum, lang, honestLabel)");
   });
 
+  it("9.63b : 720P → VOE D'ABORD (étiquette exacte du file_tag), avant la passe générale", () => {
+    const src = read("delivery.ts");
+    // Passe voe dédiée, gardée à 720P uniquement, exigeant l'étiquette EXACTE
+    // (une approximation voe ne doit PAS court-circuiter la passe générale).
+    expect(src).toContain("/^720P$/i.test(resolution)");
+    expect(src).toContain("isVoeStyleUrl(u)");
+    expect(src).toContain("voeTrack?.url && voeTrack.exact");
+    // Ordre : la passe voe précède la passe canonique générale.
+    const iVoe = src.indexOf("voeOnly");
+    const iGeneral = src.indexOf("resolveCanonicalQualityTrack(tier, resolution)");
+    expect(iVoe).toBeGreaterThan(-1);
+    expect(iVoe).toBeLessThan(iGeneral);
+    // La passe générale et le repli historique restent en place.
+    expect(src).toContain('if (!success) {');
+    expect(src).toContain("download(tier, resolution, localPath");
+  });
+
+  it("9.63b : isVoeStyleUrl (partagé) reconnaît voe/voembed et écarte les autres", async () => {
+    const { isVoeStyleUrl } = await import("../src/bot/services/animeStreamExtractor.js");
+    expect(isVoeStyleUrl("https://voe.sx/e/abc123")).toBe(true);
+    expect(isVoeStyleUrl("https://voembed.net/e/xyz")).toBe(true);
+    expect(isVoeStyleUrl("https://uqload.vc/embed-abc.html")).toBe(false);
+    expect(isVoeStyleUrl("https://ansembed.net/embed-abc.html")).toBe(false);
+    expect(isVoeStyleUrl("")).toBe(false);
+  });
+
   it("message « Qualité réelle » inchangé (récap + étiquette corrigée)", () => {
     const src = read("delivery.ts");
     expect(src).toContain("Qualité réelle E${String(epNum).padStart(2, \"0\")} : ${real} (demandé ${resolution}");

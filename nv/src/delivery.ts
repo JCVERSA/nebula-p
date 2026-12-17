@@ -26,6 +26,7 @@ import path from "path";
 import {
   downloadWithAllMirrorsFallback,
   executeDirectOrFfmpegDownload,
+  isVoeStyleUrl,
   resolveCanonicalQualityTrack,
 } from "../../src/bot/services/animeStreamExtractor.js";
 import { probeVideoInfo } from "../../src/bot/services/mediaToolkit.js";
@@ -335,6 +336,39 @@ export async function runNvEpisode(
   let lastError = "Stream unavailable";
   for (const tier of [primary, secondary]) {
     if (success || tier.length === 0) continue;
+    // 9.63b (retour owner) : 720P → VOE EN PREMIER. L'étiquette voe est lue
+    // dans le PAYLOAD du fichier (file_tag — jamais synthétisée, audit 8.11),
+    // alors que le terrain Konosuba a prouvé que les variantes d'ansembed
+    // mentaient (480P demandé, flux 1080P servi). Or hostPriority classe voe
+    // DERNIER (9) : tant qu'un autre miroir portait l'étiquette, voe n'était
+    // JAMAIS consulté. On sonde donc les miroirs voe du lot AVANT la passe
+    // générale — et on ne les accepte que sur étiquette EXACTE (sinon la
+    // passe générale reste maîtresse).
+    if (/^720P$/i.test(resolution)) {
+      const voeOnly = tier.filter((u) => isVoeStyleUrl(u));
+      if (voeOnly.length > 0) {
+        try {
+          const voeTrack = await resolveCanonicalQualityTrack(voeOnly, resolution);
+          if (voeTrack?.url && voeTrack.exact) {
+            const okVoe = await executeDirectOrFfmpegDownload(
+              { url: voeTrack.url, headers: voeTrack.headers ?? {} },
+              localPath,
+              240_000,
+              (pct) => deps.onProgress?.(epNum, pct),
+            );
+            if (okVoe && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+              success = true;
+              lastError = "";
+              console.log(
+                `[nv] piste ${resolution} voe : étiquette exacte (file_tag du payload) via ${voeTrack.mirror}`,
+              );
+            }
+          }
+        } catch {
+          // voe injoignable → passe générale ci-dessous (comportement 9.63).
+        }
+      }
+    }
     // 9.63 : PISTE EXACTE d'abord — la qualité CLIQUÉE, pas celle du 1er
     // miroir extractible. Retour terrain (Konosuba) : 480P et 720P demandés
     // livraient le MÊME flux 1080P (680 922 554 octets, byte-identique) —
@@ -343,25 +377,27 @@ export async function runNvEpisode(
     // qui porte la vraie piste demandée. resolveCanonicalQualityTrack sonde
     // les miroirs jusqu'à la piste portant l'étiquette demandée (continuation
     // 9.21) — on télécharge CETTE URL précisément.
-    try {
-      const canonical = await resolveCanonicalQualityTrack(tier, resolution);
-      if (canonical?.url) {
-        const ok = await executeDirectOrFfmpegDownload(
-          { url: canonical.url, headers: canonical.headers ?? {} },
-          localPath,
-          240_000,
-          (pct) => deps.onProgress?.(epNum, pct),
-        );
-        if (ok && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
-          success = true;
-          lastError = "";
-          console.log(
-            `[nv] piste exacte ${resolution} : ${canonical.exact ? "étiquette exacte" : `meilleure approximation (${canonical.label})`} via ${canonical.mirror}`,
+    if (!success) {
+      try {
+        const canonical = await resolveCanonicalQualityTrack(tier, resolution);
+        if (canonical?.url) {
+          const ok = await executeDirectOrFfmpegDownload(
+            { url: canonical.url, headers: canonical.headers ?? {} },
+            localPath,
+            240_000,
+            (pct) => deps.onProgress?.(epNum, pct),
           );
+          if (ok && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+            success = true;
+            lastError = "";
+            console.log(
+              `[nv] piste exacte ${resolution} : ${canonical.exact ? "étiquette exacte" : `meilleure approximation (${canonical.label})`} via ${canonical.mirror}`,
+            );
+          }
         }
+      } catch {
+        // piste canonique injoignable → repli fallback ci-dessous, inchangé.
       }
-    } catch {
-      // piste canonique injoignable → repli fallback ci-dessous, inchangé.
     }
     if (!success) {
       try {
