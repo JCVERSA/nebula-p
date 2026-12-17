@@ -333,12 +333,26 @@ export interface BasketOutcome {
   name: string;
   ok: boolean;
   url?: string;
-  sizeMb?: number;
+  /** Taille RÉELLE du fichier livré (octets — précise, pas arrondie en Mo). */
+  sizeBytes?: number;
   reason?: string;
 }
 
 function escHtml(s: string): string {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * PUR : taille lisible — octets / Ko / Mo / Go. fmtMB du dépôt arrondit aux
+ * Mo entiers (un fichier de 4 Ko s'affichait « 0 Mo », retour terrain) ;
+ * ici les petits fichiers gardent leur taille VISIBLE.
+ */
+export function fmtSize(bytes: number): string {
+  const v = Number(bytes);
+  if (!Number.isFinite(v) || v < 0) return "?";
+  if (v < 1000) return `${Math.round(v)} o`;
+  if (v < 1e6) return `${Math.round(v / 1000)} Ko`;
+  return fmtMB(v / 1e6);
 }
 
 /** PUR : libellé d'un item sans nom (photo/vocal…). */
@@ -361,15 +375,16 @@ export function basketQuestionText(
 ): string {
   const ok = items.filter((i) => !i.tooBig);
   const big = items.filter((i) => i.tooBig);
-  const totalBytes = ok.reduce((acc, i) => acc + (i.att.sizeBytes ?? 0), 0);
-  const lines: string[] = [
-    `📦 <b>${items.length} fichier(s) reçu(s)</b> — ${fmtMB(totalBytes / 1e6)}`,
-  ];
+  const known = ok.filter((i) => i.att.sizeBytes != null);
+  const totalBytes = known.reduce((acc, i) => acc + (i.att.sizeBytes ?? 0), 0);
+  // file_size est OPTIONNEL dans l'update : taille inconnue ≠ « 0 Mo ».
+  const sizeLabel = known.length === 0 ? "taille inconnue" : fmtSize(totalBytes);
+  const lines: string[] = [`📦 <b>${items.length} fichier(s) reçu(s)</b> — ${sizeLabel}`];
   if (big.length > 0) {
     const labels = big
       .map(
         (i) =>
-          `${escHtml(basketItemLabel(i.att))}${i.att.sizeBytes ? ` (${fmtMB(i.att.sizeBytes / 1e6)})` : ""}`,
+          `${escHtml(basketItemLabel(i.att))}${i.att.sizeBytes != null ? ` (${fmtSize(i.att.sizeBytes)})` : ""}`,
       )
       .join(", ");
     lines.push(`⚠️ ${big.length} trop volumineux (limite Telegram : 20 Mo) — ${labels}`);
@@ -396,7 +411,7 @@ export function basketResultText(outcomes: BasketOutcome[], ttlMinutes: number):
       `🔗 <b>${ok.length} lien(s) généré(s)</b> — valables ${ttlMinutes} min (chaque téléchargement relance le délai) :`,
     );
     for (const o of ok) {
-      const size = typeof o.sizeMb === "number" ? ` — ${fmtMB(o.sizeMb)}` : "";
+      const size = typeof o.sizeBytes === "number" ? ` — ${fmtSize(o.sizeBytes)}` : "";
       lines.push(`• <a href="${escHtml(String(o.url))}">${escHtml(o.name)}</a>${size}`);
     }
   }

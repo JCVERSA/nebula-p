@@ -170,7 +170,13 @@ describe("nv — 9.62 : textes (question, résultat, échappement, 20 Mo)", () =
     ];
     const text = fl.basketQuestionText(items, 30);
     expect(text).toContain("<b>2 fichier(s) reçu(s)</b>");
-    expect(text).toContain("9 Mo"); // fmtMB du dépôt (ui.ts) : Mo entiers
+    expect(text).toContain("9 Mo"); // fmtSize → fmtMB du dépôt : Mo entiers
+    // Taille inconnue (file_size OPTIONNEL) ≠ « 0 Mo » (retour terrain).
+    const inconnu = fl.basketQuestionText(
+      [{ att: { fileId: "z", kind: "video" as const, fileName: "x.mp4", sizeBytes: null, mimeType: null, mediaGroupId: null }, tooBig: false }],
+      30,
+    );
+    expect(inconnu).toContain("taille inconnue");
     expect(text).toContain("1 trop volumineux");
     expect(text).toContain("gros.zip");
     expect(text).toContain("30 min glissantes");
@@ -180,7 +186,7 @@ describe("nv — 9.62 : textes (question, résultat, échappement, 20 Mo)", () =
 
   it("résultat : liens cliquables échappés + refus avec RAISON + TTL", () => {
     const outcomes = [
-      { name: "mon <clip>.mp4", ok: true, url: "https://nv.example/d/abc", sizeMb: 8.2 },
+      { name: "mon <clip>.mp4", ok: true, url: "https://nv.example/d/abc", sizeBytes: 8_200_000 },
       { name: "gros.zip", ok: false, reason: "trop volumineux (90 Mo — limite Telegram Bot API : 20 Mo)" },
     ];
     const text = fl.basketResultText(outcomes, 30);
@@ -189,10 +195,22 @@ describe("nv — 9.62 : textes (question, résultat, échappement, 20 Mo)", () =
     expect(text).toContain("8 Mo");
     expect(text).toContain("1 refusé(s)");
     expect(text).toContain("limite Telegram Bot API : 20 Mo");
+    // Petit fichier : Ko visibles, jamais « 0 Mo ».
+    const petit = fl.basketResultText([{ name: "note.txt", ok: true, url: "https://nv.example/d/x", sizeBytes: 4000 }], 30);
+    expect(petit).toContain("4 Ko");
     // Tout échec → message honnête, pas de faux succès.
     const vide = fl.basketResultText([{ name: "x", ok: false, reason: "indisponible" }], 30);
     expect(vide).toContain("Aucun lien généré");
     expect(vide).not.toContain("lien(s) généré(s)");
+  });
+
+  it("fmtSize : petits fichiers VISIBLES (4 Ko ≠ « 0 Mo », retour terrain)", () => {
+    expect(fl.fmtSize(4000)).toBe("4 Ko");
+    expect(fl.fmtSize(500)).toBe("500 o");
+    expect(fl.fmtSize(4_000_000)).toBe("4 Mo");
+    expect(fl.fmtSize(8_500_000)).toBe("9 Mo");
+    expect(fl.fmtSize(-1)).toBe("?");
+    expect(fl.fmtSize(Number.NaN)).toBe("?");
   });
 
   it("basketItemLabel : nom propre, sinon libellé parlant par type", () => {
@@ -262,6 +280,20 @@ describe("nv — 9.62 : câblage des sources", () => {
     expect(src).toContain("file/bot${this.token}/${filePath}");
     expect(src).toContain("buf.length > maxBytes");
     expect(src).toContain("interface TgFileRef");
+  });
+
+  it("9.62c : les boutons ne DISPARAISSENT plus — édition avec clavier renvoyé, 1er fichier PAS d'édition", () => {
+    const src = read("bot.ts");
+    // Bot API : une édition sans reply_markup RETIRE les boutons → toute
+    // édition du panier renvoie basketKeyboard() (symptôme terrain : boutons
+    // partis en < 1 s juste après l'envoi de la question).
+    expect(src).toContain("function basketKeyboard()");
+    expect(src).toContain("basketQuestionText(basket.items, getLinkTtlMinutes(), extra), basketKeyboard()");
+    // Le 1er fichier vient d'être envoyé avec le bon texte : RIEN n'est
+    // édité (l'ancienne édition immédiate retirait les boutons).
+    expect(src).toContain("basket.items.length > 1 || extra");
+    // Tailles réelles transmises au résultat (plus d'arrondi « 0 Mo »).
+    expect(src).toContain("sizeBytes: rec.sizeBytes");
   });
 
   it("9.62b : AUCUN SILENCE — toast au clic, fermeture/expération essentielles avec boutons retirés, échecs loggés", () => {

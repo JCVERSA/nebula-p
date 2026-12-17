@@ -2907,6 +2907,20 @@ interface FileBasket {
 const fileBaskets = new Map<number, FileBasket>();
 
 /**
+ * 9.62c : clavier du panier. Bot API : une édition SANS reply_markup RETIRE
+ * les boutons — le 1er fichier envoyait la question PUIS l'éditait sans
+ * clavier : les boutons disparaissaient en moins d'une seconde (retour
+ * terrain). Toute édition du panier renvoie TOUJOURS ce clavier ; le 1er
+ * fichier n'édite plus rien du tout (rien n'a changé).
+ */
+function basketKeyboard(): { inline_keyboard: TgButton[][] } {
+  return inlineKeyboard([
+    [{ text: "🔗 Générer les liens", callback_data: encodeCb({ scope: "flgo" }) }],
+    [{ text: "✖️ Annuler", callback_data: encodeCb({ scope: "flno" }) }],
+  ]);
+}
+
+/**
  * Ferme le panier d'un chat. 9.62b (retour terrain) : l'édition est
  * ESSENTIELLE et RETIRE LES BOUTONS — un panier fermé ne doit JAMAIS laisser
  * des boutons morts à l'écran (l'utilisateur cliquait, la porte anti-flood
@@ -2950,14 +2964,7 @@ async function handleIncomingFile(chatId: number, msg: TgMessage, fromId: number
     basket = { items: [{ att, tooBig }], questionMsgId: 0, fromId, timer: undefined as unknown as NodeJS.Timeout };
     fileBaskets.set(chatId, basket);
     const question = await api
-      .sendMessage(
-        chatId,
-        basketQuestionText(basket.items, getLinkTtlMinutes()),
-        inlineKeyboard([
-          [{ text: "🔗 Générer les liens", callback_data: encodeCb({ scope: "flgo" }) }],
-          [{ text: "✖️ Annuler", callback_data: encodeCb({ scope: "flno" }) }],
-        ]),
-      )
+      .sendMessage(chatId, basketQuestionText(basket.items, getLinkTtlMinutes()), basketKeyboard())
       .catch(() => null);
     if (!question) {
       fileBaskets.delete(chatId);
@@ -2972,8 +2979,14 @@ async function handleIncomingFile(chatId: number, msg: TgMessage, fromId: number
     void closeFileBasket(chatId, "⏹️ Panier fermé (5 min sans nouveau fichier) — aucun fichier conservé. Renvoie un fichier pour recommencer.");
   }, BASKET_WINDOW_MS);
   basket.timer.unref?.();
-  if (basket.questionMsgId) {
-    await api.editMessageText(chatId, basket.questionMsgId, basketQuestionText(basket.items, getLinkTtlMinutes(), extra)).catch(() => {});
+  // 9.62c : édition UNIQUEMENT si quelque chose a changé (fichier ajouté ou
+  // panier plein) — le 1er fichier vient d'être ENVOYÉ avec le bon texte :
+  // l'éditer immédiatement retirait les boutons (reply_markup absent).
+  // Les éditions suivantes renvoient TOUJOURS le clavier.
+  if (basket.questionMsgId && (basket.items.length > 1 || extra)) {
+    await api
+      .editMessageText(chatId, basket.questionMsgId, basketQuestionText(basket.items, getLinkTtlMinutes(), extra), basketKeyboard())
+      .catch(() => {});
   }
 }
 
@@ -3018,7 +3031,7 @@ async function processBasketItem(item: BasketItem, fromId: number, taken: Readon
       ownerTgId: fromId,
       ...(sniffed ? { mimeType: sniffed.mime } : {}),
     });
-    return { name: finalName, ok: true, url: rec.downloadUrl, sizeMb: rec.sizeMB };
+    return { name: finalName, ok: true, url: rec.downloadUrl, sizeBytes: rec.sizeBytes };
   } catch (e: unknown) {
     try {
       fs.rmSync(tmpPath, { force: true });
