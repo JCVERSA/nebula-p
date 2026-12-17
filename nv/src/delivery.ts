@@ -23,10 +23,18 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { downloadWithAllMirrorsFallback } from "../../src/bot/services/animeStreamExtractor.js";
+import {
+  downloadWithAllMirrorsFallback,
+  executeDirectOrFfmpegDownload,
+  resolveCanonicalQualityTrack,
+} from "../../src/bot/services/animeStreamExtractor.js";
 import { probeVideoInfo } from "../../src/bot/services/mediaToolkit.js";
 import { enforceMemoryHeadroom } from "../../src/bot/services/memoryGuard.js";
-import { animeReuseKey, lookupMediaReuse, storeMediaReuse } from "../../src/bot/services/mediaReuseStore.js";
+import {
+  animeReuseKey,
+  lookupMediaReuse,
+  storeMediaReuse,
+} from "../../src/bot/services/mediaReuseStore.js";
 import { fastLaneMismatch } from "../../src/bot/services/batchRecap.js";
 import {
   createBatchJob,
@@ -117,7 +125,10 @@ export function nvPurge(): { deletedCount: number; freedMB: number } {
   const result = purgeTempRecords(tokens);
   const zip = cleanupExpiredZipFiles();
   const freedMB = (result.deletedBytes + zip.freedBytes) / 1048576;
-  return { deletedCount: result.deletedCount + zip.cleanedFiles, freedMB: Math.round(freedMB * 10) / 10 };
+  return {
+    deletedCount: result.deletedCount + zip.cleanedFiles,
+    freedMB: Math.round(freedMB * 10) / 10,
+  };
 }
 
 /**
@@ -156,7 +167,9 @@ export function nvPurgeOwnedBy(ownerTgId: number): NvPurgeReport {
   const mine = records.filter((r) => r.ownerTgId === Math.floor(Number(ownerTgId)));
   const mineActive = mine.filter((r) => r.jobId && active.has(r.jobId));
   const minePurgeable = mine.filter((r) => !(r.jobId && active.has(r.jobId)));
-  const othersCount = records.filter((r) => r.ownerTgId !== undefined && r.ownerTgId !== Math.floor(Number(ownerTgId))).length;
+  const othersCount = records.filter(
+    (r) => r.ownerTgId !== undefined && r.ownerTgId !== Math.floor(Number(ownerTgId)),
+  ).length;
   const unknownCount = records.filter((r) => r.ownerTgId === undefined).length;
   const result = purgeTempRecords(minePurgeable.map((r) => r.token));
   return {
@@ -214,7 +227,8 @@ export function nvDiskGuard(
   if (claim.ok) return { ok: true };
   const availableBytes = availableForNewClaims();
   const perEpisodeNeedMB = estimateBatchNeedMB(perEpisodeMB, 1);
-  const maxFits = availableBytes === null ? 0 : Math.floor(availableBytes / (perEpisodeNeedMB * 1024 * 1024));
+  const maxFits =
+    availableBytes === null ? 0 : Math.floor(availableBytes / (perEpisodeNeedMB * 1024 * 1024));
   return { ok: false, error: claim.error || "Garde disque : réclamation refusée.", maxFits };
 }
 
@@ -223,6 +237,31 @@ export function nvDiskGuard(
  * décisions aux mêmes endroits) : cache → tiers de miroirs → honnêteté
  * qualité → cache de réutilisation → coffre (+ noCopy si plein).
  */
+/**
+ * 9.63 : honnêteté qualité TOUTE résolution. Retour terrain (Konosuba) : une
+ * demande 720P était servie en 1080P (681 Mo) SANS le moindre avertissement
+ * — fastLaneMismatch ne surveillait que les fast lanes 480P/360P. Ici la
+ * hauteur RÉELLE du fichier (ffprobe) est confrontée à la qualité DEMANDÉE :
+ * un écart d'au moins un palier rend l'étiquette réelle (y compris descendre
+ * : 1080P demandé, 720P servi). Rend null si honnête, inconnu ou illisible.
+ */
+export function honestQualityLabel(requestedRes: string, realHeight: number | null): string | null {
+  const wanted = /480/.test(requestedRes || "")
+    ? 480
+    : /720/.test(requestedRes || "")
+      ? 720
+      : /1080/.test(requestedRes || "")
+        ? 1080
+        : /360/.test(requestedRes || "")
+          ? 360
+          : 480;
+  const h = Math.floor(Number(realHeight) || 0);
+  if (h <= 0) return null; // hauteur inconnue : on ne DEVINE pas
+  const palier = h >= 1000 ? 1080 : h >= 700 ? 720 : h >= 430 ? 480 : h >= 340 ? 360 : null;
+  if (palier == null || palier === wanted) return null;
+  return `${palier}P`;
+}
+
 export async function runNvEpisode(
   params: NvBatchParams,
   epNum: number,
@@ -246,13 +285,21 @@ export async function runNvEpisode(
       let honestLabel: string | undefined;
       try {
         const probedCache = await probe(cached.filePath);
-        const realCache = fastLaneMismatch(resolution, cached.bytes, probedCache.height);
+        // 9.63 : honnêteté TOUTE qualité (le 480P/360P historique est gardé
+        // en second — il rattrape les hauteurs inconnues par la taille).
+        const realCache =
+          honestQualityLabel(resolution, probedCache.height) ??
+          fastLaneMismatch(resolution, cached.bytes, probedCache.height);
         if (realCache) {
           filename = nvEpisodeFilename(animeTitle, lang, realCache, seasonTag, epNum);
           honestLabel = realCache;
         }
       } catch {}
-      const rec = registerTempDownload(cached.filePath, filename, { noCopy: true, jobId, ownerTgId: params.ownerTgId });
+      const rec = registerTempDownload(cached.filePath, filename, {
+        noCopy: true,
+        jobId,
+        ownerTgId: params.ownerTgId,
+      });
       updateEpisodeProgress(jobId, epNum, {
         status: "completed",
         progressPercent: 100,
@@ -278,57 +325,115 @@ export async function runNvEpisode(
   // = fichier existant > 1000 octets — exactement novobox.
   const filename = nvEpisodeFilename(animeTitle, lang, resolution, seasonTag, epNum);
   const localPath = path.join(os.tmpdir(), `nv_${Date.now()}_${epNum}_${filename}`);
-  const { primary, secondary } = splitMirrorsByLanguage(params.episodes, params.labels, epIndex, lang);
+  const { primary, secondary } = splitMirrorsByLanguage(
+    params.episodes,
+    params.labels,
+    epIndex,
+    lang,
+  );
   let success = false;
   let lastError = "Stream unavailable";
   for (const tier of [primary, secondary]) {
     if (success || tier.length === 0) continue;
+    // 9.63 : PISTE EXACTE d'abord — la qualité CLIQUÉE, pas celle du 1er
+    // miroir extractible. Retour terrain (Konosuba) : 480P et 720P demandés
+    // livraient le MÊME flux 1080P (680 922 554 octets, byte-identique) —
+    // downloadWithAllMirrorsFallback télécharge le premier miroir (ansembed)
+    // et approxime LOCALEMENT ses pistes, sans jamais consulter le miroir
+    // qui porte la vraie piste demandée. resolveCanonicalQualityTrack sonde
+    // les miroirs jusqu'à la piste portant l'étiquette demandée (continuation
+    // 9.21) — on télécharge CETTE URL précisément.
     try {
-      const result = await download(tier, resolution, localPath, 240_000, (pct) =>
-        deps.onProgress?.(epNum, pct),
-      );
-      if (result.success && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
-        success = true;
-      } else if (!result.success) {
-        lastError = result.hostName ? `miroirs ${result.hostName} indisponibles` : "Stream unavailable";
+      const canonical = await resolveCanonicalQualityTrack(tier, resolution);
+      if (canonical?.url) {
+        const ok = await executeDirectOrFfmpegDownload(
+          { url: canonical.url, headers: canonical.headers ?? {} },
+          localPath,
+          240_000,
+          (pct) => deps.onProgress?.(epNum, pct),
+        );
+        if (ok && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+          success = true;
+          lastError = "";
+          console.log(
+            `[nv] piste exacte ${resolution} : ${canonical.exact ? "étiquette exacte" : `meilleure approximation (${canonical.label})`} via ${canonical.mirror}`,
+          );
+        }
       }
-    } catch (e: any) {
-      lastError = String(e?.message || e);
+    } catch {
+      // piste canonique injoignable → repli fallback ci-dessous, inchangé.
+    }
+    if (!success) {
+      try {
+        const result = await download(tier, resolution, localPath, 240_000, (pct) =>
+          deps.onProgress?.(epNum, pct),
+        );
+        if (result.success && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+          success = true;
+        } else if (!result.success) {
+          lastError = result.hostName
+            ? `miroirs ${result.hostName} indisponibles`
+            : "Stream unavailable";
+        }
+      } catch (e: any) {
+        lastError = String(e?.message || e);
+      }
     }
   }
 
   if (!success) {
     if (fs.existsSync(localPath)) {
-      try { fs.unlinkSync(localPath); } catch {}
+      try {
+        fs.unlinkSync(localPath);
+      } catch {}
     }
     updateEpisodeProgress(jobId, epNum, { status: "failed", progressPercent: 0, error: lastError });
     return { kind: "fail", epNum, error: lastError };
   }
 
-  // 9.18xxx : honnêteté qualité — la seule vérité est le fichier (taille +
-  // hauteur ffprobe). Terrain 18/10 : « 480P » livrés à 710-725 Mo (flux
-  // 1080P sous variante mal étiquetée) — on corrige l'étiquette du lien.
+  // 9.18xxx/9.63 : honnêteté qualité — la seule vérité est le fichier
+  // (hauteur ffprobe). Terrain 18/10 : « 480P » livrés à 710-725 Mo (flux
+  // 1080P sous variante mal étiquetée). Terrain 9.63 (Konosuba) : « 720P »
+  // servis en 1080P SANS aucun avertissement — la vérification ne couvrait
+  // que 480P/360P. Maintenant TOUTE qualité demandée est confrontée à la
+  // hauteur réelle (y compris descendante : 1080P demandé, 720P servi).
   let finalFilename = filename;
   let honestLabel: string | undefined;
   try {
     const stSize = fs.statSync(localPath).size;
-    if (fastLaneMismatch(resolution, stSize, null)) {
-      const probedFast = await probe(localPath);
-      const real = fastLaneMismatch(resolution, stSize, probedFast.height);
-      if (real) {
-        finalFilename = nvEpisodeFilename(animeTitle, lang, real, seasonTag, epNum);
-        honestLabel = real;
-        console.warn(
-          `[nv] Qualité réelle E${String(epNum).padStart(2, "0")} : ${real} (demandé ${resolution}, ${Math.round(
-            stSize / 1e6,
-          )} Mo) — étiquette corrigée honnêtement.`,
-        );
-      }
+    const probedFast = await probe(localPath).catch(() => null);
+    const real =
+      (probedFast ? honestQualityLabel(resolution, probedFast.height) : null) ??
+      (probedFast ? null : fastLaneMismatch(resolution, stSize, null)) ??
+      (probedFast ? fastLaneMismatch(resolution, stSize, probedFast.height) : null);
+    if (real) {
+      finalFilename = nvEpisodeFilename(animeTitle, lang, real, seasonTag, epNum);
+      honestLabel = real;
+      console.warn(
+        `[nv] Qualité réelle E${String(epNum).padStart(2, "0")} : ${real} (demandé ${resolution}, ${Math.round(
+          stSize / 1e6,
+        )} Mo) — étiquette corrigée honnêtement.`,
+      );
     }
   } catch {}
 
   // 9.15 : le fichier entre au cache de réutilisation (lien physique).
-  try { storeMediaReuse(reuseKey, localPath, finalFilename); } catch {}
+  try {
+    storeMediaReuse(reuseKey, localPath, finalFilename);
+  } catch {}
+  // 9.63 : il est AUSSI rangé sous sa qualité RÉELLE — une future demande
+  // 1080P doit trouver CE fichier, et une demande 720P ne doit jamais le
+  // resservir sous une fausse étiquette (la clé demandée garde l'entrée,
+  // avec le nom corrigé honnête).
+  if (honestLabel) {
+    try {
+      storeMediaReuse(
+        animeReuseKey(animeTitle, seasonTag, epNum, lang, honestLabel),
+        localPath,
+        finalFilename,
+      );
+    } catch {}
+  }
 
   // 9.18yyy : coffre plein → lien noCopy depuis le cache (zéro octet de
   // coffre), sinon livraison classique (moveFile : le staging est consommé).
@@ -338,18 +443,30 @@ export async function runNvEpisode(
     const cachedNow = lookupMediaReuse(reuseKey);
     if (cachedNow) {
       try {
-        tempDownload = registerTempDownload(cachedNow.filePath, finalFilename, { noCopy: true, jobId, ownerTgId: params.ownerTgId });
-        console.warn(`[nv] 🗄️ Coffre de livraison plein — ép. ${epNum} servi sans copie depuis le cache.`);
+        tempDownload = registerTempDownload(cachedNow.filePath, finalFilename, {
+          noCopy: true,
+          jobId,
+          ownerTgId: params.ownerTgId,
+        });
+        console.warn(
+          `[nv] 🗄️ Coffre de livraison plein — ép. ${epNum} servi sans copie depuis le cache.`,
+        );
       } catch {}
     }
   }
   if (!tempDownload) {
     try {
-      tempDownload = registerTempDownload(localPath, finalFilename, { moveFile: true, jobId, ownerTgId: params.ownerTgId });
+      tempDownload = registerTempDownload(localPath, finalFilename, {
+        moveFile: true,
+        jobId,
+        ownerTgId: params.ownerTgId,
+      });
     } catch (err: any) {
       // Différé honnête — jamais « refusé par la source » (9.18yyy).
       if (fs.existsSync(localPath)) {
-        try { fs.unlinkSync(localPath); } catch {}
+        try {
+          fs.unlinkSync(localPath);
+        } catch {}
       }
       return { kind: "deferred", epNum, reason: String(err?.message || err) };
     }
@@ -379,10 +496,19 @@ export async function runNvEpisode(
  * garde mémoire AVANT chaque épisode, quota du lot (jamais détruire un épisode
  * téléchargé), liens livrés AU FIL DE L'EAU via onEpisode.
  */
-export async function runNvBatch(params: NvBatchParams, deps: NvBatchDeps = {}): Promise<{
+export async function runNvBatch(
+  params: NvBatchParams,
+  deps: NvBatchDeps = {},
+): Promise<{
   jobId: string;
   diskGuard: { ok: true } | { ok: false; error: string; maxFits: number };
-  links: { epNum: number; downloadUrl: string; sizeMB: number; filename: string; expiresAt: number }[];
+  links: {
+    epNum: number;
+    downloadUrl: string;
+    sizeMB: number;
+    filename: string;
+    expiresAt: number;
+  }[];
   failed: number[];
   deferred: { epNum: number; reason: string }[];
   qualityLies: { epNum: number; real: string; sizeMB: number }[];
@@ -396,16 +522,34 @@ export async function runNvBatch(params: NvBatchParams, deps: NvBatchDeps = {}):
     totalEpisodes: params.episodeNumbers.length,
     episodeNumbers: params.episodeNumbers,
   });
-  updateJobStatus(batchJob.id, "downloading", `Traitement de ${params.episodeNumbers.length} épisode(s)`);
+  updateJobStatus(
+    batchJob.id,
+    "downloading",
+    `Traitement de ${params.episodeNumbers.length} épisode(s)`,
+  );
 
   // Garde disque 8.78/8.81 : besoin RÉEL estimé (75 Mo/ép par défaut).
   const diskGuard = nvDiskGuard(batchJob.id, params.episodeNumbers, 75);
   if (!diskGuard.ok) {
     updateJobStatus(batchJob.id, "failed", "Disk guard refused this batch", diskGuard.error);
-    return { jobId: batchJob.id, diskGuard, links: [], failed: [], deferred: [], qualityLies: [], totalMB: 0 };
+    return {
+      jobId: batchJob.id,
+      diskGuard,
+      links: [],
+      failed: [],
+      deferred: [],
+      qualityLies: [],
+      totalMB: 0,
+    };
   }
 
-  const links: { epNum: number; downloadUrl: string; sizeMB: number; filename: string; expiresAt: number }[] = [];
+  const links: {
+    epNum: number;
+    downloadUrl: string;
+    sizeMB: number;
+    filename: string;
+    expiresAt: number;
+  }[] = [];
   const failed: number[] = [];
   const deferred: { epNum: number; reason: string }[] = [];
   const qualityLies: { epNum: number; real: string; sizeMB: number }[] = [];
@@ -459,7 +603,11 @@ export async function runNvBatch(params: NvBatchParams, deps: NvBatchDeps = {}):
       totalMB += outcome.sizeMB;
       if (totalMB > MAX_BATCH_TOTAL_MB) quotaExceeded = true;
       if (outcome.honestLabel) {
-        qualityLies.push({ epNum: outcome.epNum, real: outcome.honestLabel, sizeMB: Math.round(outcome.sizeMB) });
+        qualityLies.push({
+          epNum: outcome.epNum,
+          real: outcome.honestLabel,
+          sizeMB: Math.round(outcome.sizeMB),
+        });
       }
     } else if (outcome.kind === "fail") {
       failed.push(outcome.epNum);
