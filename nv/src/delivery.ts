@@ -381,12 +381,13 @@ export async function runNvEpisode(
         );
       } else {
         try {
-          const voeTrack = await resolveCanonicalQualityTrack(
-            voeOnly,
-            resolution,
-            undefined,
-            resolveOpts,
-          );
+          const voeTrack = await resolveCanonicalQualityTrack(voeOnly, resolution, undefined, {
+            ...resolveOpts,
+            // 9.63d : étiquette synthétique interdite — seule une piste
+            // RÉELLE (file_tag du payload ou variante du master) peut être
+            // acceptée comme « 720P ».
+            requireRealLabel: true,
+          });
           if (voeTrack?.url && voeTrack.exact) {
             const okVoe = await executeDirectOrFfmpegDownload(
               { url: voeTrack.url, headers: voeTrack.headers ?? {} },
@@ -436,11 +437,17 @@ export async function runNvEpisode(
     let approxTrack: Awaited<ReturnType<typeof resolveCanonicalQualityTrack>> = null;
     if (!success) {
       try {
+        // 9.63d : demande 720P → étiquette RÉELLE exigée (un master muet ne
+        // « confirme » pas une qualité) ; les autres demandes gardent la
+        // piste synthétique de repli (comportement historique inchangé).
+        const canonicalOpts = /^720P$/i.test(resolution)
+          ? { ...resolveOpts, requireRealLabel: true }
+          : resolveOpts;
         const canonical = await resolveCanonicalQualityTrack(
           tier,
           resolution,
           undefined,
-          resolveOpts,
+          canonicalOpts,
         );
         if (canonical?.url) {
           const is720 = /^720P$/i.test(resolution);

@@ -255,6 +255,8 @@ interface NvChatSession {
     labels: string[];
     sizesMB: Record<string, number>;
     hosts: string[];
+    /** 9.63d : pourquoi la 720P est masquée (affiché sur l'écran qualité). */
+    masked720?: string;
   };
   /**
    * 9.25 (Premium Dark) : l'ÉCRAN VIVANT — un seul message par parcours,
@@ -1069,7 +1071,14 @@ async function qualityScanFor(
   novabox: AnimeSession,
   firstEpisode: number,
   onProbe?: () => Promise<void>,
-): Promise<{ key: string; at: number; labels: string[]; sizesMB: Record<string, number>; hosts: string[] }> {
+): Promise<{
+  key: string;
+  at: number;
+  labels: string[];
+  sizesMB: Record<string, number>;
+  hosts: string[];
+  masked720?: string;
+}> {
   const cacheKey = `${novabox.selectedSeason?.name ?? ""}|${novabox.selectedLanguage ?? ""}|${firstEpisode}`;
   const fresh = chat.qualityScan && chat.qualityScan.key === cacheKey && Date.now() - chat.qualityScan.at < 10 * 60_000;
   if (fresh && chat.qualityScan) return chat.qualityScan;
@@ -1118,7 +1127,13 @@ async function showQualityScreen(chatId: number, chat: NvChatSession, messageId:
         : `Qualités réellement servies par la source (sondées) :\n${scan.labels
             .map((l) => `${qualityDot(l)} <b>${l}</b>${scan.sizesMB[l] ? ` — ~${fmtMB(scan.sizesMB[l])}` : ""}`)
             .join("\n")}`;
-    await editScreen(chatId, chat, messageId, `${header}Quelle qualité ?\n${qualityText}`, rows);
+    // 9.63d : le masquage 720P est EXPLIQUÉ sur l'écran — sinon l'owner voit
+    // une « disparition » là où c'est une garantie d'honnêteté (terrain
+    // 31/08 : « je ne vois pas de 720p pk tu les a enlever »).
+    const maskedNote = scan.masked720
+      ? `\n⚠️ <b>720P masquée</b> — ${esc(scan.masked720)} ; une demande 720P serait servie en 480P puis 1080P.`
+      : "";
+    await editScreen(chatId, chat, messageId, `${header}Quelle qualité ?\n${qualityText}${maskedNote}`, rows);
     return;
   }
 
@@ -1157,7 +1172,7 @@ const nvQualityRank = (label: string): number => {
 async function probeRealQualities(
   novobox: AnimeSession,
   firstEpisode: number,
-): Promise<{ labels: string[]; sizesMB: Record<string, number>; hosts: string[] }> {
+): Promise<{ labels: string[]; sizesMB: Record<string, number>; hosts: string[]; masked720?: string }> {
   const mirrorUrls: string[] = [];
   for (const listId of Object.keys(novobox.episodes || {}).map(Number)) {
     const url = novobox.episodes?.[listId]?.[firstEpisode - 1];
@@ -1177,6 +1192,7 @@ async function probeRealQualities(
       if (t.fileSizeBytes) sizesMB[label] = Math.round(t.fileSizeBytes / (1024 * 1024));
     }
     labels.sort((a, b) => nvQualityRank(a) - nvQualityRank(b));
+    let masked720: string | undefined; // 9.63d : la raison remonte à l'écran
     // 9.63c (retour owner) : le bouton 720P n'apparaît QUE si le lecteur VOE
     // confirme une piste 720P EXACTE (file_tag du payload). Terrain Konosuba
     // : ansembed/uqload affichaient « 720P » et la livraison retombait sur
@@ -1186,12 +1202,20 @@ async function probeRealQualities(
     if (labels.includes("720P")) {
       const voeMirrors = mirrorUrls.filter((u) => isVoeStyleUrl(u));
       let voeOk: string | null = null;
+      // 9.63d : la raison du masquage est NOMMÉE (terrain 31/08 : « pk tu
+      // les a enlever » — voe muet ? sondé sans 720P ? l'owner doit savoir).
+      let voeWhy = "pas de piste 720P exacte sur voe";
       if (voeMirrors.length > 0) {
         try {
           const t = await resolveCanonicalQualityTrack(voeMirrors, "720P", undefined, {
             refererHint: novobox.selectedSeason?.url || undefined,
+            // 9.63d : une étiquette synthétique ne « vérifie » JAMAIS la
+            // 720P — seul un file_tag ou une variante réelle du master compte.
+            requireRealLabel: true,
           });
           if (t?.exact) voeOk = t.mirror;
+          else if (t) voeWhy = `voe sondé mais sans piste 720P exacte (info : ${t.label})`;
+          else voeWhy = "voe muet (extraction voe échouée — détails dans [STREAM_EXTRACTOR] voe)";
         } catch {}
       }
       if (voeOk) {
@@ -1200,14 +1224,15 @@ async function probeRealQualities(
         labels = labels.filter((l) => l !== "720P");
         delete sizesMB["720P"];
         log(
-          `sonde qualités : 720P masquée — pas de piste 720P exacte sur voe (${voeMirrors.length} miroir(s) voe sur ${mirrorUrls.length}); une demande 720P passera sur 480P puis 1080P.`,
+          `sonde qualités : 720P masquée — ${voeWhy} (${voeMirrors.length} miroir(s) voe sur ${mirrorUrls.length}); une demande 720P passera sur 480P puis 1080P.`,
         );
+        masked720 = voeWhy;
       }
     }
     if (labels.length > 0) {
       log(`sonde qualités réelles : ${labels.join(" / ")} (hôtes : ${scan.hosts.join(" + ") || "?"})`);
     }
-    return { labels, sizesMB, hosts: scan.hosts };
+    return { labels, sizesMB, hosts: scan.hosts, masked720: masked720 ?? undefined };
   } catch (e: any) {
     console.warn(`[nv] sonde qualités réelles échouée : ${e?.message || e}`);
     return { labels: [], sizesMB: {}, hosts: [] };

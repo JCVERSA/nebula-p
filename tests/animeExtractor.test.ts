@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   pickOptimalStream,
+  resolveCanonicalQualityTrack,
   StreamQualityTrack,
   unpackDeanEdwards,
   decodeJsStringLiteral,
@@ -58,6 +59,62 @@ describe("Safe Dean Edwards Unpacker", () => {
   it("decodes hex and unicode escapes in string literals", () => {
     expect(decodeJsStringLiteral("'\\x68\\x74\\x74\\x70\\x73'")).toBe("https");
     expect(decodeJsArrayLiteral("['\\x61','\\x62']")).toEqual(["a", "b"]);
+  });
+});
+
+describe("9.63d — resolveCanonicalQualityTrack : mode strict (requireRealLabel)", () => {
+  // Master MUET : un m3u8 sans étiquette réelle — la piste « 720P » y serait
+  // SYNTHÉTIQUE (fabriquée par le résolveur), pas lue dans le payload/master.
+  const muteMaster = {
+    hostName: "Voe",
+    url: "https://cdn.example/engine/hls2/x_,n,.urlset/index-v1.m3u8",
+    type: "hls" as const,
+    headers: {},
+    availableTracks: [] as StreamQualityTrack[]
+  };
+  // Master ÉTIQUETÉ : la variante 720P est réelle (RESOLUTION= du master).
+  const labeledMaster = {
+    hostName: "Voe",
+    url: "https://cdn.example/engine/hls2/x_,n,.urlset/index-v1.m3u8",
+    type: "hls" as const,
+    headers: {},
+    availableTracks: [
+      { resolution: "720P", url: "https://cdn.example/engine/hls2/x/index-f2-v1-a1.m3u8", type: "hls" as const }
+    ]
+  };
+
+  it("master muet : IGNORE en mode strict — null, aucune « 720P » fabriquée", async () => {
+    const r = await resolveCanonicalQualityTrack(["https://front.example/e/abc"], "720P", async () => muteMaster, {
+      requireRealLabel: true
+    });
+    expect(r).toBeNull();
+  });
+
+  it("master muet : SANS mode strict, la piste synthétique historique reste (compat)", async () => {
+    const r = await resolveCanonicalQualityTrack(["https://front.example/e/abc"], "720P", async () => muteMaster);
+    expect(r?.exact).toBe(true);
+    expect(r?.label).toBe("720P");
+  });
+
+  it("variante 720P RÉELLE : acceptée comme exacte même en mode strict", async () => {
+    const r = await resolveCanonicalQualityTrack(["https://front.example/e/abc"], "720P", async () => labeledMaster, {
+      requireRealLabel: true
+    });
+    expect(r?.exact).toBe(true);
+    expect(r?.url).toContain("index-f2-v1-a1.m3u8");
+  });
+
+  it("mode strict : un miroir muet ne masque pas un miroir étiqueté (boucle intacte)", async () => {
+    const probes = [async () => muteMaster, async () => labeledMaster];
+    let call = 0;
+    const r = await resolveCanonicalQualityTrack(
+      ["https://front.example/e/abc", "https://front2.example/e/def"],
+      "720P",
+      async () => probes[Math.min(call++, 1)](),
+      { requireRealLabel: true }
+    );
+    expect(r?.exact).toBe(true);
+    expect(r?.mirror).toContain("front2");
   });
 });
 

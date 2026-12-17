@@ -370,6 +370,13 @@ export interface MirrorResolveOptions {
    * Les films passent ~6600 (110 min).
    */
   fallbackDurationSec?: number;
+  /**
+   * 9.63d (terrain 31/08) : ne JAMAIS compter une piste synthétique comme
+   * « exacte » — un m3u8 sans étiquette réelle (master muet) ne VÉRIFIE pas
+   * une qualité, il l'ignore. Activé pour toutes les sondes 720P (porte de
+   * l'écran qualité, passe voe, passe générale 720P) : honnêteté owner 9.63c.
+   */
+  requireRealLabel?: boolean;
 }
 
 interface StreamCandidateVerdict {
@@ -736,21 +743,34 @@ function normalizeQualityLabel(raw: unknown): string | undefined {
 async function extractVoeStreamFull(
   voeUrl: string,
   depth = 0,
-  referer?: string
+  // 9.63d : null = SANS référent (2e tentative — certains fronts voe
+  // rejettent les référents externes) ; undefined = défaut historique.
+  referer?: string | null
 ): Promise<VoeResolved | null> {
+  const voeHost = (() => {
+    try { return new URL(voeUrl).hostname; } catch { return voeUrl.slice(0, 40); }
+  })();
   try {
     const resp = await safeAxiosGet(voeUrl, {
       headers: {
         "User-Agent": DEFAULT_USER_AGENT,
         // 9.21b : le referer du CATALOGUE appelant quand on l a (le nakanime
         // historique est un domaine mort — certains fronts voe le rejettent).
-        "Referer": referer || "https://nakanime.tv/"
+        ...(referer === null ? {} : { "Referer": referer || "https://nakanime.tv/" })
       },
       timeout: 8000,
       validateStatus: () => true,
       ...animeProxyOptions()
     });
-    if (resp.status !== 200) return null;
+    // 9.63d (terrain 31/08) : la page voe échouait SILENCIEUSEMENT — la porte
+    // 720P ne voyait « pas de piste » sans savoir pourquoi. Chaque échec est
+    // désormais nommé dans les logs.
+    if (resp.status !== 200) {
+      console.warn(
+        `[STREAM_EXTRACTOR] voe : page ${resp.status} sur ${voeHost}${referer === null ? " (sans référent)" : ""} — front bloqué ou injoignable.`
+      );
+      return null;
+    }
     const html = typeof resp.data === "string" ? resp.data : "";
 
     // In-page redirect hop (voe chains landing pages) — 9.21c : plusieurs
@@ -833,8 +853,28 @@ async function extractVoeStreamFull(
     for (const m of html.matchAll(/["'](https?:\/\/[^\s"']+\.m3u8[^\s"']*)["']/gi)) {
       if (!/bigbuckbunny|sample/i.test(m[1])) return { url: m[1] };
     }
+    // 9.63d : dernier recours — page PACKÉE (Dean-Edwards) : le payload json
+    // est absent mais un m3u8 survit parfois dans le code déballé.
+    try {
+      const voePageOrigin = new URL(voeUrl).origin;
+      const packedScan = scanPlayerHtmlForStreams(html, voePageOrigin);
+      if (packedScan?.type === "hls" && !/bigbuckbunny|sample/i.test(packedScan.url)) {
+        console.log(`[STREAM_EXTRACTOR] voe : m3u8 repêché par scan générique sur ${voeHost} (page packée).`);
+        return { url: packedScan.url };
+      }
+    } catch {
+      // le scan générique est un bonus — pas un échec en soi.
+    }
+    // 9.63d : page lue mais muette — NOMMER l'échec (payload absent ?
+    // obfuscation changée ? le log tranche au prochain test terrain).
+    console.warn(
+      `[STREAM_EXTRACTOR] voe : ${voeHost} lu mais aucun payload/m3u8 exploitable (${jsonBlocks.length} bloc(s) json essayé(s)).`
+    );
     return null;
-  } catch {
+  } catch (err: any) {
+    // 9.63d : fetch/redirect/timeout — le message exact (Refused redirect,
+    // Blocked redirect, ESOCKETTIMEDOUT…) dit où voe meurt.
+    console.warn(`[STREAM_EXTRACTOR] voe : fetch échoué sur ${voeHost} — ${err?.message || err}.`);
     return null;
   }
 }
@@ -961,7 +1001,19 @@ export async function extractMultiHostStream(
     // labels and sizes are honest — without this, the quick flow labelled the
     // 480p voembed file "720P" from a synthesized fallback track (audit 8.11).
     if (isVoeStyleUrl(playerUrl)) {
-      const voe = await extractVoeStreamFull(playerUrl, 0, options.refererHint);
+      // 9.63d (terrain 31/08) : la page voe restait muette SANS un seul log —
+      // deux tentatives : référent de la page saison, puis SANS référent
+      // (certains fronts voe rejettent les référents externes). Chaque échec
+      // est nommé par extractVoeStreamFull (status, fetch, payload).
+      const voeRefererAttempts: (string | null)[] = [
+        options.refererHint || "https://nakanime.tv/",
+        null
+      ];
+      let voe: VoeResolved | null = null;
+      for (const voeRef of voeRefererAttempts) {
+        voe = await extractVoeStreamFull(playerUrl, 0, voeRef);
+        if (voe) break;
+      }
       if (voe) {
         const isHls = /\.m3u8/i.test(voe.url);
         const voeOriginMatch = playerUrl.match(/^(https?:\/\/[^/]+)/i);
@@ -978,6 +1030,13 @@ export async function extractMultiHostStream(
           } catch {
             // tracks are optional — the bare master URL stays usable
           }
+          // 9.63d : le master voe est L'ENDROIT où la 720P vit ou meurt
+          // (terrain : master multi-variante « _,n,.urlset/index-v1.m3u8 »).
+          // Son contenu est désormais nommé — 0 variante = CDN/référent
+          // refusé, piste exacte introuvable : le log dit lequel.
+          console.log(
+            `[STREAM_EXTRACTOR] voe : pistes HLS ${voeTracks.length ? voeTracks.map((t) => t.resolution).join(" / ") : "ILLISIBLES (0 variante — CDN ou référent refusé)"}`
+          );
         } else if (voe.multi && voe.multi.length) {
           // Payload multi-qualités : chaque entrée garde SON étiquette réelle.
           voeTracks = voe.multi.map((t) => ({ ...t, headers: voeHeaders }));
@@ -1541,6 +1600,17 @@ export async function resolveCanonicalQualityTrack(
       extracted = null;
     }
     if (!extracted || !extracted.url) continue;
+
+    // 9.63d : mode strict (sondes 720P). Sans étiquette RÉELLE, la piste
+    // synthétique « 720P » d'un master muet ferait passer « 720P vérifiée »
+    // et livrerait une qualité inconnue, corrigée après coup par ffprobe —
+    // le mensonge exact que la règle owner interdit. Miroir muet → ignoré.
+    if (options.requireRealLabel && !(extracted.availableTracks && extracted.availableTracks.length > 0)) {
+      console.warn(
+        `[STREAM_EXTRACTOR] ${extracted.hostName || "miroir"} : flux sans étiquette réelle — ignoré (mode strict, ${canonical}).`
+      );
+      continue;
+    }
 
     const tracks: StreamQualityTrack[] =
       extracted.availableTracks && extracted.availableTracks.length > 0

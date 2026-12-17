@@ -99,7 +99,8 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     expect(src).toContain('labels.includes("720P")');
     expect(src).toContain("isVoeStyleUrl(u)");
     expect(src).toContain('resolveCanonicalQualityTrack(voeMirrors, "720P"');
-    expect(src).toContain("720P masquée — pas de piste 720P exacte sur voe");
+    expect(src).toContain("720P masquée — ${voeWhy}");
+    expect(src).toContain('let voeWhy = "pas de piste 720P exacte sur voe"');
     expect(src).toContain("720P vérifiée sur voe");
   });
 
@@ -166,6 +167,44 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     expect(isVoeStyleUrl("https://uqload.vc/embed-abc.html")).toBe(false);
     expect(isVoeStyleUrl("https://ansembed.net/embed-abc.html")).toBe(false);
     expect(isVoeStyleUrl("")).toBe(false);
+  });
+
+  it("9.63d : étiquette synthétique JAMAIS acceptée comme exacte (requireRealLabel — master muet ≠ 720P)", () => {
+    const src = read("delivery.ts");
+    const bot = read("bot.ts");
+    const ext = fs.readFileSync(path.join(process.cwd(), "src", "bot", "services", "animeStreamExtractor.ts"), "utf8");
+    // l'option existe et le mode strict ignore un flux sans étiquette réelle
+    expect(ext).toContain("requireRealLabel?: boolean");
+    expect(ext).toContain("options.requireRealLabel && !(extracted.availableTracks && extracted.availableTracks.length > 0)");
+    // les TROIS sondes 720P l'exigent : passe voe, passe générale, porte écran
+    expect(src).toContain("requireRealLabel: true"); // ×2 (voe + générale 720P)
+    expect((src.match(/requireRealLabel: true/g) || []).length).toBe(2);
+    expect((bot.match(/requireRealLabel: true/g) || []).length).toBe(1);
+  });
+
+  it("9.63d : échec voe NOMMÉ — deux référents essayés, chaque issue journalisée", () => {
+    const ext = fs.readFileSync(path.join(process.cwd(), "src", "bot", "services", "animeStreamExtractor.ts"), "utf8");
+    const bot = read("bot.ts");
+    // 2e tentative SANS référent (certains fronts voe rejettent les référents externes)
+    expect(ext).toContain('options.refererHint || "https://nakanime.tv/"');
+    expect(ext).toContain("voeRefererAttempts");
+    // chaque échec est nommé : page non-200, fetch échoué, page muette, master illisible
+    expect(ext).toContain("voe : page ${resp.status}");
+    expect(ext).toContain("voe : fetch échoué sur ${voeHost}");
+    expect(ext).toContain("lu mais aucun payload/m3u8 exploitable");
+    expect(ext).toContain("pistes HLS ${voeTracks.length");
+    expect(ext).toContain("ILLISIBLES (0 variante");
+    expect(ext).toContain("repêché par scan générique");
+    // la porte distingue « voe muet » et « voe sondé sans 720P »
+    expect(bot).toContain("voe sondé mais sans piste 720P exacte");
+    expect(bot).toContain("voe muet (extraction voe échouée");
+  });
+
+  it("9.63d : le masquage 720P est EXPLIQUÉ sur l'écran qualité (plus de « disparition »)", () => {
+    const bot = read("bot.ts");
+    expect(bot).toContain("masked720?: string");
+    expect(bot).toContain("maskedNote");
+    expect(bot).toContain("720P masquée</b> — ${esc(scan.masked720)}");
   });
 
   it("message « Qualité réelle » inchangé (récap + étiquette corrigée)", () => {
