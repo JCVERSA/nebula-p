@@ -66,7 +66,11 @@ import {
   registerTempDownload,
   touchTempDownload,
 } from "../../src/bot/tempDownloadManager.js";
-import { collectMirrorQualityTracks } from "../../src/bot/services/animeStreamExtractor.js";
+import {
+  collectMirrorQualityTracks,
+  isVoeStyleUrl,
+  resolveCanonicalQualityTrack,
+} from "../../src/bot/services/animeStreamExtractor.js";
 import { NV_MARK, NV_RULE, bar, cut, episodeList, epTag, esc, fmtMB, kv, pageSlice, qualityDot, watchStamp } from "./ui.js";
 import { loadSettings, saveSettings, type NvSettings } from "./store.js";
 import { fetchTrending, lastTrendsError, pickRandom, slugToTitle, type TrendEntry } from "./trends.js";
@@ -1164,7 +1168,7 @@ async function probeRealQualities(
     const scan = await collectMirrorQualityTracks(mirrorUrls, {
       refererHint: novobox.selectedSeason?.url || undefined,
     });
-    const labels: string[] = [];
+    let labels: string[] = []; // 9.63c : la porte 720P peut masquer une étiquette invérifiable
     const sizesMB: Record<string, number> = {};
     for (const t of scan.tracks) {
       const label = (t.resolution || "").toUpperCase();
@@ -1173,6 +1177,33 @@ async function probeRealQualities(
       if (t.fileSizeBytes) sizesMB[label] = Math.round(t.fileSizeBytes / (1024 * 1024));
     }
     labels.sort((a, b) => nvQualityRank(a) - nvQualityRank(b));
+    // 9.63c (retour owner) : le bouton 720P n'apparaît QUE si le lecteur VOE
+    // confirme une piste 720P EXACTE (file_tag du payload). Terrain Konosuba
+    // : ansembed/uqload affichaient « 720P » et la livraison retombait sur
+    // du 1080P — un bouton qu'on ne peut pas livrer est un mensonge. Sans
+    // confirmation voe : 720P masquée, une demande 720P retombera
+    // automatiquement sur 480P puis 1080P (chaîne de livraison 9.63c).
+    if (labels.includes("720P")) {
+      const voeMirrors = mirrorUrls.filter((u) => isVoeStyleUrl(u));
+      let voeOk: string | null = null;
+      if (voeMirrors.length > 0) {
+        try {
+          const t = await resolveCanonicalQualityTrack(voeMirrors, "720P", undefined, {
+            refererHint: novobox.selectedSeason?.url || undefined,
+          });
+          if (t?.exact) voeOk = t.mirror;
+        } catch {}
+      }
+      if (voeOk) {
+        log(`sonde qualités : 720P vérifiée sur voe (${voeOk}) — livrable.`);
+      } else {
+        labels = labels.filter((l) => l !== "720P");
+        delete sizesMB["720P"];
+        log(
+          `sonde qualités : 720P masquée — pas de piste 720P exacte sur voe (${voeMirrors.length} miroir(s) voe sur ${mirrorUrls.length}); une demande 720P passera sur 480P puis 1080P.`,
+        );
+      }
+    }
     if (labels.length > 0) {
       log(`sonde qualités réelles : ${labels.join(" / ")} (hôtes : ${scan.hosts.join(" + ") || "?"})`);
     }
@@ -1243,6 +1274,9 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
     episodeNumbers: sel,
     episodes: novabox.episodes,
     labels: novabox.episodeListLabels,
+    // 9.63c : la livraison sonde les lecteurs avec le MÊME référent que la
+    // sonde qualité (page saison) — conditions identiques, pistes identiques.
+    refererHint: novabox.selectedSeason?.url ?? undefined,
   };
   void runBatchTask(chatId, chat, { ...params, ownerTgId: fromId }, messageId, header, sel, quality);
 }

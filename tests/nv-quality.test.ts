@@ -52,10 +52,10 @@ describe("nv — 9.63 : honestQualityLabel (pur)", () => {
 describe("nv — 9.63 : câblage de la livraison", () => {
   it("PISTE EXACTE d'abord : resolveCanonicalQualityTrack AVANT le fallback, download de CETTE URL", () => {
     const src = read("delivery.ts");
-    expect(src).toContain("resolveCanonicalQualityTrack(tier, resolution)");
+    expect(src).toContain("resolveCanonicalQualityTrack(");
     expect(src).toContain("executeDirectOrFfmpegDownload(");
     // L'ordre dans le fichier : la piste canonique précède le repli fallback.
-    const iCanonical = src.indexOf("resolveCanonicalQualityTrack(tier");
+    const iCanonical = src.indexOf("resolveCanonicalQualityTrack(");
     const iFallback = src.indexOf("download(tier, resolution, localPath");
     expect(iCanonical).toBeGreaterThan(-1);
     expect(iCanonical).toBeLessThan(iFallback);
@@ -79,6 +79,69 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     expect(src).toContain("animeReuseKey(animeTitle, seasonTag, epNum, lang, honestLabel)");
   });
 
+  it("9.63c : chaîne owner 720→480→1080 — 480P EXACTE avant l'approximation 1080P (dernier recours)", () => {
+    const src = read("delivery.ts");
+    // Passe générale : pour 720P, seule l'étiquette EXACTE est acceptée ;
+    // l'approximation est mémorisée en RÉSERVE (approxTrack).
+    expect(src).toContain("!is720 || canonical.exact");
+    expect(src).toContain("approxTrack = canonical");
+    // Chaîne : 480P exacte tentée AVANT l'approximation.
+    const i480 = src.indexOf('resolveCanonicalQualityTrack(tier, "480P"');
+    const iApprox = src.indexOf("approxTrack?.url");
+    expect(i480).toBeGreaterThan(-1);
+    expect(i480).toBeLessThan(iApprox);
+    expect(src).toContain("720P indisponible → 480P servie (chaîne 720→480→1080)");
+    expect(src).toContain("720P et 480P introuvables — dernier recours");
+  });
+
+  it("9.63c : bouton 720P affiché SEULEMENT si voe confirme une piste exacte (sinon masquée)", () => {
+    const src = read("bot.ts");
+    expect(src).toContain('labels.includes("720P")');
+    expect(src).toContain("isVoeStyleUrl(u)");
+    expect(src).toContain('resolveCanonicalQualityTrack(voeMirrors, "720P"');
+    expect(src).toContain("720P masquée — pas de piste 720P exacte sur voe");
+    expect(src).toContain("720P vérifiée sur voe");
+  });
+
+  it("9.63c : la livraison sonde avec le MÊME référent que la sonde (refererHint)", () => {
+    const src = read("delivery.ts");
+    const bot = read("bot.ts");
+    expect(src).toContain("refererHint?: string");
+    expect(src).toContain("params.refererHint ? { refererHint: params.refererHint } : {}");
+    // Toutes les passes canoniques reçoivent les options (voe + générale +
+    // 480P) — appels multi-lignes (prettier) : on compte les usages de
+    // resolveOpts (définition + 3 appels) et on vérifie chaque appel.
+    const uses = (src.match(/resolveOpts/g) || []).length;
+    expect(uses).toBeGreaterThanOrEqual(4);
+    expect(src).toContain("voeOnly,");
+    expect(src).toContain('resolveCanonicalQualityTrack(tier, "480P", undefined, resolveOpts)');
+    // Le lot porte le référent (page saison).
+    expect(bot).toContain("refererHint: novabox.selectedSeason?.url ?? undefined");
+  });
+
+  it("9.63c : cache menteur écarté (fichier PLUS HAUT que la demande → retéléchargement)", () => {
+    const src = read("delivery.ts");
+    expect(src).toContain("qualityRankOf(realCache) > qualityRankOf(resolution)");
+    expect(src).toContain("la qualité demandée est retéléchargée");
+  });
+
+  it("9.63c : qualityRankOf (pur) : comparaison demandé vs réel", async () => {
+    const { qualityRankOf } = await import("../nv/src/delivery.js");
+    expect(qualityRankOf("1080P")).toBeGreaterThan(qualityRankOf("720P"));
+    expect(qualityRankOf("720P")).toBeGreaterThan(qualityRankOf("480P"));
+    expect(qualityRankOf("480P")).toBeGreaterThan(qualityRankOf("360P"));
+    expect(qualityRankOf("SOURCE")).toBe(0); // hauteur inconnue → jamais « plus haut »
+    expect(qualityRankOf("")).toBe(0);
+  });
+
+  it("9.63c : passe voe JOURNALISÉE (aucun échec silencieux — diagnostic terrain)", () => {
+    const src = read("delivery.ts");
+    expect(src).toContain("aucun lecteur voe dans ce lot");
+    expect(src).toContain("pas d'étiquette exacte (trouvé");
+    expect(src).toContain("aucune piste extraite");
+    expect(src).toContain("sonde échouée");
+  });
+
   it("9.63b : 720P → VOE D'ABORD (étiquette exacte du file_tag), avant la passe générale", () => {
     const src = read("delivery.ts");
     // Passe voe dédiée, gardée à 720P uniquement, exigeant l'étiquette EXACTE
@@ -88,7 +151,7 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     expect(src).toContain("voeTrack?.url && voeTrack.exact");
     // Ordre : la passe voe précède la passe canonique générale.
     const iVoe = src.indexOf("voeOnly");
-    const iGeneral = src.indexOf("resolveCanonicalQualityTrack(tier, resolution)");
+    const iGeneral = src.indexOf("let approxTrack");
     expect(iVoe).toBeGreaterThan(-1);
     expect(iVoe).toBeLessThan(iGeneral);
     // La passe générale et le repli historique restent en place.

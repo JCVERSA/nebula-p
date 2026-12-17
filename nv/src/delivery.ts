@@ -88,6 +88,13 @@ export interface NvBatchParams {
    * lots lancés avant 9.53 : attribution inconnue → purge globale seulement.
    */
   ownerTgId?: number;
+  /**
+   * 9.63c : URL de la page saison (référent HTTP des lecteurs). La SONDE
+   * qualité le passe déjà — sans lui, l'extraction des miroirs peut rendre
+   * des pistes différentes ou échouer : la livraison doit sonder dans les
+   * MÊMES conditions que l'écran qui a affiché les qualités.
+   */
+  refererHint?: string;
 }
 
 export interface NvBatchDeps {
@@ -246,6 +253,12 @@ export function nvDiskGuard(
  * un écart d'au moins un palier rend l'étiquette réelle (y compris descendre
  * : 1080P demandé, 720P servi). Rend null si honnête, inconnu ou illisible.
  */
+/** 9.63c : rang d'une étiquette qualité (comparaison demandé vs réel). */
+export function qualityRankOf(label: string): number {
+  const m = /(\d{3,4})/.exec(String(label || ""));
+  return m ? parseInt(m[1], 10) : 0;
+}
+
 export function honestQualityLabel(requestedRes: string, realHeight: number | null): string | null {
   const wanted = /480/.test(requestedRes || "")
     ? 480
@@ -282,41 +295,52 @@ export async function runNvEpisode(
   try {
     const cached = lookupMediaReuse(reuseKey);
     if (cached) {
-      let filename = nvEpisodeFilename(animeTitle, lang, resolution, seasonTag, epNum);
-      let honestLabel: string | undefined;
+      // 9.63 : honnêteté TOUTE qualité (le 480P/360P historique est gardé
+      // en second — il rattrape les hauteurs inconnues par la taille).
+      let realCache: string | null = null;
       try {
         const probedCache = await probe(cached.filePath);
-        // 9.63 : honnêteté TOUTE qualité (le 480P/360P historique est gardé
-        // en second — il rattrape les hauteurs inconnues par la taille).
-        const realCache =
+        realCache =
           honestQualityLabel(resolution, probedCache.height) ??
           fastLaneMismatch(resolution, cached.bytes, probedCache.height);
+      } catch {}
+      // 9.63c : CACHE MENTEUR — le fichier rangé est PLUS HAUT que la
+      // demande (720P demandé, 1080P rangé par l'ancien code qui stockait
+      // sous la clé DEMANDÉE) : on ne ressert PAS ce fichier, la qualité
+      // demandée est retéléchargée (chaîne 720→480→1080).
+      if (realCache && qualityRankOf(realCache) > qualityRankOf(resolution)) {
+        console.log(
+          `[nv] cache ${resolution} écarté pour E${String(epNum).padStart(2, "0")} : fichier réel ${realCache} — la qualité demandée est retéléchargée.`,
+        );
+      } else {
+        let filename = nvEpisodeFilename(animeTitle, lang, resolution, seasonTag, epNum);
+        let honestLabel: string | undefined;
         if (realCache) {
           filename = nvEpisodeFilename(animeTitle, lang, realCache, seasonTag, epNum);
           honestLabel = realCache;
         }
-      } catch {}
-      const rec = registerTempDownload(cached.filePath, filename, {
-        noCopy: true,
-        jobId,
-        ownerTgId: params.ownerTgId,
-      });
-      updateEpisodeProgress(jobId, epNum, {
-        status: "completed",
-        progressPercent: 100,
-        sizeMB: rec.sizeMB,
-        downloadUrl: rec.downloadUrl,
-      });
-      return {
-        kind: "link",
-        epNum,
-        filename,
-        downloadUrl: rec.downloadUrl,
-        sizeMB: rec.sizeMB,
-        expiresAt: rec.expiresAt,
-        fromCache: true,
-        honestLabel,
-      };
+        const rec = registerTempDownload(cached.filePath, filename, {
+          noCopy: true,
+          jobId,
+          ownerTgId: params.ownerTgId,
+        });
+        updateEpisodeProgress(jobId, epNum, {
+          status: "completed",
+          progressPercent: 100,
+          sizeMB: rec.sizeMB,
+          downloadUrl: rec.downloadUrl,
+        });
+        return {
+          kind: "link",
+          epNum,
+          filename,
+          downloadUrl: rec.downloadUrl,
+          sizeMB: rec.sizeMB,
+          expiresAt: rec.expiresAt,
+          fromCache: true,
+          honestLabel,
+        };
+      }
     }
   } catch {} // quota de records → chemin normal (comme novabox)
 
@@ -326,6 +350,11 @@ export async function runNvEpisode(
   // = fichier existant > 1000 octets — exactement novobox.
   const filename = nvEpisodeFilename(animeTitle, lang, resolution, seasonTag, epNum);
   const localPath = path.join(os.tmpdir(), `nv_${Date.now()}_${epNum}_${filename}`);
+  // 9.63c : la sonde de l'écran qualité passe le référent de la page saison
+  // — la livraison sonde dans les MÊMES conditions (sinon les lecteurs
+  // peuvent rendre des pistes différentes, voire échouer : cause du « 720P
+  // affiché mais introuvable à la livraison » du terrain Konosuba).
+  const resolveOpts = params.refererHint ? { refererHint: params.refererHint } : {};
   const { primary, secondary } = splitMirrorsByLanguage(
     params.episodes,
     params.labels,
@@ -346,9 +375,18 @@ export async function runNvEpisode(
     // passe générale reste maîtresse).
     if (/^720P$/i.test(resolution)) {
       const voeOnly = tier.filter((u) => isVoeStyleUrl(u));
-      if (voeOnly.length > 0) {
+      if (voeOnly.length === 0) {
+        console.log(
+          `[nv] ${resolution} : aucun lecteur voe dans ce lot (${tier.length} miroir(s)) — passe générale.`,
+        );
+      } else {
         try {
-          const voeTrack = await resolveCanonicalQualityTrack(voeOnly, resolution);
+          const voeTrack = await resolveCanonicalQualityTrack(
+            voeOnly,
+            resolution,
+            undefined,
+            resolveOpts,
+          );
           if (voeTrack?.url && voeTrack.exact) {
             const okVoe = await executeDirectOrFfmpegDownload(
               { url: voeTrack.url, headers: voeTrack.headers ?? {} },
@@ -362,10 +400,24 @@ export async function runNvEpisode(
               console.log(
                 `[nv] piste ${resolution} voe : étiquette exacte (file_tag du payload) via ${voeTrack.mirror}`,
               );
+            } else {
+              console.warn(
+                `[nv] ${resolution} voe : téléchargement échoué via ${voeTrack.mirror} — passe générale.`,
+              );
             }
+          } else if (voeTrack?.url) {
+            console.warn(
+              `[nv] ${resolution} voe : pas d'étiquette exacte (trouvé ${voeTrack.label}) — passe générale.`,
+            );
+          } else {
+            console.warn(
+              `[nv] ${resolution} voe : aucune piste extraite (${voeOnly.length} miroir(s) voe) — passe générale.`,
+            );
           }
-        } catch {
-          // voe injoignable → passe générale ci-dessous (comportement 9.63).
+        } catch (e: unknown) {
+          console.warn(
+            `[nv] ${resolution} voe : sonde échouée (${String((e as { message?: string })?.message || e).slice(0, 100)}) — passe générale.`,
+          );
         }
       }
     }
@@ -377,26 +429,89 @@ export async function runNvEpisode(
     // qui porte la vraie piste demandée. resolveCanonicalQualityTrack sonde
     // les miroirs jusqu'à la piste portant l'étiquette demandée (continuation
     // 9.21) — on télécharge CETTE URL précisément.
+    // 9.63c (retour owner) : pour une demande 720P, cette passe n'accepte
+    // que l'étiquette EXACTE — l'approximation (p.ex. 1080P) est gardée en
+    // RÉSERVE et ne sert qu'en DERNIER recours, après la 480P exacte : la
+    // chaîne demandée est 720 → 480 → 1080, jamais un 1080P direct.
+    let approxTrack: Awaited<ReturnType<typeof resolveCanonicalQualityTrack>> = null;
     if (!success) {
       try {
-        const canonical = await resolveCanonicalQualityTrack(tier, resolution);
+        const canonical = await resolveCanonicalQualityTrack(
+          tier,
+          resolution,
+          undefined,
+          resolveOpts,
+        );
         if (canonical?.url) {
-          const ok = await executeDirectOrFfmpegDownload(
-            { url: canonical.url, headers: canonical.headers ?? {} },
-            localPath,
-            240_000,
-            (pct) => deps.onProgress?.(epNum, pct),
-          );
-          if (ok && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
-            success = true;
-            lastError = "";
+          const is720 = /^720P$/i.test(resolution);
+          if (!is720 || canonical.exact) {
+            const ok = await executeDirectOrFfmpegDownload(
+              { url: canonical.url, headers: canonical.headers ?? {} },
+              localPath,
+              240_000,
+              (pct) => deps.onProgress?.(epNum, pct),
+            );
+            if (ok && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+              success = true;
+              lastError = "";
+              console.log(
+                `[nv] piste exacte ${resolution} : ${canonical.exact ? "étiquette exacte" : `meilleure approximation (${canonical.label})`} via ${canonical.mirror}`,
+              );
+            }
+          } else {
+            approxTrack = canonical;
             console.log(
-              `[nv] piste exacte ${resolution} : ${canonical.exact ? "étiquette exacte" : `meilleure approximation (${canonical.label})`} via ${canonical.mirror}`,
+              `[nv] ${resolution} : pas d'étiquette exacte sur les miroirs (approximation ${canonical.label} en réserve) — essai 480P.`,
             );
           }
         }
       } catch {
         // piste canonique injoignable → repli fallback ci-dessous, inchangé.
+      }
+    }
+    // 9.63c : 720P introuvable → 480P EXACTE automatique (chaîne owner
+    // 720 → 480 → 1080 — le fichier livré porte sa vraie étiquette).
+    if (!success && /^720P$/i.test(resolution)) {
+      try {
+        const alt480 = await resolveCanonicalQualityTrack(tier, "480P", undefined, resolveOpts);
+        if (alt480?.url && alt480.exact) {
+          const ok480 = await executeDirectOrFfmpegDownload(
+            { url: alt480.url, headers: alt480.headers ?? {} },
+            localPath,
+            240_000,
+            (pct) => deps.onProgress?.(epNum, pct),
+          );
+          if (ok480 && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+            success = true;
+            lastError = "";
+            console.log(
+              `[nv] 720P indisponible → 480P servie (chaîne 720→480→1080) via ${alt480.mirror}`,
+            );
+          }
+        }
+      } catch {
+        // pas de 480P non plus → approximation en réserve ci-dessous.
+      }
+    }
+    // 9.63c : DERNIER recours — l'approximation mémorisée (p.ex. 1080P),
+    // étiquette corrigée honnêtement en aval par ffprobe.
+    if (!success && approxTrack?.url) {
+      try {
+        const ok = await executeDirectOrFfmpegDownload(
+          { url: approxTrack.url, headers: approxTrack.headers ?? {} },
+          localPath,
+          240_000,
+          (pct) => deps.onProgress?.(epNum, pct),
+        );
+        if (ok && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+          success = true;
+          lastError = "";
+          console.log(
+            `[nv] piste ${resolution} : approximation ${approxTrack.label} via ${approxTrack.mirror} (720P et 480P introuvables — dernier recours).`,
+          );
+        }
+      } catch {
+        // → repli fallback ci-dessous.
       }
     }
     if (!success) {
