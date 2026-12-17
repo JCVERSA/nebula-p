@@ -2906,13 +2906,22 @@ interface FileBasket {
 
 const fileBaskets = new Map<number, FileBasket>();
 
-/** Ferme le panier d'un chat (message édité, clavier retiré, timer nettoyé). */
+/**
+ * Ferme le panier d'un chat. 9.62b (retour terrain) : l'édition est
+ * ESSENTIELLE et RETIRE LES BOUTONS — un panier fermé ne doit JAMAIS laisser
+ * des boutons morts à l'écran (l'utilisateur cliquait, la porte anti-flood
+ * pouvait ignorer l'édition non essentielle : RIEN ne se passait). Si
+ * l'édition échoue vraiment, un NOUVEAU message part.
+ */
 async function closeFileBasket(chatId: number, text: string): Promise<void> {
   const basket = fileBaskets.get(chatId);
   if (!basket) return;
   clearTimeout(basket.timer);
   fileBaskets.delete(chatId);
-  await api.editMessageText(chatId, basket.questionMsgId, text).catch(() => {});
+  const edited = await api
+    .editMessageText(chatId, basket.questionMsgId, text, { inline_keyboard: [] }, true)
+    .catch(() => false);
+  if (!edited) await api.sendMessage(chatId, text).catch(() => {});
 }
 
 /**
@@ -2960,7 +2969,7 @@ async function handleIncomingFile(chatId: number, msg: TgMessage, fromId: number
   if (basket.timer) clearTimeout(basket.timer);
   basket.timer = setTimeout(() => {
     basket!.timer = undefined as unknown as NodeJS.Timeout;
-    void closeFileBasket(chatId, "⏹️ Panier fermé (2 min sans nouveau fichier) — aucun fichier conservé.");
+    void closeFileBasket(chatId, "⏹️ Panier fermé (5 min sans nouveau fichier) — aucun fichier conservé. Renvoie un fichier pour recommencer.");
   }, BASKET_WINDOW_MS);
   basket.timer.unref?.();
   if (basket.questionMsgId) {
@@ -2987,10 +2996,14 @@ async function processBasketItem(item: BasketItem, fromId: number, taken: Readon
   const ref = await api.getFile(att.fileId);
   if (!ref?.file_path) {
     // getFile refuse : > 20 Mo (réalité) ou file_id expiré — honnête.
+    log(`fichiers reçus : getFile refusé pour « ${label} » (limite 20 Mo ou file_id expiré)`);
     return { name: label, ok: false, reason: "indisponible côté Telegram (trop volumineux > 20 Mo ou expiré)" };
   }
   const bytes = await api.downloadTgFile(ref.file_path, TG_FILE_MAX_BYTES);
-  if (!bytes) return { name: label, ok: false, reason: "téléchargement échoué (réseau)" };
+  if (!bytes) {
+    log(`fichiers reçus : téléchargement échoué pour « ${label} » (réseau)`);
+    return { name: label, ok: false, reason: "téléchargement échoué (réseau)" };
+  }
   const sniffed = await sniffFileType(bytes);
   const finalName = dedupeFileName(
     finalizeIncomingName({ originalName: att.fileName, sniffed, kind: att.kind }),
@@ -3022,7 +3035,11 @@ async function processBasketItem(item: BasketItem, fromId: number, taken: Readon
 async function generateFileLinks(chatId: number, messageId: number, fromId: number, callbackId?: string): Promise<void> {
   const basket = fileBaskets.get(chatId);
   if (!basket) {
-    await api.editMessageText(chatId, messageId, "⏹️ Panier expiré — renvoie le fichier pour recommencer.").catch(() => {});
+    // 9.62b : ESSENTIEL + boutons retirés + repli nouveau message — un clic
+    // sur un panier expiré ne doit jamais être un silence.
+    const expired = "⏹️ Panier expiré — renvoie le fichier pour recommencer.";
+    const edited = await api.editMessageText(chatId, messageId, expired, { inline_keyboard: [] }, true).catch(() => false);
+    if (!edited) await api.sendMessage(chatId, expired).catch(() => {});
     return;
   }
   if (basket.fromId !== fromId) {
@@ -3053,9 +3070,21 @@ async function generateFileLinks(chatId: number, messageId: number, fromId: numb
   // essential=true : si l'édition est gelée, un NOUVEAU message part —
   // l'utilisateur VOIT toujours ses liens (jamais un silence inexpliqué).
   const finalText = basketResultText(outcomes, getLinkTtlMinutes());
-  const edited = await api.editMessageText(chatId, basket.questionMsgId, finalText, undefined, true).catch(() => false);
+  const edited = await api.editMessageText(chatId, basket.questionMsgId, finalText, { inline_keyboard: [] }, true).catch(() => false);
   if (!edited) {
-    await api.sendMessage(chatId, finalText).catch(() => {});
+    const sent = await api.sendMessage(chatId, finalText).then(
+      () => true,
+      () => false,
+    );
+    if (!sent) {
+      // 9.62b : le SEUL cas de silence restant est loggé CRITIQUE (diagnostic
+      // terrain : édit ET nouveau message refusés par Telegram).
+      log(`fichiers reçus : CRITIQUE — livraison impossible (chat ${chatId}, ${outcomes.length} résultat(s))`);
+      return;
+    }
+  }
+  for (const o of outcomes.filter((x) => !x.ok)) {
+    log(`fichiers reçus : échec « ${o.name} » — ${o.reason ?? "?"}`);
   }
   if (outcomes.some((o) => o.ok)) {
     log(`fichiers reçus : ${outcomes.filter((o) => o.ok).length}/${outcomes.length} lien(s) généré(s) (chat ${chatId})`);
@@ -3455,7 +3484,9 @@ async function handleCallback(chatId: number, messageId: number, data: string, c
         await showAdminStats(chatId, chat, messageId);
         return;
       case "flgo":
-        await api.answerCallbackQuery(callbackId);
+        // 9.62b : retour VISUEL immédiat — le clic est pris en compte avant
+        // même le premier téléchargement (jamais l'impression d'un bouton mort).
+        await api.answerCallbackQuery(callbackId, "⏳ Génération des liens…");
         await generateFileLinks(chatId, messageId, fromId, callbackId);
         return;
       case "flno":

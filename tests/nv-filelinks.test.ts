@@ -11,7 +11,7 @@
  *   - codec : flgo/flno en aller-retour (nv-core couvre le reste) ;
  *   - câblage : dispatchUpdate (privé uniquement, bots ignorés), boutons,
  *     getFile/downloadTgFile, plafond 20 Mo, coffre ownerTgId, progression
- *     éditée, fermeture 2 min.
+ *     éditée, fermeture 5 min (9.62b : plus de boutons morts).
  *
  * La limite 20 Mo est celle de la Bot API (mesurée : 20 971 520 octets) —
  * aucune interaction Telegram réelle n'est simulée comme validée.
@@ -174,7 +174,8 @@ describe("nv — 9.62 : textes (question, résultat, échappement, 20 Mo)", () =
     expect(text).toContain("1 trop volumineux");
     expect(text).toContain("gros.zip");
     expect(text).toContain("30 min glissantes");
-    expect(text).toContain("2 min");
+    expect(text).toContain("Appuie sur le bouton ci-dessous");
+    expect(text).toContain("5 min");
   });
 
   it("résultat : liens cliquables échappés + refus avec RAISON + TTL", () => {
@@ -225,14 +226,14 @@ describe("nv — 9.62 : câblage des sources", () => {
     expect(src).toContain("handleIncomingFile(chatId, msg, fromId)");
   });
 
-  it("panier : question éditée en place, boutons flgo/flno, fenêtre 2 min, plafond 20", () => {
+  it("panier : question éditée en place, boutons flgo/flno, fenêtre 5 min, plafond 20", () => {
     const src = read("bot.ts");
     expect(src).toContain("BASKET_WINDOW_MS");
     expect(src).toContain("BASKET_MAX_ITEMS");
     expect(src).toContain('encodeCb({ scope: "flgo" })');
     expect(src).toContain('encodeCb({ scope: "flno" })');
     expect(src).toContain("✖️ Annuler");
-    expect(src).toContain("2 min sans nouveau fichier");
+    expect(src).toContain("5 min sans nouveau fichier");
   });
 
   it("génération : SÉQUENTIELLE, coffre avec ownerTgId, moveFile, progression éditée", () => {
@@ -261,6 +262,21 @@ describe("nv — 9.62 : câblage des sources", () => {
     expect(src).toContain("file/bot${this.token}/${filePath}");
     expect(src).toContain("buf.length > maxBytes");
     expect(src).toContain("interface TgFileRef");
+  });
+
+  it("9.62b : AUCUN SILENCE — toast au clic, fermeture/expération essentielles avec boutons retirés, échecs loggés", () => {
+    const src = read("bot.ts");
+    // Retour VISUEL immédiat au clic (jamais l'impression d'un bouton mort).
+    expect(src).toContain('answerCallbackQuery(callbackId, "⏳ Génération des liens…")');
+    // Panier fermé/expiré : édition ESSENTIELLE + boutons RETIRÉS + repli.
+    expect(src).toContain('closeFileBasket(chatId, "⏹️ Panier fermé (5 min sans nouveau fichier)');
+    expect(src).toContain('"⏹️ Panier expiré — renvoie le fichier pour recommencer."');
+    expect(src).toContain("{ inline_keyboard: [] }, true");
+    // Chaque échec d'item est loggé (diagnostic terrain), le silence total est CRITIQUE.
+    expect(src).toContain("getFile refusé pour");
+    expect(src).toContain("téléchargement échoué pour");
+    expect(src).toContain("échec «");
+    expect(src).toContain("CRITIQUE — livraison impossible");
   });
 
   it("téléchargements jamais parallèles : boucle await séquentielle", () => {

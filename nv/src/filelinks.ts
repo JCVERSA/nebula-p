@@ -32,8 +32,13 @@ import { fmtMB } from "./ui.js";
 
 /** Limite Bot API (mesurée au byte près) : 20 MiB = 20 971 520 octets. */
 export const TG_FILE_MAX_BYTES = 20 * 1024 * 1024;
-/** Fenêtre du panier : 2 min sans nouveau fichier → fermeture. */
-export const BASKET_WINDOW_MS = 2 * 60_000;
+/**
+ * Fenêtre du panier : 5 min sans nouveau fichier → fermeture (retour terrain
+ * 9.62 : 2 min coupaient l'utilisateur en pleine préparation — les boutons
+ * restaient affichés mais MORTS, et l'édition « panier fermé » pouvait être
+ * ignorée par la porte anti-flood : cliquer ne faisait RIEN).
+ */
+export const BASKET_WINDOW_MS = 5 * 60_000;
 /** Plafond du panier (au-delà : fichier ignoré, panier affiche l'info). */
 export const BASKET_MAX_ITEMS = 20;
 /** Longueur max du nom affiché (code units UTF-16, frontière sûre). */
@@ -372,7 +377,8 @@ export function basketQuestionText(
   lines.push(
     "",
     `Générer des liens temporaires de téléchargement (${ttlMinutes} min glissantes — chaque téléchargement relance le délai) ?`,
-    "Envoie d'autres fichiers pour les ajouter au panier (2 min).",
+    "👉 Appuie sur le bouton ci-dessous pour obtenir les liens.",
+    "Tu peux envoyer d'autres fichiers d'abord pour les ajouter (5 min).",
   );
   if (extra) lines.push(extra);
   return lines.join("\n");
