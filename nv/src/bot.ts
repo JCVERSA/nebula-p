@@ -572,7 +572,7 @@ async function runDirectDownload(chatId: number, chat: NvChatSession, direct: Di
   const title = truncate(rest, 60);
   const probeText =
     `${NV_MARK} ⚡ <b>Téléchargement direct</b>\n🔎 « ${esc(title)} » · ${direct.season ? `S${direct.season} · ` : ""}` +
-    `E${direct.episode}${direct.quality ? ` · ${direct.quality}` : ""}${direct.lang ? ` · ${direct.lang}` : ""} — recherche…`;
+    `E${direct.episode}${direct.quality ? ` · ${qualityDisplay(direct.quality)}` : ""}${direct.lang ? ` · ${direct.lang}` : ""} — recherche…`;
   // L'écran vivant devient la sonde (comme startSearch — un seul message).
   if (chat.screen?.kind === "photo") {
     const m = await api.sendMessage(chatId, probeText);
@@ -715,10 +715,14 @@ async function continueDirectDownload(chatId: number, chat: NvChatSession, direc
   // absente → défaut CONFIGURÉ (env), jamais inventé.
   if (direct.quality) {
     const scan = await qualityScanFor(chat, novabox, direct.episode);
-    if (scan.labels.length > 0 && !scan.labels.includes(direct.quality)) {
+    // 9.63f : « 720PL » est valide dès que la 720P est servie (recette légère).
+    const directQualityOk =
+      scan.labels.includes(direct.quality) ||
+      (direct.quality === "720PL" && scan.labels.includes("720P"));
+    if (scan.labels.length > 0 && !directQualityOk) {
       await api.sendMessage(
         chatId,
-        `${NV_MARK} ⚠️ <b>${direct.quality}</b> indisponible pour cette source — réellement servies : <b>${scan.labels.join(
+        `${NV_MARK} ⚠️ <b>${qualityDisplay(direct.quality)}</b> indisponible pour cette source — réellement servies : <b>${scan.labels.join(
           ", ",
         )}</b>. Choisis :`,
       );
@@ -1118,6 +1122,18 @@ async function showQualityScreen(chatId: number, chat: NvChatSession, messageId:
         : `${qualityDot(label)} ${label}${size ? ` · ${fmtMB(size)}` : ""}`;
       return { text, callback_data: encodeCb({ scope: "dl", quality: label }) };
     });
+    // 9.63f (owner) : « 720P légère » — même 720P recompressée (x264 CRF,
+    // audio copié, ~−30-40 % de Mo) en échange d'un encodage CPU plus long
+    // (plusieurs minutes/épisode sur le plan actuel). Bouton SEULEMENT quand
+    // la 720P est confirmée (porte voe 9.63c) — sinon rien à alléger.
+    if (scan.labels.includes("720P")) {
+      const s720 = scan.sizesMB["720P"];
+      const lightMB = s720 ? Math.max(1, Math.round(s720 * 0.65)) : 0;
+      buttons.push({
+        text: `🪶 720P légère${lightMB ? ` · ~${fmtMB(lightMB)}` : " · −30-40 %"}`,
+        callback_data: encodeCb({ scope: "dl", quality: "720PL" }),
+      });
+    }
     const rows: TgButton[][] = [];
     for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
     rows.push([{ text: "⬅️ Épisodes", callback_data: encodeCb({ scope: "back", to: "grid" }) }]);
@@ -1133,7 +1149,11 @@ async function showQualityScreen(chatId: number, chat: NvChatSession, messageId:
     const maskedNote = scan.masked720
       ? `\n⚠️ <b>720P masquée</b> — ${esc(scan.masked720)} ; une demande 720P serait servie en 480P puis 1080P.`
       : "";
-    await editScreen(chatId, chat, messageId, `${header}Quelle qualité ?\n${qualityText}${maskedNote}`, rows);
+    // 9.63f : la promesse du bouton léger est écrite noir sur blanc.
+    const lightNote = scan.labels.includes("720P")
+      ? "\n🪶 <i>720P légère = la même 720P recompressée (~−35 % de Mo) — encodage de plusieurs minutes par épisode.</i>"
+      : "";
+    await editScreen(chatId, chat, messageId, `${header}Quelle qualité ?\n${qualityText}${maskedNote}${lightNote}`, rows);
     return;
   }
 
@@ -1156,6 +1176,12 @@ async function showQualityScreen(chatId: number, chat: NvChatSession, messageId:
     rows,
   );
 }
+
+/**
+ * 9.63f : étiquette AFFICHÉE — le jeton interne « 720PL » (bouton/recette
+ * légère) se lit « 720P légère » partout où l'utilisateur le voit.
+ */
+const qualityDisplay = (q: string): string => (q.toUpperCase() === "720PL" ? "720P légère" : q);
 
 /** Ordre novabox : rapides (480P/360P) d'abord, HD ensuite (9.21). */
 const nvQualityRank = (label: string): number => {
@@ -1261,7 +1287,7 @@ async function startBatch(chatId: number, chat: NvChatSession, quality: string, 
 
   const header =
     `${NV_MARK} <b>${esc(truncate(novabox.animeTitle, 40))}</b>\n` +
-    `📖 ${esc(novabox.selectedSeason.name)} · ${langFlag(lang)} · ${qualityDot(quality)} ${quality} · ${sel.length} ép.`;
+    `📖 ${esc(novabox.selectedSeason.name)} · ${langFlag(lang)} · ${qualityDot(quality)} ${qualityDisplay(quality)} · ${sel.length} ép.`;
   // Carte de lot : message DÉDIÉ (le parcours garde son écran vivant).
   const message = await api.sendMessage(chatId, `${header}\n⚫ Lot de ${sel.length} épisodes — ⏳ préparation…`);
   const messageId = message.message_id;

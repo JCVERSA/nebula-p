@@ -235,6 +235,36 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     expect(src).toContain('error: "fichier sans piste audio (variante vidéo-seule)"');
   });
 
+  it("9.63f : « 720P légère » — bouton dédié, recette CRF, clé de cache séparée, repli source", () => {
+    const src = read("delivery.ts");
+    const bot = read("bot.ts");
+    const tool = fs.readFileSync(path.join(process.cwd(), "src", "bot", "services", "mediaToolkit.ts"), "utf8");
+    // recette : x264 CRF + audio COPIÉ + progression live (time=/durée)
+    expect(tool).toContain("buildLight720Args");
+    expect(tool).toContain("reencodeLight720");
+    expect(tool).toContain('"-c:a", "copy"');
+    expect(tool).toContain("time=(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)");
+    // livraison : jeton interne 720PL → demande 720P, clé dédiée 720PL
+    expect(src).toContain('lightRequest = /^720PL$/i.test(params.resolution)');
+    expect(src).toContain('const resolution = lightRequest ? "720P" : params.resolution;');
+    expect(src).toContain('animeReuseKey(animeTitle, seasonTag, epNum, lang, "720PL")');
+    // recompression UNIQUEMENT si le fichier servi est du 720P ;
+    // échec d'encodage → la 720P source est livrée (jamais d'épisode perdu)
+    expect(src).toContain("lightRequest && (!honestLabel || honestLabel === \"720P\")");
+    expect(src).toContain("livraison de la 720P source (honnêteté)");
+    expect(src).toContain("reencodeLight720(localPath, lightPath");
+    expect(src).toContain("onProgress: (pct) => deps.onProgress?.(epNum, pct)");
+    // la clé « 720P » garde la VRAIE source ; le léger vit sous SA clé
+    expect(src).toContain("storeMediaReuse(storeKey, localPath, finalFilename)");
+    expect(src).toContain("honestLabel && !lightRequest");
+    // écran : bouton seulement quand la 720P est confirmée, promesse écrite
+    expect(bot).toContain('scan.labels.includes("720P")');
+    expect(bot).toContain('encodeCb({ scope: "dl", quality: "720PL" })');
+    expect(bot).toContain("🪶 720P légère");
+    expect(bot).toContain("720P légère = la même 720P recompressée");
+    expect(bot).toContain('const qualityDisplay = (q: string): string');
+  });
+
   it("message « Qualité réelle » inchangé (récap + étiquette corrigée)", () => {
     const src = read("delivery.ts");
     expect(src).toContain("Qualité réelle E${String(epNum).padStart(2, \"0\")} : ${real} (demandé ${resolution}");

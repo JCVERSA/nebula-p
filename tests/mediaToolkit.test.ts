@@ -14,7 +14,8 @@ import {
   scalePadFilter,
   speedFilterComplex,
   videoBitrateKbpsForTargetMb,
-  whatsappFitVideoOptions
+  whatsappFitVideoOptions,
+  buildLight720Args
 } from "../src/bot/services/mediaToolkit.js";
 import { extractQuotedMediaContent } from "../src/bot/utils/quotedMedia.js";
 
@@ -180,5 +181,33 @@ describe("wiring (8.48)", () => {
     const nova = fs.readFileSync("src/bot/commands/novabox.ts", "utf8");
     expect(nova).toContain("whatsappFitVideoOptions(probed.durationSec, 92, 480)");
     expect(nova).toContain("Deterministic WhatsApp fit");
+  });
+});
+
+describe("9.63f — buildLight720Args (recette « 720P légère »)", () => {
+  it("x264 CRF + preset, audio COPIÉ octet pour octet, faststart", () => {
+    const a = buildLight720Args("in.mp4", "out.mp4", 26, "veryfast");
+    expect(a).toEqual([
+      "-y",
+      "-i", "in.mp4",
+      "-c:v", "libx264",
+      "-preset", "veryfast",
+      "-crf", "26",
+      "-c:a", "copy",
+      "-movflags", "+faststart",
+      "out.mp4"
+    ]);
+  });
+
+  it("variante aac (repli si l'audio n'est pas copiable) : -b:a 160k", () => {
+    const a = buildLight720Args("in.mp4", "out.mp4", 26, "veryfast", "aac");
+    expect(a).toContain("-b:a");
+    expect(a).not.toContain("copy");
+  });
+
+  it("CRF borné [18, 51] — une valeur folle ne passe pas à ffmpeg telle quelle", () => {
+    const crfOf = (a: string[]) => a[a.indexOf("-crf") + 1];
+    expect(crfOf(buildLight720Args("i", "o", 99, "fast"))).toBe("51");
+    expect(crfOf(buildLight720Args("i", "o", 2, "fast"))).toBe("18");
   });
 });

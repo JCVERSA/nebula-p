@@ -320,3 +320,91 @@ export function runFfmpegKit(args: string[], timeoutMs = 240000): Promise<Ffmpeg
     }
   });
 }
+
+/**
+ * 9.63f (owner 31/08 : « 720P légère ») — args PURS de la recompression
+ * légère : même résolution, x264 CRF (qualité constante) + preset rapide,
+ * audio COPIÉ octet pour octet (aucune perte audio), faststart pour la
+ * lecture immédiate. `audio: "aac"` = variante de repli quand le flux audio
+ * du conteneur n'est pas copiable tel quel.
+ */
+export function buildLight720Args(
+  input: string,
+  output: string,
+  crf: number,
+  preset: string,
+  audio: "copy" | "aac" = "copy"
+): string[] {
+  return [
+    "-y",
+    "-i", input,
+    "-c:v", "libx264",
+    "-preset", preset,
+    "-crf", String(Math.min(51, Math.max(18, Math.round(crf)))),
+    ...(audio === "aac" ? ["-c:a", "aac", "-b:a", "160k"] : ["-c:a", "copy"]),
+    "-movflags", "+faststart",
+    output
+  ];
+}
+
+/**
+ * 9.63f : exécute la recompression légère — mêmes garanties que runFfmpegKit
+ * (priorité basse, timeout dur SIGKILL, stderr fenêtre glissante, orphelins
+ * tués à l'arrêt) + PROGRESSION live (time= / durée) pour la carte de lot :
+ * l'encodage dure des minutes, l'épisode ne doit pas paraître figé.
+ */
+export function reencodeLight720(
+  inputPath: string,
+  outputPath: string,
+  opts: {
+    crf?: number;
+    preset?: string;
+    timeoutMs?: number;
+    durationSec?: number | null;
+    onProgress?: (pct: number) => void;
+  } = {}
+): Promise<{ ok: boolean; stderr: string }> {
+  return new Promise(resolve => {
+    try {
+      const bin = resolvedFfmpegPath || "ffmpeg";
+      const args = buildLight720Args(
+        inputPath,
+        outputPath,
+        opts.crf ?? 26,
+        opts.preset ?? "veryfast",
+        "copy"
+      );
+      const p = trackSpawn(spawn(bin, args));
+      // 9.18aaa : priorité basse — le moteur Node garde la main (sonde santé,
+      // getUpdates) pendant l'encodage.
+      try { if (p.pid) os.setPriority(p.pid, 10); } catch { /* hors Linux / déjà parti */ }
+      let stderr = "";
+      const duration = opts.durationSec && opts.durationSec > 0 ? opts.durationSec : null;
+      p.stderr.on("data", (d: Buffer) => {
+        const chunk = d.toString();
+        stderr += chunk;
+        if (stderr.length > 8000) stderr = stderr.slice(-4000);
+        if (duration && opts.onProgress) {
+          const t = chunk.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
+          if (t) {
+            const sec = parseInt(t[1], 10) * 3600 + parseInt(t[2], 10) * 60 + parseFloat(t[3]);
+            const pct = Math.min(99, Math.floor((sec / duration) * 100));
+            if (pct >= 0) opts.onProgress(pct);
+          }
+        }
+      });
+      p.on("error", err => resolve({ ok: false, stderr: String(err) }));
+      const timer = setTimeout(() => {
+        try { p.kill("SIGKILL"); } catch {}
+        resolve({ ok: false, stderr: `timeout after ${Math.round((opts.timeoutMs ?? 900000) / 1000)}s` });
+      }, opts.timeoutMs ?? 900000);
+      p.on("close", code => {
+        clearTimeout(timer);
+        const ok = code === 0 && fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1000;
+        resolve({ ok, stderr: stderr.slice(-1500) });
+      });
+    } catch (err: any) {
+      resolve({ ok: false, stderr: String(err?.message || err) });
+    }
+  });
+}

@@ -65,6 +65,17 @@ describe("A · parseDirectRequest (demande directe)", () => {
     expect(parseDirectRequest("black clover  s1  ep106")).toMatchObject({ season: 1, episode: 106 });
   });
 
+  it("9.63f : reconnaît le jeton léger — « 720pl » et « 720p légère » → 720PL", () => {
+    expect(parseDirectRequest("Konosuba S3 E5 720pl")).toMatchObject({ season: 3, episode: 5, quality: "720PL" });
+    expect(parseDirectRequest("Konosuba S3 E5 720p légère")).toMatchObject({ season: 3, episode: 5, quality: "720PL" });
+    expect(parseDirectRequest("Konosuba S3 E5 720p legere")).toMatchObject({ season: 3, episode: 5, quality: "720PL" });
+    // le mot « légère » ne pollue pas le titre
+    expect(parseDirectRequest("Konosuba S3 E5 720p légère")?.title).toBe("Konosuba");
+    // 720p normal reste 720P ; le L n'existe que pour 720
+    expect(parseDirectRequest("Konosuba S3 E5 720p")).toMatchObject({ quality: "720P" });
+    expect(parseDirectRequest("Konosuba S3 E5 1080pl")).toMatchObject({ quality: "1080P" });
+  });
+
   it("reconnaît l'épisode seul, la langue VF/VOSTFR et la qualité 1080p", () => {
     expect(parseDirectRequest("Black Clover episode 106")).toEqual({
       title: "Black Clover",

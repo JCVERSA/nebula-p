@@ -50,7 +50,9 @@ function cleanTitle(raw: string): string {
  * la recherche normale prend le relais, rien ne change).
  */
 export function parseDirectRequest(input: string): DirectRequest | null {
-  let text = String(input || "").replace(/\s+/g, " ").trim();
+  let text = String(input || "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!text || text.startsWith("/")) return null; // les commandes restent des commandes
 
   // Langue : « VF » / « VOSTFR » en mot isolé (vostfr d'abord : « vf » y est inclus).
@@ -66,11 +68,18 @@ export function parseDirectRequest(input: string): DirectRequest | null {
   }
 
   // Qualité : « 480p », « 720p », « 1080p », « 2160p » (indifférent à la casse).
+  // 9.63f : « 720pl » / « 720p légère » / « 720p legere » → jeton interne
+  // « 720PL » (recette légère : recompression x264 CRF, audio copié).
   let quality: string | undefined;
-  const qual = /\b(2160|1080|720|480)\s?P\b/i.exec(text);
+  // 9.63f : le suffixe « L » (720pl) est capté par la même expression ;
+  // la forme longue « 720p légère » est reconnue après coup.
+  const qual = /\b(2160|1080|720|480)\s?P(?:L)?\b/i.exec(text);
   if (qual) {
-    quality = `${qual[1]}P`;
+    const lightToken =
+      qual[1] === "720" && (/L$/i.test(qual[0]) || /\b720\s?p\s+(?:l[ée]g[èe]re)\b/i.test(text));
+    quality = lightToken ? "720PL" : `${qual[1]}P`;
     text = cutSpan(text, qual[0]);
+    if (lightToken) text = text.replace(/\b(?:l[ée]g[èe]re)\b\s*/i, "");
   }
 
   // Saison + épisode. Trois notations, testées de la plus explicite à la
@@ -82,9 +91,15 @@ export function parseDirectRequest(input: string): DirectRequest | null {
   // avant « é »/« É » (non-\w en JS sans /u) — « épisode 5 » doit marcher.
   const EDGE_L = "(?:^|[^A-Za-z0-9])";
   const EDGE_R = "(?=$|[^A-Za-z0-9])";
-  const sE = new RegExp(String.raw`${EDGE_L}S\s?(\d{1,2})\s?[- ]?\s?(?:EP?|ÉP(?:ISODE)?|EPISODE)\s?(\d{1,4})${EDGE_R}`, "i").exec(text);
+  const sE = new RegExp(
+    String.raw`${EDGE_L}S\s?(\d{1,2})\s?[- ]?\s?(?:EP?|ÉP(?:ISODE)?|EPISODE)\s?(\d{1,4})${EDGE_R}`,
+    "i",
+  ).exec(text);
   const cross = sE ? null : /\b(\d{1,2})\s?[xX]\s?(\d{1,4})\b/.exec(text);
-  const epWord = new RegExp(String.raw`${EDGE_L}(?:EP|ÉP(?:ISODE)?|EPISODE)\s?#?(\d{1,4})${EDGE_R}`, "i").exec(text);
+  const epWord = new RegExp(
+    String.raw`${EDGE_L}(?:EP|ÉP(?:ISODE)?|EPISODE)\s?#?(\d{1,4})${EDGE_R}`,
+    "i",
+  ).exec(text);
 
   if (sE) {
     season = Number(sE[1]);
@@ -99,7 +114,10 @@ export function parseDirectRequest(input: string): DirectRequest | null {
     text = cutSpan(text, epWord[0]);
     // Saison explicite en mot : « saison 2 », « season 2 » (indépendante de
     // la position par rapport à l'épisode).
-    const saisonWord = new RegExp(String.raw`${EDGE_L}(?:SAISON|SEASON)\s?#?(\d{1,2})${EDGE_R}`, "i").exec(text);
+    const saisonWord = new RegExp(
+      String.raw`${EDGE_L}(?:SAISON|SEASON)\s?#?(\d{1,2})${EDGE_R}`,
+      "i",
+    ).exec(text);
     if (saisonWord) {
       season = Number(saisonWord[1]);
       text = cutSpan(text, saisonWord[0]);

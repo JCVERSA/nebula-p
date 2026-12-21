@@ -29,7 +29,7 @@ import {
   isVoeStyleUrl,
   resolveCanonicalQualityTrack,
 } from "../../src/bot/services/animeStreamExtractor.js";
-import { probeVideoInfo } from "../../src/bot/services/mediaToolkit.js";
+import { probeVideoInfo, reencodeLight720 } from "../../src/bot/services/mediaToolkit.js";
 import { enforceMemoryHeadroom } from "../../src/bot/services/memoryGuard.js";
 import {
   animeReuseKey,
@@ -288,10 +288,20 @@ export async function runNvEpisode(
       downloadWithAllMirrorsFallback(mirrors, resolution, localPath, timeoutMs, onProgress));
   const probe = deps.probe ?? probeVideoInfo;
   const epIndex = epNum - 1;
-  const { animeTitle, seasonTag, lang, resolution } = params;
+  const { animeTitle, seasonTag, lang } = params;
+  // 9.63f (owner 31/08 : « 720P légère ») : bouton dédié sur l'écran qualité.
+  // En interne la demande reste « 720P » (mêmes passes voe/générales/480,
+  // même honnêteté) — seule la RECOMPRESSION finale (x264 CRF, audio copié)
+  // diffère. Le fichier allégé vit sous une clé dédiée (720PL) : une demande
+  // « 720P » source ne resservera JAMAIS le léger, et le léger se réutilise
+  // instantanément depuis sa propre clé.
+  const lightRequest = /^720PL$/i.test(params.resolution);
+  const resolution = lightRequest ? "720P" : params.resolution;
 
   // 9.15 : cache de réutilisation — lien physique, livraison instantanée.
-  const reuseKey = animeReuseKey(animeTitle, seasonTag, epNum, lang, resolution);
+  const reuseKey = lightRequest
+    ? animeReuseKey(animeTitle, seasonTag, epNum, lang, "720PL")
+    : animeReuseKey(animeTitle, seasonTag, epNum, lang, resolution);
   try {
     const cached = lookupMediaReuse(reuseKey);
     if (cached) {
@@ -565,6 +575,11 @@ export async function runNvEpisode(
   // hauteur réelle (y compris descendante : 1080P demandé, 720P servi).
   let finalFilename = filename;
   let honestLabel: string | undefined;
+  let probedFast: {
+    height: number | null;
+    hasAudio?: boolean;
+    durationSec?: number | null;
+  } | null = null;
   // 9.63e (terrain 31/08 : « 720p vien sans audio ») : filet de sécurité —
   // un fichier livré SANS piste audio n'est pas une livraison. La fusion
   // audio (hlsDownloader 9.63e) doit l'empêcher ; si un chemin inconnu y
@@ -574,7 +589,7 @@ export async function runNvEpisode(
   // réellement tourné (sinon l'absence d'audio est un artefact de sonde).
   try {
     const stSize = fs.statSync(localPath).size;
-    const probedFast = await probe(localPath).catch(() => null);
+    probedFast = await probe(localPath).catch(() => null);
     // 9.63e : contrôle muet (MÊME sonde — pas de ffprobe supplémentaire).
     // height non nulle = ffprobe a réellement tourné : l'absence d'audio est
     // alors un FAIT, pas un artefact de sonde.
@@ -602,15 +617,79 @@ export async function runNvEpisode(
     }
   } catch {}
 
+  // 9.63f : recompression légère (demande « 720P légère ») — UNIQUEMENT si
+  // le fichier servi EST du 720P (repli 480P : déjà léger ; approximation
+  // 1080P : hors promesse — livrés tels quels, étiquette honnête). Un échec
+  // d'encodage ne fait JAMAIS échouer l'épisode : la 720P source est livrée.
+  let lightApplied = false;
+  if (lightRequest && (!honestLabel || honestLabel === "720P")) {
+    try {
+      const beforeBytes = fs.statSync(localPath).size;
+      const lightPath = `${localPath}.light.mp4`;
+      const crf = Number(process.env.NEBULA_NV_LIGHT_CRF || 26);
+      const preset = process.env.NEBULA_NV_LIGHT_PRESET || "veryfast";
+      const timeoutMs = Number(process.env.NEBULA_NV_LIGHT_TIMEOUT_MS || 15 * 60_000);
+      console.log(
+        `[nv] E${String(epNum).padStart(2, "0")} 720P légère : recompression x264 (crf ${crf}, ${preset}) — l'encodage prend plusieurs minutes.`,
+      );
+      const lightRes = await reencodeLight720(localPath, lightPath, {
+        crf,
+        preset,
+        timeoutMs,
+        durationSec: probedFast?.durationSec ?? null,
+        onProgress: (pct) => deps.onProgress?.(epNum, pct),
+      });
+      if (lightRes.ok) {
+        const afterBytes = fs.statSync(lightPath).size;
+        if (afterBytes > 1000 && afterBytes < beforeBytes) {
+          fs.rmSync(localPath, { force: true });
+          fs.renameSync(lightPath, localPath);
+          lightApplied = true;
+          console.log(
+            `[nv] E${String(epNum).padStart(2, "0")} 720P légère : ${(beforeBytes / 1048576).toFixed(1)} Mo → ${(afterBytes / 1048576).toFixed(1)} Mo (−${Math.round((1 - afterBytes / beforeBytes) * 100)} %).`,
+          );
+        } else {
+          console.warn(
+            `[nv] E${String(epNum).padStart(2, "0")} 720P légère : sortie inutilisable — livraison de la 720P source (honnêteté).`,
+          );
+          try {
+            fs.rmSync(lightPath, { force: true });
+          } catch {}
+        }
+      } else {
+        console.warn(
+          `[nv] E${String(epNum).padStart(2, "0")} 720P légère : recompression échouée — livraison de la 720P source (honnêteté). ${lightRes.stderr.slice(0, 160)}`,
+        );
+        try {
+          fs.rmSync(lightPath, { force: true });
+        } catch {}
+      }
+    } catch {}
+  } else if (lightRequest) {
+    console.log(
+      `[nv] E${String(epNum).padStart(2, "0")} 720P légère : qualité servie ${honestLabel || resolution} ≠ 720P — fichier livré tel quel (repli de la chaîne).`,
+    );
+  }
+
   // 9.15 : le fichier entre au cache de réutilisation (lien physique).
+  // 9.63f : le léger vit sous SA clé (720PL) — la clé « 720P » garde la
+  // vraie source. Si la recompression a échoué, le fichier est une 720P
+  // source : il va sous la clé source pour les prochaines demandes.
+  const storeKey = lightRequest
+    ? lightApplied
+      ? reuseKey
+      : animeReuseKey(animeTitle, seasonTag, epNum, lang, "720P")
+    : reuseKey;
   try {
-    storeMediaReuse(reuseKey, localPath, finalFilename);
+    storeMediaReuse(storeKey, localPath, finalFilename);
   } catch {}
   // 9.63 : il est AUSSI rangé sous sa qualité RÉELLE — une future demande
   // 1080P doit trouver CE fichier, et une demande 720P ne doit jamais le
   // resservir sous une fausse étiquette (la clé demandée garde l'entrée,
-  // avec le nom corrigé honnête).
-  if (honestLabel) {
+  // avec le nom corrigé honnête). 9.63f : pas de second rangement pour le
+  // léger (sa clé dédiée suffit — le double rangement ferait vivre le même
+  // fichier sous deux qualités).
+  if (honestLabel && !lightRequest) {
     try {
       storeMediaReuse(
         animeReuseKey(animeTitle, seasonTag, epNum, lang, honestLabel),

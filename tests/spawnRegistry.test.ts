@@ -89,7 +89,8 @@ describe("9.18ggg — câblage des spawns (source)", () => {
 
   it("chaque site de spawn média enregistre son enfant", () => {
     // import + appels : ffprobe durée, ffprobe audio, runFfmpegKit (mediaToolkit)
-    expect(read("src/bot/services/mediaToolkit.ts").split("trackSpawn").length - 1).toBe(4);
+    // 9.63f : +1 — la recompression « 720P légère » s'enregistre aussi
+    expect(read("src/bot/services/mediaToolkit.ts").split("trackSpawn").length - 1).toBe(5);
     expect(read("src/bot/services/hlsDownloader.ts").split("trackSpawn").length - 1).toBe(2);
     expect(read("src/bot/services/animeStreamExtractor.ts").split("trackSpawn").length - 1).toBe(2);
     // 9.19b : +1 — la sonde --version du binaire autonome géré s'enregistre aussi
