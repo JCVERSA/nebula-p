@@ -232,14 +232,12 @@ export function probeVideoInfo(filePath: string, timeoutMs = 8000): Promise<Vide
       trackSpawn(p); // 9.18ggg — orphelins tués à l'arrêt du moteur (audit §6)
       let out = "";
       p.stdout.on("data", (d: Buffer) => (out += d.toString()));
-      p.on("error", () => resolve(fallback));
 
       // audio probe in parallel via a second bounded call
       const pa = spawn("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0", filePath]);
       trackSpawn(pa);
       let audioOut = "";
       pa.stdout.on("data", (d: Buffer) => (audioOut += d.toString()));
-      pa.on("error", () => {});
 
       let done = false;
       const finish = () => {
@@ -259,10 +257,40 @@ export function probeVideoInfo(filePath: string, timeoutMs = 8000): Promise<Vide
         try { pa.kill(); } catch {}
         finish();
       }, timeoutMs);
-      p.on("close", () => {
-        clearTimeout(timer);
-        finish();
+      // 9.63g (terrain 31/08 : « E12 échoué — fichier sans piste audio » alors
+      // que l'audio ÉTAIT dans le fichier — +45 Mo vs la version vidéo-seule) :
+      // l'ancien code résolvait à la fermeture du seul probe VIDÉO. Le probe
+      // AUDIO est un spawn séparé démarré juste après : s'il n'a pas encore
+      // écrit, la sortie est vide, hasAudio vaut FAUX — et le filet 9.63e
+      // rejetait un fichier SAIN (course aléatoire : Fool Night passé,
+      // Ramparts rejeté). On attend désormais la fermeture des DEUX probes
+      // (chaque processus compte une seule fois, « error » inclus) ; le
+      // timeout reste la borne haute.
+      let closed = 0;
+      const markClosed = () => {
+        closed++;
+        if (closed >= 2) {
+          clearTimeout(timer);
+          finish();
+        }
+      };
+      const trackClosed = (proc: ReturnType<typeof spawn>, onError?: () => void) => {
+        let counted = false;
+        const mark = () => {
+          if (counted) return;
+          counted = true;
+          markClosed();
+        };
+        proc.on("close", mark);
+        proc.on("error", () => {
+          onError?.();
+          mark();
+        });
+      };
+      trackClosed(p, () => {
+        try { pa.kill(); } catch {} // ffprobe absent : le second n'a plus de sens
       });
+      trackClosed(pa);
     } catch {
       resolve(fallback);
     }

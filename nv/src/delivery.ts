@@ -308,17 +308,28 @@ export async function runNvEpisode(
       // 9.63 : honnêteté TOUTE qualité (le 480P/360P historique est gardé
       // en second — il rattrape les hauteurs inconnues par la taille).
       let realCache: string | null = null;
+      let cacheMute = false;
       try {
         const probedCache = await probe(cached.filePath);
         realCache =
           honestQualityLabel(resolution, probedCache.height) ??
           fastLaneMismatch(resolution, cached.bytes, probedCache.height);
+        // 9.63g : cache MUET — fichier rangé par un binaire ANTÉRIEUR à la
+        // fusion audio (9.63e) : jamais resservi. Retéléchargement (la
+        // fusion reconstruit un fichier complet). height non nulle = sonde
+        // fiable (sinon l'absence d'audio est un artefact de sonde).
+        cacheMute = probedCache.height !== null && probedCache.hasAudio === false;
       } catch {}
+      if (cacheMute) {
+        console.log(
+          `[nv] cache ${resolution} écarté pour E${String(epNum).padStart(2, "0")} : fichier SANS piste audio (rangé avant la fusion audio) — retéléchargement.`,
+        );
+      }
       // 9.63c : CACHE MENTEUR — le fichier rangé est PLUS HAUT que la
       // demande (720P demandé, 1080P rangé par l'ancien code qui stockait
       // sous la clé DEMANDÉE) : on ne ressert PAS ce fichier, la qualité
       // demandée est retéléchargée (chaîne 720→480→1080).
-      if (realCache && qualityRankOf(realCache) > qualityRankOf(resolution)) {
+      else if (realCache && qualityRankOf(realCache) > qualityRankOf(resolution)) {
         console.log(
           `[nv] cache ${resolution} écarté pour E${String(epNum).padStart(2, "0")} : fichier réel ${realCache} — la qualité demandée est retéléchargée.`,
         );

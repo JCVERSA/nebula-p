@@ -265,6 +265,20 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     expect(bot).toContain('const qualityDisplay = (q: string): string');
   });
 
+  it("9.63g : la course probeVideoInfo est morte — DEUX probes attendus, cache muet écarté", () => {
+    const src = read("delivery.ts");
+    const tool = fs.readFileSync(path.join(process.cwd(), "src", "bot", "services", "mediaToolkit.ts"), "utf8");
+    // la sonde attend la fermeture des DEUX probes avant de conclure hasAudio
+    expect(tool).toContain("closed >= 2");
+    expect(tool).toContain("trackClosed(p, () => {");
+    expect(tool).toContain("trackClosed(pa);");
+    // l'ancien résolu-à-la-fermeture-vidéo n'existe plus
+    expect(tool).not.toContain("p.on(\"close\", () => {\n        clearTimeout(timer);");
+    // cache MUET (rangé avant la fusion audio) : écarté → retéléchargement
+    expect(src).toContain("cacheMute = probedCache.height !== null && probedCache.hasAudio === false;");
+    expect(src).toContain("fichier SANS piste audio (rangé avant la fusion audio) — retéléchargement.");
+  });
+
   it("message « Qualité réelle » inchangé (récap + étiquette corrigée)", () => {
     const src = read("delivery.ts");
     expect(src).toContain("Qualité réelle E${String(epNum).padStart(2, \"0\")} : ${real} (demandé ${resolution}");
