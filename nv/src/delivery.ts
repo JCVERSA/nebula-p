@@ -106,8 +106,8 @@ export interface NvBatchDeps {
     timeoutMs: number,
     onProgress: (pct: number) => void,
   ) => Promise<{ success: boolean; hostName: string }>;
-  /** Sonde vidéo (injectable) — défaut : ffprobe réel. */
-  probe?: (filePath: string) => Promise<{ height: number | null }>;
+  /** Sonde vidéo (injectable) — défaut : ffprobe réel. hasAudio : 9.63e. */
+  probe?: (filePath: string) => Promise<{ height: number | null; hasAudio?: boolean }>;
   onEpisode?: (outcome: NvEpisodeOutcome) => void;
   onProgress?: (epNum: number, pct: number) => void;
 }
@@ -390,7 +390,7 @@ export async function runNvEpisode(
           });
           if (voeTrack?.url && voeTrack.exact) {
             const okVoe = await executeDirectOrFfmpegDownload(
-              { url: voeTrack.url, headers: voeTrack.headers ?? {} },
+              { url: voeTrack.url, headers: voeTrack.headers ?? {}, audioUrl: voeTrack.audioUrl },
               localPath,
               240_000,
               (pct) => deps.onProgress?.(epNum, pct),
@@ -453,7 +453,11 @@ export async function runNvEpisode(
           const is720 = /^720P$/i.test(resolution);
           if (!is720 || canonical.exact) {
             const ok = await executeDirectOrFfmpegDownload(
-              { url: canonical.url, headers: canonical.headers ?? {} },
+              {
+                url: canonical.url,
+                headers: canonical.headers ?? {},
+                audioUrl: canonical.audioUrl,
+              },
               localPath,
               240_000,
               (pct) => deps.onProgress?.(epNum, pct),
@@ -483,7 +487,7 @@ export async function runNvEpisode(
         const alt480 = await resolveCanonicalQualityTrack(tier, "480P", undefined, resolveOpts);
         if (alt480?.url && alt480.exact) {
           const ok480 = await executeDirectOrFfmpegDownload(
-            { url: alt480.url, headers: alt480.headers ?? {} },
+            { url: alt480.url, headers: alt480.headers ?? {}, audioUrl: alt480.audioUrl },
             localPath,
             240_000,
             (pct) => deps.onProgress?.(epNum, pct),
@@ -505,7 +509,11 @@ export async function runNvEpisode(
     if (!success && approxTrack?.url) {
       try {
         const ok = await executeDirectOrFfmpegDownload(
-          { url: approxTrack.url, headers: approxTrack.headers ?? {} },
+          {
+            url: approxTrack.url,
+            headers: approxTrack.headers ?? {},
+            audioUrl: approxTrack.audioUrl,
+          },
           localPath,
           240_000,
           (pct) => deps.onProgress?.(epNum, pct),
@@ -557,9 +565,28 @@ export async function runNvEpisode(
   // hauteur réelle (y compris descendante : 1080P demandé, 720P servi).
   let finalFilename = filename;
   let honestLabel: string | undefined;
+  // 9.63e (terrain 31/08 : « 720p vien sans audio ») : filet de sécurité —
+  // un fichier livré SANS piste audio n'est pas une livraison. La fusion
+  // audio (hlsDownloader 9.63e) doit l'empêcher ; si un chemin inconnu y
+  // échoue quand même, on rejette honnêtement le fichier (l'épisode sera
+  // marqué en échec et le repli qualité/miroir reprendra) au lieu de servir
+  // une vidéo muette en silence. Garde : height non nulle = ffprobe A
+  // réellement tourné (sinon l'absence d'audio est un artefact de sonde).
   try {
     const stSize = fs.statSync(localPath).size;
     const probedFast = await probe(localPath).catch(() => null);
+    // 9.63e : contrôle muet (MÊME sonde — pas de ffprobe supplémentaire).
+    // height non nulle = ffprobe a réellement tourné : l'absence d'audio est
+    // alors un FAIT, pas un artefact de sonde.
+    if (probedFast && probedFast.height !== null && probedFast.hasAudio === false) {
+      try {
+        fs.rmSync(localPath, { force: true });
+      } catch {}
+      console.warn(
+        `[nv] E${String(epNum).padStart(2, "0")} livré SANS piste audio — rejet honnête (honnêteté 9.63e), le repli qualité/miroir reprend.`,
+      );
+      return { kind: "fail", epNum, error: "fichier sans piste audio (variante vidéo-seule)" };
+    }
     const real =
       (probedFast ? honestQualityLabel(resolution, probedFast.height) : null) ??
       (probedFast ? null : fastLaneMismatch(resolution, stSize, null)) ??

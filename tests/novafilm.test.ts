@@ -441,7 +441,7 @@ describe("9.18zzzz — durée de repli film (estimation de taille honnête)", ()
     expect(src).toContain("FILM_DURATION_FALLBACK_SEC = 6600");
     expect(src).toContain("fallbackDurationSec: session.durationSec || FILM_DURATION_FALLBACK_SEC");
     // plafond dur HLS (un téléchargement ne tue jamais le bot)
-    expect(src).toContain("downloadHlsAppLevel(v.url, localPath, v.headers, 600000, undefined, filmMaxMB() * 1024 * 1024)");
+    expect(src).toContain("downloadHlsAppLevel(v.url, localPath, v.headers, 600000, undefined, filmMaxMB() * 1024 * 1024, v.audioUrl)");
     // repli miroir : mêmes gardes que le chemin principal
     expect(src).toContain("(altVariant.estimatedSizeMB || 0) > filmMaxMB()");
     expect(src).toContain("altVariant.estimatedSizeMB && wouldExceedTempQuota");

@@ -217,6 +217,47 @@ export function deriveSubVariantUrls(masterUrl: string): string[] {
 }
 
 /**
+ * 9.63e (terrain 31/08 : « 720p vien sans audio ») — nommage de la famille
+ * CDN urlset (voe/ansembed/uqload/vidmoly) : dans « index-f2-v1-a1.m3u8 »,
+ * vN = piste VIDÉO, aN = piste AUDIO, fN = numéro de variante. Un playlist
+ * « index-v1.m3u8 » ou « index-f2-v1.m3u8 » (SANS aN) est donc une variante
+ * VIDÉO SEULE — l'audio vit dans le playlist frère « index-a1.m3u8 », que le
+ * lecteur charge séparément. Le téléchargeur qui ignore ce frère livre un
+ * fichier muet. Ces helpers disent quand un frère audio existe et où.
+ */
+export function deriveAudioPlaylistUrl(videoPlaylistUrl: string): string | null {
+  const m = videoPlaylistUrl.match(/^(.*\/)index-(?:f\d+-)?v\d+\.(m3u8|txt)(\?.*)?$/i);
+  if (!m) return null;
+  return `${m[1]}index-a1.${m[2]}${m[3] || ""}`;
+}
+
+/** True quand le nom du playlist annonce vidéo+audio muxées (…-a1.m3u8). */
+export function isMuxedPlaylistUrl(url: string): boolean {
+  return /-a\d+\.(?:m3u8|txt)(?:\?|$)/i.test(url);
+}
+
+export interface MasterAudioRendition {
+  /** GROUP-ID déclaré (peut être absent). */
+  groupId?: string;
+  /** URI absolue du playlist audio. */
+  uri: string;
+}
+
+/** 9.63e : rendus audio déclarés par le master (#EXT-X-MEDIA:TYPE=AUDIO). */
+export function extractMasterAudioRenditions(manifest: string, masterUrl: string): MasterAudioRendition[] {
+  const out: MasterAudioRendition[] = [];
+  for (const line of manifest.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith("#EXT-X-MEDIA") || !/TYPE=AUDIO/i.test(t)) continue;
+    const uri = t.match(/URI=["']([^"']+)["']/i);
+    if (!uri?.[1]) continue;
+    const group = t.match(/GROUP-ID=["']([^"']+)["']/i);
+    out.push({ ...(group?.[1] ? { groupId: group[1] } : {}), uri: resolveAbsoluteUrl(masterUrl, uri[1]) });
+  }
+  return out;
+}
+
+/**
  * Fetches textual content with multiple fallback layers and header rotations.
  */
 export async function robustFetchText(url: string, headers: Record<string, string>): Promise<string | null> {
@@ -480,6 +521,7 @@ export async function resolveMediaPlaylistUrl(
 ): Promise<{ mediaPlaylistUrl: string; content: string } | null> {
   let currentUrl = inputUrl;
   let attempts = 0;
+  let variantAudioUri: string | null = null; // 9.63e : audio séparé de la variante choisie
 
   while (attempts < 4) {
     attempts++;
@@ -507,7 +549,10 @@ export async function resolveMediaPlaylistUrl(
     if (content.includes("#EXT-X-STREAM-INF")) {
       console.log(`[RESOLVE_HLS] Detected Master Playlist at: ${currentUrl}. Extracting media stream variants...`);
       const lines = content.split(/\r?\n/);
-      const variants: Array<{ url: string; bandwidth: number; resolution: string }> = [];
+      const variants: Array<{ url: string; bandwidth: number; resolution: string; audioGroup?: string }> = [];
+      // 9.63e : rendus audio du master (EXT-X-MEDIA) — une variante sans -aN
+      // dans son nom ET référençant un groupe audio est vidéo SEULE.
+      const audioRenditions = extractMasterAudioRenditions(content, currentUrl);
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
@@ -516,6 +561,7 @@ export async function resolveMediaPlaylistUrl(
           const resMatch = line.match(/RESOLUTION=(\d+x\d+)/i);
           const bw = bwMatch ? parseInt(bwMatch[1], 10) : 1000000;
           const res = resMatch ? resMatch[1] : "";
+          const audioAttr = line.match(/AUDIO=["']([^"']+)["']/i);
 
           // Next line is the variant playlist URL
           let nextIdx = i + 1;
@@ -526,7 +572,7 @@ export async function resolveMediaPlaylistUrl(
           if (nextIdx < lines.length) {
             const rawVariantUrl = lines[nextIdx].trim();
             const absoluteVariantUrl = resolveAbsoluteUrl(currentUrl, rawVariantUrl);
-            variants.push({ url: absoluteVariantUrl, bandwidth: bw, resolution: res });
+            variants.push({ url: absoluteVariantUrl, bandwidth: bw, resolution: res, ...(audioAttr?.[1] ? { audioGroup: audioAttr[1] } : {}) });
           }
         }
       }
@@ -545,14 +591,28 @@ export async function resolveMediaPlaylistUrl(
           chosen = p720 || p480 || variants[0];
         }
 
+        // 9.63e : à résolution ÉGALE, préférer la variante MUXÉE (…-a1) —
+        // l'audio y est inclus, pas besoin du frère séparé.
+        const muxedTwin = variants.find((v) => v.resolution === chosen.resolution && isMuxedPlaylistUrl(v.url));
+        if (muxedTwin) chosen = muxedTwin;
+        // 9.63e : URI du playlist audio séparé (groupe déclaré, sinon frère
+        // index-a1 dérivé du nommage urlset) — remonté au téléchargeur.
+        const declaredAudioUri = chosen.audioGroup
+          ? audioRenditions.find((r) => r.groupId === chosen.audioGroup)?.uri
+          : undefined;
+        const audioUri = declaredAudioUri || deriveAudioPlaylistUrl(chosen.url) || undefined;
+        if (audioUri) {
+          console.log(`[RESOLVE_HLS] Audio séparé détecté pour la variante : ${audioUri.split("?")[0]}`);
+        }
         console.log(`[RESOLVE_HLS] Selected variant stream (${chosen.resolution || chosen.bandwidth + "bps"}): ${chosen.url}`);
+        variantAudioUri = audioUri ?? null;
         currentUrl = chosen.url;
         continue;
       }
     }
 
     // It is a media playlist containing segments
-    return { mediaPlaylistUrl: currentUrl, content };
+    return { mediaPlaylistUrl: currentUrl, content, ...(variantAudioUri ? { audioUri: variantAudioUri } : {}) };
   }
 
   return null;
@@ -564,6 +624,93 @@ interface HlsSegment {
   sequenceNumber: number;
   isInit?: boolean;
   byteRange?: { offset: number; length: number };
+  /** 9.63e : nom de fichier local (segment_… ou audio_…) — le pool écrit ici. */
+  fileName?: string;
+  /** 9.63e : clé AES du PLAYLIST d'origine (l'audio a souvent la sienne). */
+  keyInfo?: { method: string; url: string; iv?: Buffer } | null;
+}
+
+/**
+ * 9.63e : parse un playlist média (segments, init map, clé AES) — partagé
+ * par la piste VIDÉO et la piste AUDIO séparée. Pur : aucune I/O.
+ */
+function parseMediaPlaylistSegments(
+  content: string,
+  playlistUrl: string,
+  fileNamePrefix: string
+): { segments: HlsSegment[]; initSegmentUrl: string | null; keyInfo: { method: string; url: string; iv?: Buffer } | null } {
+  const lines = content.split(/\r?\n/);
+  const segments: HlsSegment[] = [];
+  let mediaSequence = 0;
+  let initSegmentUrl: string | null = null;
+
+  for (const line of lines) {
+    if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+      const match = line.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
+      if (match) mediaSequence = parseInt(match[1], 10);
+    }
+    if (line.startsWith("#EXT-X-MAP:")) {
+      const mapMatch = line.match(/URI=["']([^"']+)["']/i);
+      if (mapMatch && mapMatch[1]) {
+        initSegmentUrl = resolveAbsoluteUrl(playlistUrl, mapMatch[1]);
+      }
+    }
+  }
+
+  let currentKeyInfo: { method: string; url: string; iv?: Buffer } | null = null;
+  let seqCounter = mediaSequence;
+  let pendingByteRange: { offset: number; length: number } | undefined = undefined;
+  let currentByteOffset = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    if (line.startsWith("#")) {
+      if (line.startsWith("#EXT-X-KEY:")) {
+        const methodMatch = line.match(/METHOD=([^,]+)/i);
+        const uriMatch = line.match(/URI=["']([^"']+)["']/i);
+        const ivMatch = line.match(/IV=0x([0-9a-fA-F]+)/i);
+
+        if (methodMatch && methodMatch[1].toUpperCase() === "AES-128" && uriMatch && uriMatch[1]) {
+          const absoluteKeyUrl = resolveAbsoluteUrl(playlistUrl, uriMatch[1]);
+          let iv: Buffer | undefined = undefined;
+          if (ivMatch) {
+            iv = Buffer.from(ivMatch[1], "hex");
+          }
+          currentKeyInfo = {
+            method: "AES-128",
+            url: absoluteKeyUrl,
+            iv
+          };
+        } else {
+          currentKeyInfo = null;
+        }
+      } else if (line.startsWith("#EXT-X-BYTERANGE:")) {
+        const rangeMatch = line.match(/#EXT-X-BYTERANGE:\s*(\d+)(?:@(\d+))?/i);
+        if (rangeMatch) {
+          const length = parseInt(rangeMatch[1], 10);
+          const offset = rangeMatch[2] !== undefined ? parseInt(rangeMatch[2], 10) : currentByteOffset;
+          pendingByteRange = { offset, length };
+          currentByteOffset = offset + length;
+        }
+      }
+      continue;
+    }
+
+    const segmentUrl = resolveAbsoluteUrl(playlistUrl, line);
+    segments.push({
+      index: segments.length,
+      url: segmentUrl,
+      sequenceNumber: seqCounter++,
+      byteRange: pendingByteRange,
+      fileName: `${fileNamePrefix}${String(segments.length).padStart(6, "0")}.ts`,
+      keyInfo: currentKeyInfo
+    });
+    pendingByteRange = undefined;
+  }
+
+  return { segments, initSegmentUrl, keyInfo: currentKeyInfo };
 }
 
 /**
@@ -581,7 +728,17 @@ export async function downloadHlsAppLevel(
    * terrain « un téléchargement ne tue jamais le bot » prime. undefined =
    * pas de plafond (comportement historique animés).
    */
-  maxTotalBytes?: number
+  maxTotalBytes?: number,
+  /**
+   * 9.63e (terrain 31/08 : « 720p vien sans audio ») : playlist AUDIO séparé.
+   * La famille CDN urlset sert des variantes vidéo SEULES (« index-v1.m3u8 »,
+   * « index-f2-v1.m3u8 ») dont le lecteur charge l'audio à part
+   * (« index-a1.m3u8 », ou rendu #EXT-X-MEDIA du master). Sans ce frère, le
+   * fichier livré est MUET. Priorité : paramètre explicite > rendu déclaré
+   * par le master > frère index-a1 dérivé du nommage. Un échec audio = échec
+   * du téléchargement — on ne livre JAMAIS un fichier muet en silence.
+   */
+  audioPlaylistUrl?: string
 ): Promise<boolean> {
   const tempDir = path.join(os.tmpdir(), `cat_catch_${crypto.randomBytes(8).toString("hex")}`);
   try {
@@ -598,86 +755,53 @@ export async function downloadHlsAppLevel(
     const playlistMs = Date.now() - startedAtMs; // P1 : résolution (master → variante → segments)
     const dlT0 = Date.now(); // P1 : téléchargement du pool
 
+    // 9.63e : la piste audio séparée (famille urlset — voir deriveAudioPlaylistUrl).
+    // Priorité : paramètre explicite (piste choisie en amont) > rendu déclaré
+    // par le master (#EXT-X-MEDIA) > frère index-a1 dérivé du nommage.
+    const masterAudioUri = (resolved as { audioUri?: string }).audioUri;
+    let audioUrl: string | null = audioPlaylistUrl || masterAudioUri || null;
+    if (!audioUrl) {
+      audioUrl = deriveAudioPlaylistUrl(resolved.mediaPlaylistUrl);
+      if (audioUrl) {
+        console.log(
+          `[CAT_CATCH_DOWNLOAD] Variante vidéo SEULE (nommage urlset) — playlist audio frère : ${audioUrl.split("?")[0]}`
+        );
+      }
+    }
+    let audioParse: ReturnType<typeof parseMediaPlaylistSegments> | null = null;
+    if (audioUrl) {
+      const audioContent = await robustFetchText(audioUrl, headers);
+      if (audioContent && audioContent.includes("#EXTINF")) {
+        const parsedAudio = parseMediaPlaylistSegments(audioContent, audioUrl, "audio_");
+        audioParse = parsedAudio.segments.length > 0 ? parsedAudio : null;
+      }
+      if (!audioParse) {
+        console.warn(
+          `[CAT_CATCH_DOWNLOAD] Playlist audio séparé INJOIGNABLE (${audioUrl.split("?")[0]}) — un fichier muet n'est pas une livraison : échec contrôlé, le repli qualité/miroir reprend en amont.`
+        );
+        return false;
+      }
+      console.log(
+        `[CAT_CATCH_DOWNLOAD] Audio séparé : ${audioParse.segments.length} segment(s) audio (${audioUrl.split("?")[0]})`
+      );
+    }
+
     const { mediaPlaylistUrl, content: playlistContent } = resolved;
-    const lines = playlistContent.split(/\r?\n/);
-    const segments: HlsSegment[] = [];
-    let mediaSequence = 0;
-    let initSegmentUrl: string | null = null;
-    
-    // Parse start media sequence and init map if present
-    for (const line of lines) {
-      if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
-        const match = line.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
-        if (match) mediaSequence = parseInt(match[1], 10);
-      }
-      if (line.startsWith("#EXT-X-MAP:")) {
-        const mapMatch = line.match(/URI=["']([^"']+)["']/i);
-        if (mapMatch && mapMatch[1]) {
-          initSegmentUrl = resolveAbsoluteUrl(mediaPlaylistUrl, mapMatch[1]);
-        }
-      }
-    }
-
-    let currentKeyInfo: { method: string; url: string; iv?: Buffer } | null = null;
-    let seqCounter = mediaSequence;
-    let pendingByteRange: { offset: number; length: number } | undefined = undefined;
-    let currentByteOffset = 0;
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-
-      if (line.startsWith("#")) {
-        // Look for AES encryption keys
-        if (line.startsWith("#EXT-X-KEY:")) {
-          const methodMatch = line.match(/METHOD=([^,]+)/i);
-          const uriMatch = line.match(/URI=["']([^"']+)["']/i);
-          const ivMatch = line.match(/IV=0x([0-9a-fA-F]+)/i);
-
-          if (methodMatch && methodMatch[1].toUpperCase() === "AES-128" && uriMatch && uriMatch[1]) {
-            const absoluteKeyUrl = resolveAbsoluteUrl(mediaPlaylistUrl, uriMatch[1]);
-            let iv: Buffer | undefined = undefined;
-            if (ivMatch) {
-              iv = Buffer.from(ivMatch[1], "hex");
-            }
-            currentKeyInfo = {
-              method: "AES-128",
-              url: absoluteKeyUrl,
-              iv
-            };
-          } else {
-            currentKeyInfo = null;
-          }
-        } else if (line.startsWith("#EXT-X-BYTERANGE:")) {
-          // #EXT-X-BYTERANGE:length[@offset]
-          const rangeMatch = line.match(/#EXT-X-BYTERANGE:\s*(\d+)(?:@(\d+))?/i);
-          if (rangeMatch) {
-            const length = parseInt(rangeMatch[1], 10);
-            const offset = rangeMatch[2] !== undefined ? parseInt(rangeMatch[2], 10) : currentByteOffset;
-            pendingByteRange = { offset, length };
-            currentByteOffset = offset + length;
-          }
-        }
-        continue;
-      }
-
-      // Valid segment URL line
-      const segmentUrl = resolveAbsoluteUrl(mediaPlaylistUrl, line);
-      segments.push({
-        index: segments.length,
-        url: segmentUrl,
-        sequenceNumber: seqCounter++,
-        byteRange: pendingByteRange
-      });
-      pendingByteRange = undefined;
-    }
+    const videoParse = parseMediaPlaylistSegments(playlistContent, mediaPlaylistUrl, "segment_");
+    const segments: HlsSegment[] = videoParse.segments;
+    const initSegmentUrl: string | null = videoParse.initSegmentUrl;
+    const currentKeyInfo = videoParse.keyInfo;
+    const audioSegments: HlsSegment[] = audioParse ? audioParse.segments : [];
+    const allSegments: HlsSegment[] = [...segments, ...audioSegments];
 
     if (segments.length === 0) {
       console.warn(`[CAT_CATCH_DOWNLOAD] No video segments found in the playlist.`);
       return false;
     }
 
-    console.log(`[CAT_CATCH_DOWNLOAD] Starting parallel download of ${segments.length} HLS segments (concurrence ${hlsSegmentConcurrency()}). AES encrypted: ${!!currentKeyInfo}. Init map: ${!!initSegmentUrl}`);
+    console.log(
+      `[CAT_CATCH_DOWNLOAD] Starting parallel download of ${segments.length} HLS segments${audioSegments.length ? ` + ${audioSegments.length} audio` : ""} (concurrence ${hlsSegmentConcurrency()}). AES encrypted: ${!!currentKeyInfo}. Init map: ${!!initSegmentUrl}`
+    );
 
     // 9.18dddd P2 : concurrence réglable — NEBULA_HLS_CONCURRENCY (défaut 16).
     const CONCURRENCY = hlsSegmentConcurrency();
@@ -696,6 +820,26 @@ export async function downloadHlsAppLevel(
 
     // Fetch decryption key if HLS is encrypted
     let decryptionKey: Buffer | null = null;
+    // 9.63e : clé du playlist AUDIO séparé (souvent absente — audio en clair)
+    let audioDecryptionKey: Buffer | null = null;
+    if (audioParse?.keyInfo && audioParse.keyInfo.url !== currentKeyInfo?.url) {
+      console.log(`[CAT_CATCH_DOWNLOAD] Fetching AUDIO AES key from: ${audioParse.keyInfo.url}`);
+      const audioKey = await robustFetchBuffer(audioParse.keyInfo.url, headers);
+      if (audioKey && audioKey.length > 0) {
+        audioDecryptionKey =
+          audioKey.length === 16
+            ? audioKey
+            : audioKey.length > 16
+              ? audioKey.subarray(0, 16)
+              : Buffer.concat([audioKey, Buffer.alloc(16 - audioKey.length)]);
+      }
+    }
+    if (audioParse?.keyInfo && audioParse.keyInfo.url !== currentKeyInfo?.url && !audioDecryptionKey) {
+      console.warn(
+        `[CAT_CATCH_DOWNLOAD] Clé AES du playlist audio injoignable (${audioParse.keyInfo.url.split("?")[0]}) — échec contrôlé (fichier muet refusé).`
+      );
+      return false;
+    }
     if (currentKeyInfo) {
       console.log(`[CAT_CATCH_DOWNLOAD] Fetching AES decryption key from: ${currentKeyInfo.url}`);
       decryptionKey = await robustFetchBuffer(currentKeyInfo.url, headers);
@@ -720,6 +864,13 @@ export async function downloadHlsAppLevel(
       const initBuf = await robustFetchBuffer(initSegmentUrl, headers);
       if (initBuf && initBuf.length > 0) {
         await fsp.writeFile(path.join(tempDir, "init_segment.mp4"), initBuf);
+      }
+    }
+    // 9.63e : init map du playlist AUDIO séparé (fMP4 audio)
+    if (audioParse?.initSegmentUrl) {
+      const audioInitBuf = await robustFetchBuffer(audioParse.initSegmentUrl, headers);
+      if (audioInitBuf && audioInitBuf.length > 0) {
+        await fsp.writeFile(path.join(tempDir, "audio_init_segment.mp4"), audioInitBuf);
       }
     }
 
@@ -797,15 +948,22 @@ export async function downloadHlsAppLevel(
       }
 
       // Step 3: Application-level dynamic segment decryption using Crypto
-      if (currentKeyInfo && decryptionKey) {
+      // 9.63e : la clé vient du PLAYLIST du segment (l'audio a souvent la sienne)
+      const segKeyInfo = segment.keyInfo ?? null;
+      const segKeyBuffer = !segKeyInfo
+        ? null
+        : segKeyInfo.url === currentKeyInfo?.url
+          ? decryptionKey
+          : audioDecryptionKey;
+      if (segKeyInfo && segKeyBuffer) {
         try {
-          let iv = currentKeyInfo.iv;
+          let iv = segKeyInfo.iv;
           if (!iv) {
             iv = Buffer.alloc(16);
             iv.writeUInt32BE(segment.sequenceNumber, 12);
           }
 
-          const decipher = crypto.createDecipheriv("aes-128-cbc", decryptionKey, iv);
+          const decipher = crypto.createDecipheriv("aes-128-cbc", segKeyBuffer, iv);
           decipher.setAutoPadding(true);
           const decrypted = Buffer.concat([decipher.update(buffer), decipher.final()]);
           buffer = decrypted;
@@ -816,21 +974,26 @@ export async function downloadHlsAppLevel(
       }
 
       // Save segment securely to disk
-      const segmentFile = path.join(tempDir, `segment_${String(segment.index).padStart(6, "0")}.ts`);
+      const segmentFile = path.join(
+        tempDir,
+        segment.fileName || `segment_${String(segment.index).padStart(6, "0")}.ts`
+      );
       await fsp.writeFile(segmentFile, buffer);
       return true;
     };
 
-    // Run the concurrency pool
+    // Run the concurrency pool — 9.63e : vidéo ET audio dans le même pool
+    // (même budget d'échec : un segment audio raté = tentative ratée, on ne
+    // livre pas un fichier muet).
     const poolPromise = new Promise<boolean>((resolvePool) => {
       const runNext = async () => {
         if (hasFailed) return;
-        if (nextIndex >= segments.length) {
+        if (nextIndex >= allSegments.length) {
           if (activeWorkers === 0) resolvePool(true);
           return;
         }
 
-        const currentSegment = segments[nextIndex++];
+        const currentSegment = allSegments[nextIndex++];
         activeWorkers++;
 
         const success = await downloadSegment(currentSegment);
@@ -844,18 +1007,18 @@ export async function downloadHlsAppLevel(
 
         downloadedCount++;
         if (progressCallback) {
-          const pct = Math.floor((downloadedCount / segments.length) * 100);
+          const pct = Math.floor((downloadedCount / allSegments.length) * 100);
           progressCallback(pct, {
             bytesDone: downloadedBytes,
             segmentsDone: downloadedCount,
-            segmentsTotal: segments.length
+            segmentsTotal: allSegments.length
           });
         }
 
         runNext();
       };
 
-      for (let i = 0; i < Math.min(CONCURRENCY, segments.length); i++) {
+      for (let i = 0; i < Math.min(CONCURRENCY, allSegments.length); i++) {
         runNext();
       }
     });
@@ -921,15 +1084,50 @@ export async function downloadHlsAppLevel(
       const listPath = path.join(tempDir, "concat_list.txt");
       await fsp.writeFile(
         listPath,
-        buildConcatDemuxerList(segments.map((s) => `segment_${String(s.index).padStart(6, "0")}.ts`)),
+        buildConcatDemuxerList(segments.map((s) => s.fileName || `segment_${String(s.index).padStart(6, "0")}.ts`)),
         "utf8"
       );
       ffmpegInputArgs = ["-f", "concat", "-safe", "0", "-i", listPath];
       inputKind = "concat-list";
     }
+    // 9.63e : entrée AUDIO séparée (deuxième input ffmpeg) — concat-list TS,
+    // ou flux consolidé si le playlist audio a une init map fMP4.
+    let audioInputArgs: string[] = [];
+    let audioInputKind: "concat-list" | "consolidated" | null = null;
+    if (audioSegments.length > 0) {
+      const audioInitPath = path.join(tempDir, "audio_init_segment.mp4");
+      if (fs.existsSync(audioInitPath)) {
+        const audioConsolidatedPath = path.join(tempDir, "audio_consolidated_stream.ts");
+        const audioWriter = fs.createWriteStream(audioConsolidatedPath);
+        audioWriter.write(await fsp.readFile(audioInitPath));
+        for (const seg of audioSegments) {
+          const buffer = await fsp.readFile(path.join(tempDir, seg.fileName || `audio_${String(seg.index).padStart(6, "0")}.ts`));
+          if (!audioWriter.write(buffer)) {
+            await new Promise<void>((resolveDrain) => audioWriter.once("drain", () => resolveDrain()));
+          }
+        }
+        await new Promise<void>((resolveWriter, rejectWriter) => {
+          audioWriter.end((err: any) => {
+            if (err) rejectWriter(err);
+            else resolveWriter();
+          });
+        });
+        audioInputArgs = ["-i", audioConsolidatedPath];
+        audioInputKind = "consolidated";
+      } else {
+        const audioListPath = path.join(tempDir, "audio_concat_list.txt");
+        await fsp.writeFile(
+          audioListPath,
+          buildConcatDemuxerList(audioSegments.map((s) => s.fileName || `audio_${String(s.index).padStart(6, "0")}.ts`)),
+          "utf8"
+        );
+        audioInputArgs = ["-f", "concat", "-safe", "0", "-i", audioListPath];
+        audioInputKind = "concat-list";
+      }
+    }
     const fusionMs = Date.now() - fusionT0; // P1
     console.log(
-      `[CAT_CATCH_DOWNLOAD] FFmpeg input: ${inputKind} (prêt en ${(fusionMs / 1000).toFixed(1)} s). Running offline FFmpeg conversion...`
+      `[CAT_CATCH_DOWNLOAD] FFmpeg input: ${inputKind}${audioInputKind ? ` + audio ${audioInputKind}` : ""} (prêt en ${(fusionMs / 1000).toFixed(1)} s). Running offline FFmpeg conversion...`
     );
 
     // Step 5: Convert via offline FFmpeg to production-grade faststart .mp4 with absolute 0% network reliance
@@ -969,10 +1167,18 @@ export async function downloadHlsAppLevel(
     const remuxT0 = Date.now();
     let remuxTierUsed = 1;
 
+    // 9.63e : avec audio séparé, ffmpeg reçoit DEUX entrées — le mapping
+    // explicite prend la vidéo du flux 0 et l'AUDIO du flux 1 (l'audio du
+    // flux 0, s'il existe, est ignoré). Sans audio séparé : arguments
+    // historiques au octet près (mapping par défaut de ffmpeg).
+    const audioMaps = audioInputArgs.length > 0 ? ["-map", "0:v:0", "-map", "1:a:0"] : [];
+
     // Tier 1: Direct copy remux with faststart
     let ffmpegSuccess = await runFfmpegConvert([
       "-y",
       ...ffmpegInputArgs,
+      ...audioInputArgs,
+      ...audioMaps,
       "-c", "copy",
       "-bsf:a", "aac_adtstoasc",
       "-movflags", "+faststart",
@@ -991,6 +1197,8 @@ export async function downloadHlsAppLevel(
       ffmpegSuccess = await runFfmpegConvert([
         "-y",
         ...ffmpegInputArgs,
+        ...audioInputArgs,
+        ...audioMaps,
         "-c", "copy",
         "-bsf:a", "aac_adtstoasc",
         "-movflags", "+faststart",
@@ -1005,6 +1213,8 @@ export async function downloadHlsAppLevel(
       ffmpegSuccess = await runFfmpegConvert([
         "-y",
         ...ffmpegInputArgs,
+        ...audioInputArgs,
+        ...audioMaps,
         "-c:v", "copy",
         "-c:a", "aac",
         "-b:a", "128k",
@@ -1020,6 +1230,8 @@ export async function downloadHlsAppLevel(
       ffmpegSuccess = await runFfmpegConvert([
         "-y",
         ...ffmpegInputArgs,
+        ...audioInputArgs,
+        ...audioMaps,
         "-c:v", "libx264",
         "-preset", "ultrafast",
         "-crf", "24",
@@ -1036,7 +1248,7 @@ export async function downloadHlsAppLevel(
     const dlSeconds = dlMs / 1000;
     const dlRateMoS = dlSeconds > 0 ? (downloadedBytes / 1048576 / dlSeconds).toFixed(1) : "?";
     console.log(
-      `[CAT_CATCH_DOWNLOAD] ⏱️ ${segments.length} segments | résolution ${(playlistMs / 1000).toFixed(1)} s | dl ${dlSeconds.toFixed(1)} s (${dlRateMoS} Mo/s) | fusion ${(fusionMs / 1000).toFixed(1)} s (${inputKind}) | remux ${(remuxMs / 1000).toFixed(1)} s (palier ${remuxTierUsed}) | total ${((Date.now() - startedAtMs) / 1000).toFixed(1)} s`
+      `[CAT_CATCH_DOWNLOAD] ⏱️ ${segments.length} segments${audioSegments.length ? ` + ${audioSegments.length} audio` : ""} | résolution ${(playlistMs / 1000).toFixed(1)} s | dl ${dlSeconds.toFixed(1)} s (${dlRateMoS} Mo/s) | fusion ${(fusionMs / 1000).toFixed(1)} s (${inputKind}${audioInputKind ? ` + audio ${audioInputKind}` : ""}) | remux ${(remuxMs / 1000).toFixed(1)} s (palier ${remuxTierUsed}) | total ${((Date.now() - startedAtMs) / 1000).toFixed(1)} s`
     );
 
     return ffmpegSuccess;

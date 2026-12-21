@@ -7,7 +7,13 @@ import {
   decodeJsStringLiteral,
   decodeJsArrayLiteral
 } from "../src/bot/services/animeStreamExtractor.js";
-import { robustFetchText, robustFetchBuffer } from "../src/bot/services/hlsDownloader.js";
+import {
+  robustFetchText,
+  robustFetchBuffer,
+  deriveAudioPlaylistUrl,
+  isMuxedPlaylistUrl,
+  extractMasterAudioRenditions
+} from "../src/bot/services/hlsDownloader.js";
 
 describe("Anime Stream Quality Prioritization", () => {
   it("prioritizes 480p first when multiple tracks are detected", () => {
@@ -115,6 +121,97 @@ describe("9.63d — resolveCanonicalQualityTrack : mode strict (requireRealLabel
     );
     expect(r?.exact).toBe(true);
     expect(r?.mirror).toContain("front2");
+  });
+});
+
+describe("9.63e — audio séparé (famille urlset : index-vN.m3u8 = vidéo SEULE)", () => {
+  // Terrain 31/08 (owner) : « 720p vien sans audio » — la 720P du master voe
+  // est une variante vidéo-seule (index-f2-v1.m3u8) dont l'audio vit dans le
+  // playlist frère index-a1.m3u8. Le téléchargeur doit le fusionner.
+
+  it("deriveAudioPlaylistUrl : frère index-a1 pour une variante vidéo-seule (query conservée)", () => {
+    expect(deriveAudioPlaylistUrl("https://cdn.example/engine/hls2/01/18541/x_,n,.urlset/index-v1.m3u8?t=abc")).toBe(
+      "https://cdn.example/engine/hls2/01/18541/x_,n,.urlset/index-a1.m3u8?t=abc"
+    );
+    expect(deriveAudioPlaylistUrl("https://cdn.example/hls2/03/gs6/index-f2-v1.m3u8")).toBe(
+      "https://cdn.example/hls2/03/gs6/index-a1.m3u8"
+    );
+    expect(deriveAudioPlaylistUrl("https://cdn.example/hls2/03/gs6/index-f1-v1.txt")).toBe(
+      "https://cdn.example/hls2/03/gs6/index-a1.txt"
+    );
+  });
+
+  it("deriveAudioPlaylistUrl : variante MUXÉE (…-a1) ou nom inconnu → null (rien à fusionner)", () => {
+    expect(deriveAudioPlaylistUrl("https://cdn.example/hls2/03/gs6/index-v1-a1.m3u8")).toBeNull();
+    expect(deriveAudioPlaylistUrl("https://cdn.example/hls2/03/gs6/playlist.m3u8")).toBeNull();
+    expect(deriveAudioPlaylistUrl("https://cdn.example/gs6.mp4")).toBeNull();
+    expect(deriveAudioPlaylistUrl("")).toBeNull();
+  });
+
+  it("isMuxedPlaylistUrl : détecte les variantes audio-inclus (préférence de choix)", () => {
+    expect(isMuxedPlaylistUrl("https://cdn.example/gs6/index-v1-a1.m3u8")).toBe(true);
+    expect(isMuxedPlaylistUrl("https://cdn.example/gs6/index-f2-v1.m3u8")).toBe(false);
+    expect(isMuxedPlaylistUrl("https://cdn.example/gs6/index-v1.m3u8")).toBe(false);
+  });
+
+  it("extractMasterAudioRenditions : rendu audio déclaré (URI résolue, sous-titres ignorés)", () => {
+    const manifest = [
+      "#EXTM3U",
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",URI="subs.fr.vtt"',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="fra",NAME="Français",URI="index-a1.m3u8"',
+      '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO="aac"',
+      "index-f2-v1.m3u8"
+    ].join("\n");
+    const r = extractMasterAudioRenditions(manifest, "https://cdn.example/hls2/01/xxx_,n,.urlset/index-v1.m3u8");
+    expect(r).toHaveLength(1);
+    expect(r[0].groupId).toBe("aac");
+    expect(r[0].uri).toBe("https://cdn.example/hls2/01/xxx_,n,.urlset/index-a1.m3u8");
+  });
+
+  it("extractMasterAudioRenditions : master sans rendu audio → vide", () => {
+    const manifest = ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=640x360', "index-v1-a1.m3u8"].join("\n");
+    expect(extractMasterAudioRenditions(manifest, "https://cdn.example/master.m3u8")).toEqual([]);
+  });
+
+  it("resolveCanonicalQualityTrack : la piste exacte PROPAGE son audioUrl (fusion en aval)", async () => {
+    const voeMaster = {
+      hostName: "Voe",
+      url: "https://front.example/e/abc",
+      type: "hls" as const,
+      headers: {},
+      availableTracks: [
+        {
+          resolution: "720P",
+          url: "https://cdn.example/hls2/01/x_,n,.urlset/index-f2-v1.m3u8",
+          type: "hls" as const,
+          audioUrl: "https://cdn.example/hls2/01/x_,n,.urlset/index-a1.m3u8"
+        }
+      ]
+    };
+    const r = await resolveCanonicalQualityTrack(["https://front.example/e/abc"], "720P", async () => voeMaster);
+    expect(r?.exact).toBe(true);
+    expect(r?.audioUrl).toBe("https://cdn.example/hls2/01/x_,n,.urlset/index-a1.m3u8");
+  });
+
+  it("resolveCanonicalQualityTrack : l'approximation de repli PROPAGE aussi son audioUrl", async () => {
+    const approxMirror = {
+      hostName: "Voe",
+      url: "https://front.example/e/def",
+      type: "hls" as const,
+      headers: {},
+      availableTracks: [
+        {
+          resolution: "1080P",
+          url: "https://cdn.example/hls2/01/y_,n,.urlset/index-f3-v1.m3u8",
+          type: "hls" as const,
+          audioUrl: "https://cdn.example/hls2/01/y_,n,.urlset/index-a1.m3u8"
+        }
+      ]
+    };
+    const r = await resolveCanonicalQualityTrack(["https://front.example/e/def"], "720P", async () => approxMirror);
+    expect(r?.exact).toBe(false);
+    expect(r?.label).toBe("1080P");
+    expect(r?.audioUrl).toBe("https://cdn.example/hls2/01/y_,n,.urlset/index-a1.m3u8");
   });
 });
 

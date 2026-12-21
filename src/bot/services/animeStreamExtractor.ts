@@ -15,7 +15,9 @@ import {
   resolveMediaPlaylistUrl,
   resolveVidmolyUrlset,
   markDeadFileSlug,
-  isDeadFileSlug
+  isDeadFileSlug,
+  deriveAudioPlaylistUrl,
+  extractMasterAudioRenditions
 } from "./hlsDownloader.js";
 import { animeProxyOptions } from "./scrapingProxy.js";
 
@@ -28,6 +30,12 @@ export interface StreamQualityTrack {
   fileSizeBytes?: number;
   type: "direct_mp4" | "hls";
   headers?: Record<string, string>;
+  /**
+   * 9.63e (terrain 31/08 : « 720p vien sans audio ») : playlist AUDIO séparé
+   * de cette variante (famille urlset — index-vN.m3u8 = vidéo SEULE). Le
+   * téléchargeur fusionne les deux ; sans lui le fichier livré est muet.
+   */
+  audioUrl?: string;
 }
 
 export interface ExtractedStreamResult {
@@ -1339,12 +1347,16 @@ export async function fetchHlsTracksAndSizes(
     });
     const manifest = typeof resp.data === "string" ? resp.data : "";
     const lines = manifest.split("\n");
+    // 9.63e : rendus audio du master — une variante vidéo-seule référencant
+    // un groupe audio (ou nommée index-vN.m3u8 sans -aN) est MUETTE seule.
+    const audioRenditions = extractMasterAudioRenditions(manifest, masterUrl);
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (line.startsWith("#EXT-X-STREAM-INF")) {
         const bwMatch = line.match(/BANDWIDTH=(\d+)/i);
         const resMatch = line.match(/RESOLUTION=\d+x(\d+)/i);
+        const audioAttr = line.match(/AUDIO=["']([^"']+)["']/i);
         const nextUrlLine = lines[i + 1]?.trim();
 
         if (nextUrlLine && !nextUrlLine.startsWith("#")) {
@@ -1366,13 +1378,20 @@ export async function fetchHlsTracksAndSizes(
 
           // Prevent duplicates for the same resolution label
           if (!tracks.some(t => t.resolution === label)) {
+            // 9.63e : audio séparé — groupe déclaré par la variante, sinon
+            // frère index-a1 dérivé du nommage urlset (index-vN.m3u8).
+            const declaredAudio = audioAttr
+              ? audioRenditions.find((r) => r.groupId === audioAttr[1])?.uri
+              : undefined;
+            const trackAudioUrl = declaredAudio || deriveAudioPlaylistUrl(streamUrl) || undefined;
             tracks.push({
               resolution: label,
               url: streamUrl,
               bandwidth,
               fileSizeBytes,
               type: "hls",
-              headers: reqHeaders
+              headers: reqHeaders,
+              ...(trackAudioUrl ? { audioUrl: trackAudioUrl } : {})
             });
           }
         }
@@ -1574,6 +1593,8 @@ export interface CanonicalQualityMatch {
   label: string;
   exact: boolean;
   mirror: string;
+  /** 9.63e : playlist audio séparé de la piste vidéo choisie (si vidéo-seule). */
+  audioUrl?: string;
 }
 
 export async function resolveCanonicalQualityTrack(
@@ -1641,7 +1662,8 @@ export async function resolveCanonicalQualityTrack(
             headers: alt.headers || extracted.headers,
             label: (alt.resolution || canonical).toUpperCase(),
             exact: false,
-            mirror
+            mirror,
+            ...(alt.audioUrl ? { audioUrl: alt.audioUrl } : {})
           };
         }
       }
@@ -1650,7 +1672,8 @@ export async function resolveCanonicalQualityTrack(
         headers: exact.headers || extracted.headers,
         label: (exact.resolution || canonical).toUpperCase(),
         exact: true,
-        mirror
+        mirror,
+        ...(exact.audioUrl ? { audioUrl: exact.audioUrl } : {})
       };
     }
     const alt = pickOptimalStream(tracks, canonical);
@@ -1662,7 +1685,8 @@ export async function resolveCanonicalQualityTrack(
         headers: alt.headers || extracted.headers,
         label: (alt.resolution || canonical).toUpperCase(),
         exact: false,
-        mirror
+        mirror,
+        ...(alt.audioUrl ? { audioUrl: alt.audioUrl } : {})
       };
     }
     // Pas la qualité exacte ici (ou miroir muet) — miroir suivant.
@@ -1712,7 +1736,8 @@ export async function downloadWithAllMirrorsFallback(
             ...extracted,
             url: picked.url,
             type: picked.type || extracted.type,
-            headers: picked.headers || extracted.headers
+            headers: picked.headers || extracted.headers,
+            ...(picked.audioUrl ? { audioUrl: picked.audioUrl } : {})
           };
         }
       }
@@ -1825,7 +1850,7 @@ export const HLS_FFMPEG_PROTOCOL_WHITELIST = "file,crypto,data,https,http,tcp,tl
  * Executes direct stream download or ffmpeg compilation with custom headers
  */
 export async function executeDirectOrFfmpegDownload(
-  stream: { url: string; type?: string; headers?: Record<string, string> },
+  stream: { url: string; type?: string; headers?: Record<string, string>; audioUrl?: string },
   outputPath: string,
   timeoutMs: number = 40000,
   onProgress?: (percent: number, bytesDone?: number) => void
@@ -1893,7 +1918,7 @@ export async function executeDirectOrFfmpegDownload(
       // Give the application-level downloader a comfortable timeout (e.g. 4 minutes)
       const catCatchSuccess = await downloadHlsAppLevel(stream.url, outputPath, headers, 240000, (pct, detail) => {
         if (onProgress) onProgress(pct, detail?.bytesDone);
-      });
+      }, undefined, stream.audioUrl);
       if (catCatchSuccess && fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1000) {
         console.log(`[STREAM_EXTRACTOR] Primary Cat-Catch HLS download succeeded! Output size: ${fs.statSync(outputPath).size} bytes`);
         return true;

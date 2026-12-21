@@ -207,6 +207,34 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     expect(bot).toContain("720P masquée</b> — ${esc(scan.masked720)}");
   });
 
+  it("9.63e : audio séparé FUSIONNÉ — audioUrl propagé dans les 4 passes + fichier muet rejeté", () => {
+    const src = read("delivery.ts");
+    const ext = fs.readFileSync(path.join(process.cwd(), "src", "bot", "services", "animeStreamExtractor.ts"), "utf8");
+    const hls = fs.readFileSync(path.join(process.cwd(), "src", "bot", "services", "hlsDownloader.ts"), "utf8");
+    // le téléchargeur fusionne : paramètre audio, pool commun, mapping explicite
+    expect(hls).toContain("audioPlaylistUrl?: string");
+    expect(hls).toContain("deriveAudioPlaylistUrl(resolved.mediaPlaylistUrl)");
+    expect(hls).toContain("allSegments");
+    expect(hls).toContain('"-map", "0:v:0", "-map", "1:a:0"');
+    expect(hls).toContain("un fichier muet n'est pas une livraison");
+    // l'échec audio = échec du téléchargement (jamais de fichier muet servi)
+    expect(hls).toContain("Playlist audio séparé INJOIGNABLE");
+    // les pistes et le match canonique portent l'audioUrl jusqu'à la livraison
+    expect(ext).toContain("audioUrl?: string");
+    expect((ext.match(/audioUrl\?: string/g) || []).length).toBeGreaterThanOrEqual(2);
+    expect(ext).toContain("deriveAudioPlaylistUrl(streamUrl)");
+    expect(ext).toContain("stream.audioUrl");
+    // les 4 passes de livraison passent l'audioUrl au téléchargeur
+    expect(src).toContain("audioUrl: voeTrack.audioUrl");
+    expect(src).toContain("audioUrl: canonical.audioUrl");
+    expect(src).toContain("audioUrl: alt480.audioUrl");
+    expect(src).toContain("audioUrl: approxTrack.audioUrl");
+    // filet de sécurité : un fichier livré muet est REJETÉ (retour fail honnête)
+    expect(src).toContain("hasAudio === false");
+    expect(src).toContain("rejet honnête (honnêteté 9.63e)");
+    expect(src).toContain('error: "fichier sans piste audio (variante vidéo-seule)"');
+  });
+
   it("message « Qualité réelle » inchangé (récap + étiquette corrigée)", () => {
     const src = read("delivery.ts");
     expect(src).toContain("Qualité réelle E${String(epNum).padStart(2, \"0\")} : ${real} (demandé ${resolution}");

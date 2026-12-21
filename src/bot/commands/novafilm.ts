@@ -48,6 +48,8 @@ interface FilmVariant {
   type: "direct_mp4" | "hls";
   headers: Record<string, string>;
   estimatedSizeMB?: number;
+  /** 9.63e : playlist audio séparé (variante vidéo-seule urlset) — fusionné au téléchargement. */
+  audioUrl?: string;
 }
 
 interface FilmSession {
@@ -181,6 +183,7 @@ async function resolveFilmQuality(
         type: t.type,
         headers: t.headers || best.headers,
         estimatedSizeMB: t.fileSizeBytes ? Math.max(1, Math.round(t.fileSizeBytes / (1024 * 1024))) : undefined,
+        ...(t.audioUrl ? { audioUrl: t.audioUrl } : {}),
       }));
   } else {
     // Manifest illisible : une seule entrée honnête, taille inconnue.
@@ -399,7 +402,7 @@ const novafilmCommand: BotCommand = {
           const downloadVariant = async (v: FilmVariant): Promise<boolean> => {
             if (v.type === "hls") {
               // 9.18zzzz : plafond dur — un HLS mal estimé ne remplit jamais le disque.
-              return downloadHlsAppLevel(v.url, localPath, v.headers, 600000, undefined, filmMaxMB() * 1024 * 1024);
+              return downloadHlsAppLevel(v.url, localPath, v.headers, 600000, undefined, filmMaxMB() * 1024 * 1024, v.audioUrl);
             }
             return downloadDirectMp4(v.url, v.headers, localPath, filmMaxMB() * 1024 * 1024);
           };
