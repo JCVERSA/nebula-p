@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import fs from "fs";
+import path from "path";
 import {
   parseSamaCatalog,
   parseSamaSitemap,
@@ -108,6 +110,78 @@ describe("9.36 — searchSamaCatalog (pur) : filtrage local + pertinence", () =>
     }));
     expect(searchSamaCatalog(many, "xyz")).toHaveLength(20);
   });
+
+describe("9.63h — tolérance de frappe (terrain 31/08 : « kekkai sesen » → 0 alors que Kekkai Sensen existe)", () => {
+  const fuzzyEntries: SamaCatalogEntry[] = [
+    { title: "Kekkai Sensen", url: "https://anime-sama.tv/catalogue/kekkai-sensen/", subtitle: "Anime · VOSTFR" },
+    { title: "Tokyo Revengers", url: "https://anime-sama.tv/catalogue/tokyo-revengers/", subtitle: "Anime · VOSTFR/VF" },
+    { title: "Solo Leveling", url: "https://anime-sama.tv/catalogue/solo-leveling/", subtitle: "Anime · VOSTFR/VF" }
+  ];
+
+  it("le cas terrain : une lettre manquante (« sesen ») est rattrapée", () => {
+    const res = searchSamaCatalog(fuzzyEntries, "kekkai sesen");
+    expect(res).toHaveLength(1);
+    expect(res[0].title).toBe("Kekkai Sensen");
+  });
+
+  it("une lettre manquante dans le PREMIER mot (« kekai ») est rattrapée aussi", () => {
+    const res = searchSamaCatalog(fuzzyEntries, "kekai");
+    expect(res).toHaveLength(1);
+    expect(res[0].title).toBe("Kekkai Sensen");
+  });
+
+  it("l'orthographe exacte reste du STRICT (onFuzzy non appelé)", () => {
+    let fuzzyUsed = false;
+    const res = searchSamaCatalog(fuzzyEntries, "kekkai sensen", {
+      onFuzzy: () => {
+        fuzzyUsed = true;
+      }
+    });
+    expect(res).toHaveLength(1);
+    expect(fuzzyUsed).toBe(false);
+  });
+
+  it("onFuzzy est appelé quand le rattrapage sert (observabilité terrain)", () => {
+    let count = -1;
+    searchSamaCatalog(fuzzyEntries, "kekkai sesen", {
+      onFuzzy: (n) => {
+        count = n;
+      }
+    });
+    expect(count).toBe(1);
+  });
+
+  it("faux positifs bornés : requête inconnue → 0 ; mots courts non fléchés", () => {
+    expect(searchSamaCatalog(fuzzyEntries, "zzz")).toHaveLength(0);
+    expect(searchSamaCatalog(fuzzyEntries, "attack on titan")).toHaveLength(0);
+    // « ice » (3 lettres) : tolérance 0 — la faute sur un mot court n'est pas rattrapée
+    expect(searchSamaCatalog(fuzzyEntries, "solo ice")).toHaveLength(0);
+  });
+
+  it("la pertinence fuzzy ordonne : le plus proche d'abord", () => {
+    const res = searchSamaCatalog(fuzzyEntries, "tokyo revengerz");
+    expect(res[0].title).toBe("Tokyo Revengers");
+  });
+
+  it("le strict n'est JAMAIS pollué par le fuzzy (une recherche qui marche reste intacte)", () => {
+    expect(searchSamaCatalog(fuzzyEntries, "solo leveling")).toHaveLength(1);
+    expect(searchSamaCatalog(fuzzyEntries, "solo leveling")[0].title).toBe("Solo Leveling");
+  });
+});
+
+describe("9.63h — câblage : variantes de requête + fuzzy DANS la recherche anime-sama", () => {
+  it("searchAnimeSama essaie les variantes (comme va/jt) et loggue le rattrapage", () => {
+    const src = fs.readFileSync(path.join(process.cwd(), "src", "bot", "services", "animeSources.ts"), "utf8");
+    const fnStart = src.indexOf("async function searchAnimeSama");
+    const fnEnd = src.indexOf("throw (lastError", fnStart);
+    const fn = src.slice(fnStart, fnEnd);
+    expect(fn).toContain("searchQueryVariants(foldTitleDiacritics(query))");
+    expect(fn).toContain("recherche élargie");
+    expect(fn).toContain("recherche approximative");
+    // les variantes ne remplacent JAMAIS la requête d'origine (elle est première)
+    expect(fn).toContain("if (i > 0)");
+  });
+});
 
 describe("9.39 — sitemap : TOUT le catalogue en UNE requête (terrain : pagination)", () => {
   const SITEMAP = `<?xml version="1.0" encoding="UTF-8"?>

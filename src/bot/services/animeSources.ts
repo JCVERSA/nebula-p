@@ -463,38 +463,124 @@ function samaNorm(s: string): string {
 }
 
 /**
+ * 9.63h — PUR : distance d'édition bornée (Levenshtein, coupure dès que la
+ * ligne dépasse la borne — mots courts, coût négligeable).
+ */
+function boundedEditDistance(a: string, b: string, cap: number): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > cap) return cap + 1;
+  let prev: number[] = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur: number[] = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (cur[j] < rowMin) rowMin = cur[j];
+    }
+    if (rowMin > cap) return cap + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** 9.63h — PUR : tolérance de frappe par longueur de mot (0 sous 4 lettres). */
+function typoTolerance(word: string): number {
+  const n = word.length;
+  return n >= 7 ? 2 : n >= 4 ? 1 : 0;
+}
+
+/**
  * 9.36 — PUR : recherche locale dans le catalogue. Tous les mots de la
  * requête doivent être présents (titre ou slug) ; pertinence : égalité >
  * préfixe > mot entier > inclusion ; triAlpha en départage ; cap 20.
+ *
+ * 9.63h (terrain 31/08 : « kekkai sesen » et « kekai » → 0 résultat alors
+ * que « Kekkai Sensen » EST au catalogue) : quand le strict ne trouve
+ * RIEN, un second passage tolère la faute de frappe — chaque mot de la
+ * requête doit correspondre à un mot du titre à 1-2 erreurs près (borné
+ * par la longueur). Jamais de bruit sur une recherche qui marche : le
+ * fuzzy ne sort que si le strict est vide. `onFuzzy` informe l'appelant
+ * (log « recherche approximative ») sans casser la pureté.
  */
-export function searchSamaCatalog(entries: SamaCatalogEntry[], query: string): SourceSearchResult[] {
+export function searchSamaCatalog(
+  entries: SamaCatalogEntry[],
+  query: string,
+  opts?: { onFuzzy?: (count: number) => void }
+): SourceSearchResult[] {
   const nq = samaNorm(query);
   if (!nq) return [];
   const words = nq.split(" ").filter(Boolean);
-  const scored: { r: SourceSearchResult; score: number }[] = [];
-  for (const e of entries) {
+  const toResult = (e: SamaCatalogEntry): SourceSearchResult => ({
+    title: e.title,
+    subtitle: e.subtitle,
+    url: e.url,
+    language: null,
+    ...(e.posterUrl ? { posterUrl: e.posterUrl } : {}),
+  });
+  const wordsOf = (e: SamaCatalogEntry): string[] => {
     const nt = samaNorm(e.title);
     const slug = /\/catalogue\/([a-z0-9-]+)/i.exec(e.url)?.[1] ?? "";
     const ns = samaNorm(slug.replace(/-/g, " "));
-    const hay = `${nt} ${ns}`;
+    return `${nt} ${ns}`.split(" ").filter(Boolean);
+  };
+
+  // Passe 1 (9.36, inchangée) : tous les mots présents en sous-chaîne.
+  const scored: { r: SourceSearchResult; score: number }[] = [];
+  for (const e of entries) {
+    const hayWords = wordsOf(e);
+    const nt = samaNorm(e.title);
+    const hay = hayWords.join(" ");
     if (!words.every((w) => hay.includes(w))) continue;
     let score = 1;
     if (nt === nq) score = 4;
     else if (nt.startsWith(nq)) score = 3;
     else if (words.every((w) => new RegExp(`(?:^| )${w}`).test(nt))) score = 2;
-    scored.push({
-      r: {
-        title: e.title,
-        subtitle: e.subtitle,
-        url: e.url,
-        language: null,
-        ...(e.posterUrl ? { posterUrl: e.posterUrl } : {}),
-      },
-      score,
-    });
+    scored.push({ r: toResult(e), score });
   }
   scored.sort((a, b) => b.score - a.score || a.r.title.localeCompare(b.r.title));
-  return scored.slice(0, 20).map((x) => x.r);
+  if (scored.length > 0) return scored.slice(0, 20).map((x) => x.r);
+
+  // Passe 2 (9.63h) : tolérance de frappe, mot à mot.
+  const fuzzy: { r: SourceSearchResult; score: number }[] = [];
+  for (const e of entries) {
+    const titleWords = wordsOf(e);
+    if (titleWords.length === 0) continue;
+    let simSum = 0;
+    let ok = true;
+    for (const w of words) {
+      const tol = typoTolerance(w);
+      if (tol === 0) {
+        // mot court : sous-chaîne exacte d'un mot du titre, rien d'autre
+        if (!titleWords.some((t) => t.includes(w))) {
+          ok = false;
+          break;
+        }
+        simSum += 1;
+        continue;
+      }
+      let best = tol + 1;
+      let bestLen = 1;
+      for (const t of titleWords) {
+        const d = boundedEditDistance(w, t, tol);
+        if (d <= tol && d < best) {
+          best = d;
+          bestLen = Math.max(w.length, t.length);
+        }
+      }
+      if (best > tol) {
+        ok = false;
+        break;
+      }
+      simSum += 1 - best / bestLen;
+    }
+    if (!ok) continue;
+    fuzzy.push({ r: toResult(e), score: simSum / words.length });
+  }
+  fuzzy.sort((a, b) => b.score - a.score || a.r.title.localeCompare(b.r.title));
+  const out = fuzzy.slice(0, 20).map((x) => x.r);
+  if (out.length > 0) opts?.onFuzzy?.(out.length);
+  return out;
 }
 
 /**
@@ -786,7 +872,26 @@ async function searchAnimeSama(query: string): Promise<SourceSearchResult[]> {
       // fetch.php) est MORT sur le domaine principal (HTTP 500, vérifié) —
       // la recherche lit la page /catalogue/ RÉELLE et filtre localement.
       const entries = await getSamaCatalog(samaBase);
-      if (entries.length > 0) return searchSamaCatalog(entries, query);
+      if (entries.length > 0) {
+        // 9.63h : variantes de requête (comme va/jt — article initial,
+        // singulier/pluriel) PUIS tolérance de frappe intégrée au filtre :
+        // « kekkai sesen » (un n) et « kekai » (un k) trouvaient
+        // « Kekkai Sensen » avant ce rattrapage.
+        const variants = searchQueryVariants(foldTitleDiacritics(query));
+        for (let i = 0; i < variants.length; i++) {
+          const results = searchSamaCatalog(entries, variants[i], {
+            onFuzzy: (n) =>
+              console.log(
+                `[NOVABOX] recherche approximative « ${variants[i]} » : ${n} résultat(s) (tolérance de frappe)`
+              ),
+          });
+          if (results.length) {
+            if (i > 0) console.log(`[NOVABOX] recherche élargie « ${variants[i]} » : ${results.length} résultat(s)`);
+            return results;
+          }
+        }
+        return [];
+      }
     } catch (e) {
       lastError = e; // essai suivant ; échec final → erreur honnête
     }
