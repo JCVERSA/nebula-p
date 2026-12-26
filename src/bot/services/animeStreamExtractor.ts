@@ -1696,6 +1696,23 @@ export async function resolveCanonicalQualityTrack(
 }
 
 /**
+ * 9.63i (terrain 31/08, instabox : E04/E06 « échoués ») — un miroir peut
+ * « réussir » en servant un fichier DÉRISOIRE (sendvid : 36 789 octets pour
+ * un épisode de 24 min — même taille sur deux épisodes différents). Le
+ * successeur croyait le miroir et n'essayait JAMAIS les miroirs suivants ;
+ * le filet audio rejetait ensuite le déchet → épisode perdu. Un média
+ * vidéo réel (épisode, film) ne fait JAMAIS moins de 2 Mo : en dessous,
+ * c'est une poubelle (aperçu, placeholder, page d'erreur) — échec contrôlé,
+ * le repli miroir continue.
+ */
+export const MIN_PLAUSIBLE_MEDIA_BYTES = 2 * 1024 * 1024;
+
+/** Pur : la taille est plausible pour un média vidéo réel (≥ 2 Mo). */
+export function isPlausibleMediaBytes(n: number): boolean {
+  return Number.isFinite(n) && n >= MIN_PLAUSIBLE_MEDIA_BYTES;
+}
+
+/**
  * Iterates through all available mirrors for an episode and executes the download,
  * guaranteeing seamless fallback if any host encounters a 403 Forbidden or network failure.
  */
@@ -1745,12 +1762,20 @@ export async function downloadWithAllMirrorsFallback(
       console.log(`[MIRROR_FALLBACK] Attempting download with host "${targetStream.hostName}" on URL: ${targetStream.url}`);
       const dlSuccess = await executeDirectOrFfmpegDownload(targetStream, outputPath, timeoutMs, onProgress);
 
-      if (dlSuccess && fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1000) {
-        console.log(`[MIRROR_FALLBACK] Mirror ${targetStream.hostName} succeeded! Size: ${fs.statSync(outputPath).size} bytes`);
+      const finalSize = fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0;
+      if (dlSuccess && isPlausibleMediaBytes(finalSize)) {
+        console.log(`[MIRROR_FALLBACK] Mirror ${targetStream.hostName} succeeded! Size: ${finalSize} bytes`);
         return { success: true, hostName: targetStream.hostName, usedUrl: targetStream.url };
       }
-
-      console.warn(`[MIRROR_FALLBACK] Mirror ${targetStream.hostName} download failed or produced empty file. Trying next mirror...`);
+      // 9.63i : nommer la poubelle — le terrain disait « succeeded » puis
+      // rejet muet sans explication ; maintenant le log dit ce qui s'est passé.
+      if (dlSuccess && finalSize > 0) {
+        console.warn(
+          `[MIRROR_FALLBACK] Mirror ${targetStream.hostName} a produit un fichier DÉRISOIRE (${finalSize} octets < ${MIN_PLAUSIBLE_MEDIA_BYTES}) — miroir suivant.`
+        );
+      } else {
+        console.warn(`[MIRROR_FALLBACK] Mirror ${targetStream.hostName} download failed or produced empty file. Trying next mirror...`);
+      }
       markDeadFileSlug(mirrorUrl);
     } catch (err: any) {
       console.warn(`[MIRROR_FALLBACK] Error on mirror ${mirrorUrl}: ${err.message}. Trying next mirror...`);
@@ -1901,9 +1926,15 @@ export async function executeDirectOrFfmpegDownload(
       response.data.pipe(writer);
       return new Promise((resolve) => {
         writer.on("finish", () => {
-          if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1000) {
+          const size = fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0;
+          // 9.63i : un direct_mp4 dérisoire (poubelle sendvid & co) est un
+          // ÉCHEC — jamais servi, le repli de l'appelant reprend.
+          if (isPlausibleMediaBytes(size)) {
             resolve(true);
           } else {
+            console.warn(
+              `[STREAM_EXTRACTOR] Fichier direct dérisoire (${size} octets < ${MIN_PLAUSIBLE_MEDIA_BYTES}) — traité comme échec, miroir/qualité suivants.`
+            );
             resolve(false);
           }
         });

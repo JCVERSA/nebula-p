@@ -83,14 +83,14 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     const src = read("delivery.ts");
     // Passe générale : pour 720P, seule l'étiquette EXACTE est acceptée ;
     // l'approximation est mémorisée en RÉSERVE (approxTrack).
-    expect(src).toContain("!is720 || canonical.exact");
+    expect(src).toContain("!strictLane || canonical.exact");
     expect(src).toContain("approxTrack = canonical");
-    // Chaîne : 480P exacte tentée AVANT l'approximation.
-    const i480 = src.indexOf('resolveCanonicalQualityTrack(tier, "480P"');
+    // Chaîne : descendant exact (720→480, 480→360) tenté AVANT l'approximation.
+    const iDown = src.indexOf("resolveCanonicalQualityTrack(tier, downshift, undefined, resolveOpts)");
     const iApprox = src.indexOf("approxTrack?.url");
-    expect(i480).toBeGreaterThan(-1);
-    expect(i480).toBeLessThan(iApprox);
-    expect(src).toContain("720P indisponible → 480P servie (chaîne 720→480→1080)");
+    expect(iDown).toBeGreaterThan(-1);
+    expect(iDown).toBeLessThan(iApprox);
+    expect(src).toContain("${resolution} indisponible → ${downshift} servie (chaîne ${resolution}→${downshift}→approximation en dernier recours)");
     expect(src).toContain("720P et 480P introuvables — dernier recours");
   });
 
@@ -115,7 +115,7 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     const uses = (src.match(/resolveOpts/g) || []).length;
     expect(uses).toBeGreaterThanOrEqual(4);
     expect(src).toContain("voeOnly,");
-    expect(src).toContain('resolveCanonicalQualityTrack(tier, "480P", undefined, resolveOpts)');
+    expect(src).toContain("resolveCanonicalQualityTrack(tier, downshift, undefined, resolveOpts)");
     // Le lot porte le référent (page saison).
     expect(bot).toContain("refererHint: novabox.selectedSeason?.url ?? undefined");
   });
@@ -227,7 +227,7 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     // les 4 passes de livraison passent l'audioUrl au téléchargeur
     expect(src).toContain("audioUrl: voeTrack.audioUrl");
     expect(src).toContain("audioUrl: canonical.audioUrl");
-    expect(src).toContain("audioUrl: alt480.audioUrl");
+    expect(src).toContain("audioUrl: altDown.audioUrl");
     expect(src).toContain("audioUrl: approxTrack.audioUrl");
     // filet de sécurité : un fichier livré muet est REJETÉ (retour fail honnête)
     expect(src).toContain("hasAudio === false");
@@ -277,6 +277,27 @@ describe("nv — 9.63 : câblage de la livraison", () => {
     // cache MUET (rangé avant la fusion audio) : écarté → retéléchargement
     expect(src).toContain("cacheMute = probedCache.height !== null && probedCache.hasAudio === false;");
     expect(src).toContain("fichier SANS piste audio (rangé avant la fusion audio) — retéléchargement.");
+  });
+
+  it("9.63i : chaîne descendante GÉNÉRALISÉE — 480P demandé ne livre plus de 1080P direct (Roshidere E05)", () => {
+    const src = read("delivery.ts");
+    // la règle 9.63c (exacte seule + réserve) couvre désormais 480P/360P
+    expect(src).toContain('const strictLane = /^(720|480|360)P$/i.test(resolution);');
+    expect(src).toContain('const downshiftOf: Record<string, string> = { "720P": "480P", "480P": "360P" };');
+    expect(src).toContain("strictLane && downshift");
+    // 1080P reste en approximation honnête immédiate (hors fast lanes)
+    expect(src).toContain("1080P inchangé (approx honnête)");
+  });
+
+  it("9.63i : garde anti-poubelle — un « succès » de 36 Ko n'est pas un succès (sendvid E04/E06)", () => {
+    const ext = fs.readFileSync(path.join(process.cwd(), "src", "bot", "services", "animeStreamExtractor.ts"), "utf8");
+    expect(ext).toContain("export const MIN_PLAUSIBLE_MEDIA_BYTES = 2 * 1024 * 1024;");
+    expect(ext).toContain("export function isPlausibleMediaBytes(n: number): boolean");
+    // la boucle miroir : fichier dérisoire → miroir SUIVANT (nommé dans le log)
+    expect(ext).toContain("if (dlSuccess && isPlausibleMediaBytes(finalSize))");
+    expect(ext).toContain("a produit un fichier DÉRISOIRE");
+    // la branche direct_mp4 : idem — jamais servi
+    expect(ext).toContain("Fichier direct dérisoire");
   });
 
   it("message « Qualité réelle » inchangé (récap + étiquette corrigée)", () => {

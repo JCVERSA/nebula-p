@@ -455,6 +455,13 @@ export async function runNvEpisode(
     // que l'étiquette EXACTE — l'approximation (p.ex. 1080P) est gardée en
     // RÉSERVE et ne sert qu'en DERNIER recours, après la 480P exacte : la
     // chaîne demandée est 720 → 480 → 1080, jamais un 1080P direct.
+    // 9.63i (terrain 31/08, Roshidere E05 : « 480P demandé → 1080P de
+    // 755 Mo livré ») : même mensonge par le haut pour les fast lanes —
+    // la règle s'étend à 480P/360P : exact → un cran DESCENDANT exact →
+    // approximation en dernier recours. 1080P inchangé (approx honnête).
+    const strictLane = /^(720|480|360)P$/i.test(resolution);
+    const downshiftOf: Record<string, string> = { "720P": "480P", "480P": "360P" };
+    const downshift = downshiftOf[resolution.toUpperCase()] ?? null;
     let approxTrack: Awaited<ReturnType<typeof resolveCanonicalQualityTrack>> = null;
     if (!success) {
       try {
@@ -471,8 +478,7 @@ export async function runNvEpisode(
           canonicalOpts,
         );
         if (canonical?.url) {
-          const is720 = /^720P$/i.test(resolution);
-          if (!is720 || canonical.exact) {
+          if (!strictLane || canonical.exact) {
             const ok = await executeDirectOrFfmpegDownload(
               {
                 url: canonical.url,
@@ -493,7 +499,7 @@ export async function runNvEpisode(
           } else {
             approxTrack = canonical;
             console.log(
-              `[nv] ${resolution} : pas d'étiquette exacte sur les miroirs (approximation ${canonical.label} en réserve) — essai 480P.`,
+              `[nv] ${resolution} : pas d'étiquette exacte sur les miroirs (approximation ${canonical.label} en réserve)${downshift ? ` — essai ${downshift}` : ""}.`,
             );
           }
         }
@@ -501,28 +507,29 @@ export async function runNvEpisode(
         // piste canonique injoignable → repli fallback ci-dessous, inchangé.
       }
     }
-    // 9.63c : 720P introuvable → 480P EXACTE automatique (chaîne owner
-    // 720 → 480 → 1080 — le fichier livré porte sa vraie étiquette).
-    if (!success && /^720P$/i.test(resolution)) {
+    // 9.63c/9.63i : qualité introuvable → un cran DESCENDANT exact
+    // automatique (720→480, 480→360 — le fichier livré porte sa vraie
+    // étiquette ; le dernier recours reste l'approximation en réserve).
+    if (!success && strictLane && downshift) {
       try {
-        const alt480 = await resolveCanonicalQualityTrack(tier, "480P", undefined, resolveOpts);
-        if (alt480?.url && alt480.exact) {
-          const ok480 = await executeDirectOrFfmpegDownload(
-            { url: alt480.url, headers: alt480.headers ?? {}, audioUrl: alt480.audioUrl },
+        const altDown = await resolveCanonicalQualityTrack(tier, downshift, undefined, resolveOpts);
+        if (altDown?.url && altDown.exact) {
+          const okDown = await executeDirectOrFfmpegDownload(
+            { url: altDown.url, headers: altDown.headers ?? {}, audioUrl: altDown.audioUrl },
             localPath,
             240_000,
             (pct) => deps.onProgress?.(epNum, pct),
           );
-          if (ok480 && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
+          if (okDown && fs.existsSync(localPath) && fs.statSync(localPath).size > 1000) {
             success = true;
             lastError = "";
             console.log(
-              `[nv] 720P indisponible → 480P servie (chaîne 720→480→1080) via ${alt480.mirror}`,
+              `[nv] ${resolution} indisponible → ${downshift} servie (chaîne ${resolution}→${downshift}→approximation en dernier recours) via ${altDown.mirror}`,
             );
           }
         }
       } catch {
-        // pas de 480P non plus → approximation en réserve ci-dessous.
+        // pas de descendant non plus → approximation en réserve ci-dessous.
       }
     }
     // 9.63c : DERNIER recours — l'approximation mémorisée (p.ex. 1080P),

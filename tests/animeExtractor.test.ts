@@ -5,7 +5,9 @@ import {
   StreamQualityTrack,
   unpackDeanEdwards,
   decodeJsStringLiteral,
-  decodeJsArrayLiteral
+  decodeJsArrayLiteral,
+  isPlausibleMediaBytes,
+  MIN_PLAUSIBLE_MEDIA_BYTES
 } from "../src/bot/services/animeStreamExtractor.js";
 import {
   robustFetchText,
@@ -121,6 +123,22 @@ describe("9.63d — resolveCanonicalQualityTrack : mode strict (requireRealLabel
     );
     expect(r?.exact).toBe(true);
     expect(r?.mirror).toContain("front2");
+  });
+});
+
+describe("9.63i — garde anti-poubelle (terrain : sendvid « réussit » à 36 789 octets)", () => {
+  it("un épisode de 24 min ne fait jamais 36 Ko — la poubelle est un échec", () => {
+    expect(isPlausibleMediaBytes(36789)).toBe(false); // le cas terrain E04/E06
+    expect(isPlausibleMediaBytes(0)).toBe(false);
+    expect(isPlausibleMediaBytes(1024)).toBe(false);
+    expect(isPlausibleMediaBytes(Number.NaN)).toBe(false);
+  });
+
+  it("un vrai média (≥ 2 Mo) est plausible, la borne est inclusive", () => {
+    expect(isPlausibleMediaBytes(MIN_PLAUSIBLE_MEDIA_BYTES)).toBe(true);
+    expect(isPlausibleMediaBytes(MIN_PLAUSIBLE_MEDIA_BYTES - 1)).toBe(false);
+    expect(isPlausibleMediaBytes(68_097_558)).toBe(true); // un 360P uqload réel
+    expect(isPlausibleMediaBytes(754_536_414)).toBe(true); // le 1080P E05
   });
 });
 
